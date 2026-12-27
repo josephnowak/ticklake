@@ -65,15 +65,19 @@ impl SeriesTable {
     ) -> Result<Option<Committed>> {
         let change = load.change();
         let (table, spec) = self.table_to_write(&change).await?;
-        let files = self.write_stream(&table, &spec, rows, load.memory_bytes).await?;
+        let (files, seen) = self.write_stream(&table, &spec, rows, load.memory_bytes).await?;
         if files.is_empty() {
             return Ok(None);
+        }
+        if let Err(error) = self.enlist_seen(&spec, &table, &seen).await {
+            drop_files(&table, &files).await;
+            return Err(error);
         }
         self.commit(&table, files, change).await.map(Some)
     }
 
     /// Write rows as files that a later `publish` adds to the table, all at once: many processes can load a table so.
-    /// Files that are never published are cleaned up after a day.
+    /// They commit nothing, and so they never wait for each other. Files that are never published are cleaned up after a day.
     pub async fn stage(
         &self,
         rows: impl Stream<Item = Result<RecordBatch>> + Send,
@@ -82,18 +86,26 @@ impl SeriesTable {
         let table = self.catalog().load(self.name()).await?;
         let spec = TableSpec::of(table.metadata())?;
         let spec_id = table.metadata().default_partition_spec_id();
-        let files = self.write_stream(&table, &spec, rows, memory_bytes).await?;
-        files.into_iter().map(|file| FileRef::new(&table, spec_id, file)).collect()
+        let (files, seen) = self.write_stream(&table, &spec, rows, memory_bytes).await?;
+        let lists = match self.stage_seen(&spec, &table, &seen).await {
+            Ok(lists) => lists,
+            Err(error) => {
+                drop_files(&table, &files).await;
+                return Err(error);
+            }
+        };
+        let files = files.into_iter().map(|file| FileRef::new(&table, spec_id, file));
+        files.chain(lists.into_iter().map(Ok)).collect()
     }
 
-    /// Write files that no snapshot has yet, and list their series.
+    /// Write files that no snapshot has yet. Returns also their series.
     async fn write_stream(
         &self,
         table: &Table,
         spec: &TableSpec,
         rows: impl Stream<Item = Result<RecordBatch>> + Send,
         memory_bytes: usize,
-    ) -> Result<Vec<DataFile>> {
+    ) -> Result<(Vec<DataFile>, Seen)> {
         let (mut files, seen) = (Vec::new(), Seen::default());
         let write = |part: Part| {
             let (own, seen) = (spec.clone(), Some(seen.clone()));
@@ -110,16 +122,20 @@ impl SeriesTable {
                 }
             }
         };
-        let done = match collect(table, spec, rows, memory_bytes, || self.catalog().now_us(), write, &mut files).await {
-            Ok(()) => self.enlist_seen(spec, table, &seen).await,
-            Err(error) => Err(error),
-        };
-        if done.is_err() {
-            for file in &files {
-                let _ = table.file_io().delete(file.file_path()).await; // what stays is an orphan
+        match collect(table, spec, rows, memory_bytes, || self.catalog().now_us(), write, &mut files).await {
+            Ok(()) => Ok((files, seen)),
+            Err(error) => {
+                drop_files(table, &files).await;
+                Err(error)
             }
         }
-        done.map(|()| files)
+    }
+}
+
+/// Delete files that nobody will name.
+async fn drop_files(table: &Table, files: &[DataFile]) {
+    for file in files {
+        let _ = table.file_io().delete(file.file_path()).await; // what stays is an orphan
     }
 }
 

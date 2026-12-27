@@ -201,7 +201,7 @@ assert lake.read("market.trades").num_rows == 10_000
 
 ```python
 files = []
-for worker in range(4):  # in reality on Dask, Ray, or many machines
+for worker in range(4):  # in reality on many machines
     files += lake.stage("market.trades", ticks(10_000 + worker * 500, 500))
 assert lake.read("market.trades").num_rows == 10_000
 
@@ -210,6 +210,34 @@ assert lake.read("market.trades").num_rows == 12_000
 ```
 
 Files that nobody publishes are deleted after a day.
+
+**On a cluster.** The workers write straight to the store, each as fast as its own cores and network allow. No node takes part, and
+only the small descriptions of the files go back to whoever publishes. 16 machines of 4 cores wrote 1.6 billion ticks of one day in
+12 to 14 s, 16 times what one of them does ([measured](../benchmarks/rust-dask/RESULTS.md)). With Dask, and the same with Ray or anything else:
+
+```python no-run
+from dask.distributed import Client
+
+URL, TABLE = "s3://bucket/lake", "market.trades"
+
+
+def load(path: str) -> list[str]:
+    rows = pyarrow.dataset.dataset(path, format="parquet")          # anything that `write` takes
+    return ticklake.connect(URL).stage(TABLE, rows, memory_bytes=4 << 30)
+
+
+client = Client(...)
+files = [file for part in client.gather(client.map(load, paths, pure=False)) for file in part]
+ticklake.connect(URL).publish(TABLE, files, id="load-2026-01-05")
+```
+
+* **All workers can write the same day at once.** Each makes files of its own in that partition, and nobody waits for anybody.
+* **Divide the rows by key or by time if you can.** Then each key is in few files, and is read fast from the start. Any other way works
+  too, but then every file has some rows of every key, until a compaction joins them.
+* **If a worker fails, let it stage its part again.** Nothing was visible, and what it had written is deleted after a day. Publish only
+  the files of the calls that succeeded.
+* **In a table with unique rows**, two workers must not get the same row: files of one commit have no order, so nobody could say which
+  copy is the newer one.
 
 ## 6. Live writes
 

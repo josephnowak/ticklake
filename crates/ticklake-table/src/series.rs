@@ -294,6 +294,7 @@ impl SeriesTable {
     /// files, or the same `id`, are added once however often this is called.
     pub async fn publish(&self, files: &[FileRef], replace: bool, id: Option<String>) -> Result<Committed> {
         let table = self.catalog.load(&self.name).await?;
+        let (lists, files): (Vec<&FileRef>, Vec<&FileRef>) = files.iter().partition(|file| file.is_list);
         let spec_id = files.first().map(|file| file.spec_id);
         if files.iter().any(|file| Some(file.spec_id) != spec_id) {
             return Err(Error::invalid(
@@ -301,6 +302,18 @@ impl SeriesTable {
             ));
         }
         let add = files.iter().map(|file| file.open(&table)).collect::<Result<_>>()?;
+        // The series first: whoever sees a row must find its series.
+        if !lists.is_empty() {
+            let list = self.catalog.load(&self.list).await?;
+            let add = lists.iter().map(|file| file.open(&list)).collect::<Result<_>>()?;
+            let id = id.as_ref().map(|id| format!("{id}/series"));
+            self.catalog.commit(&self.list, &Change { add, id, ..Change::default() }).await?;
+            if lists.len() >= JOIN_AT {
+                let spec = TableSpec::of(table.metadata())?;
+                let _one = self.listing.lock().await;
+                self.refresh(&spec.identity(), table.metadata().current_schema()).await?;
+            }
+        }
         let remove = if replace { Remove::Partitions { since: None } } else { Remove::Nothing };
         self.catalog.commit(&self.name, &Change { add, spec_id, remove, id, ..Change::default() }).await
     }
@@ -386,6 +399,25 @@ impl SeriesTable {
         self.enlist(spec, table.metadata().current_schema(), series, None).await.map(|_| ())
     }
 
+    /// The series of files that are written, as files of the list that nobody sees yet. Without those that it has.
+    pub(crate) async fn stage_seen(&self, spec: &TableSpec, table: &Table, seen: &Seen) -> Result<Vec<FileRef>> {
+        let mut new = std::mem::take(&mut *seen.lock().unwrap_or_else(PoisonError::into_inner));
+        let (identity, schema) = (spec.identity(), table.metadata().current_schema());
+        let list = {
+            let _one = self.listing.lock().await;
+            self.learn(&identity, schema, false).await?
+        };
+        new.retain(|series| !self.known().series.contains_key(series));
+        if new.is_empty() {
+            return Ok(Vec::new());
+        }
+        let new: Vec<_> = new.into_iter().map(|series| (series, None)).collect();
+        let spec_id = list.metadata().default_partition_spec_id();
+        let files = write(&list, &self.ids, &rows_of(&new, &identity, schema)?).await?;
+        let each = files.into_iter().map(|file| Ok(FileRef { is_list: true, ..FileRef::new(&list, spec_id, file)? }));
+        each.collect()
+    }
+
     /// List those of these series that are not listed yet, or not as those of this producer.
     async fn enlist(
         &self,
@@ -452,6 +484,10 @@ impl SeriesTable {
 
     /// Read the list if it has changed, and join its files if there are many.
     async fn refresh(&self, identity: &[&str], schema: &Schema) -> Result<Table> {
+        self.learn(identity, schema, true).await
+    }
+
+    async fn learn(&self, identity: &[&str], schema: &Schema, join: bool) -> Result<Table> {
         let list = self.catalog.load(&self.list).await?;
         let snapshot = list.metadata().current_snapshot_id();
         if self.known().snapshot == snapshot && snapshot.is_some() {
@@ -471,7 +507,7 @@ impl SeriesTable {
             }
         }
         let files = Lookup::default().files(&list).await?;
-        if files.len() >= JOIN_AT {
+        if join && files.len() >= JOIN_AT {
             let all: Vec<_> = series.iter().map(|(key, owner)| (key.clone(), owner.clone())).collect();
             let add = write(&list, &self.ids, &rows_of(&all, identity, schema)?).await?;
             let remove = Remove::Files(files.into_iter().collect());
