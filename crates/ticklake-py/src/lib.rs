@@ -174,7 +174,9 @@ type Described = (PyArrowType<ArrowSchema>, Vec<String>, Vec<String>, Option<Str
 /// A series, and when it was listed and delisted.
 type Listed = (Key, Option<i64>, Option<i64>);
 /// A name, an address, and if the node answers, whether it leads and its memory.
-type Seen = (String, String, Option<(bool, usize)>);
+type Seen = (String, String, Option<(bool, usize, Vec<Failing>)>);
+/// What does not work, for which table, the error, and for how many seconds.
+type Failing = (String, String, String, f64);
 
 /// Batches as a thread of their own reads them, a few ahead: they can come from Python, or from files. It ends when nobody
 /// takes them any more.
@@ -257,7 +259,7 @@ impl Lake {
         wait(py, async move {
             let mut store = open_store(&url).await?;
             if cache_bytes > 0 || cache_disk.is_some() {
-                store = cached(store, CacheLimits { memory_bytes: cache_bytes, disk: cache_disk });
+                store = cached(store, &url, CacheLimits { memory_bytes: cache_bytes, disk: cache_disk });
             }
             let shared = share(store, &url, own_identity()?);
             Ok(Self { client: Client::new(shared.clone()), shared })
@@ -702,7 +704,12 @@ impl Lake {
         let nodes = wait(py, self.client.nodes())?;
         let node = |(name, (member, state)): (Arc<str>, (Member, Option<NodeState>))| {
             let address = ticklake::without_secret(&member.endpoint).to_owned();
-            (name.to_string(), address, state.map(|state| (state.leads, state.memory)))
+            let state = state.map(|state| {
+                let failing = state.work.into_iter().filter(|work| work.failing_ms > 0);
+                let failing = failing.map(|work| (work.work, work.table, work.error, work.failing_ms as f64 / 1e3));
+                (state.leads, state.memory, failing.collect())
+            });
+            (name.to_string(), address, state)
         };
         Ok(nodes.into_iter().map(node).collect())
     }
@@ -744,6 +751,8 @@ impl Lake {
 #[pymodule]
 fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
+    // Only what goes wrong, unless `TICKLAKE_LOG` says more.
+    ticklake::show_log("warn").map_err(raise)?;
     module.add_class::<Lake>()?;
     module.add_class::<finance::Sessions>()?;
     module.add_function(wrap_pyfunction!(finance::asof_join, module)?)?;

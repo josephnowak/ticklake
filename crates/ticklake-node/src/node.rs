@@ -17,7 +17,9 @@ use ticklake_table::{SeriesTable, bars_of};
 use tokio::sync::OnceCell;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep};
+use tracing::{error, info};
 
+use crate::health::Health;
 use crate::manifest::Manifest;
 use crate::protocol::{Network, NodeState, Reply, Request, ask};
 use crate::scheduler::Scheduler;
@@ -84,6 +86,7 @@ pub struct Node {
     config: NodeConfig,
     shared: Shared,
     memory: Arc<Memory>,
+    health: Arc<Health>,
     state: Mutex<State>,
     scheduler: Scheduler,
     lease: Arc<Lease>,
@@ -110,6 +113,7 @@ impl Node {
             scheduler: Scheduler::new(config.name.clone(), shared.clone(), own.clone()),
             lease: own,
             memory: Arc::default(),
+            health: Arc::new(Health::new(&config.name)),
             state: Mutex::default(),
             config,
             shared,
@@ -124,6 +128,11 @@ impl Node {
         let state = self.state();
         let life = state.life.clone().filter(|_| state.active);
         life.ok_or_else(|| Error::Unavailable(format!("{} is not in the cluster", self.config.name)))
+    }
+
+    /// Take note of how something went that somebody else does for this node.
+    pub fn note<T>(&self, work: &'static str, done: &Result<T>) {
+        self.health.note(work, "", done);
     }
 
     /// Whether it takes part in the cluster now.
@@ -197,7 +206,12 @@ impl Node {
     async fn open_shard(&self, table: &str, instance: u64, log: Option<Wal>) -> Result<Shard> {
         let shared = &self.shared;
         let series = SeriesTable::open(&shared.catalog, &shared.ids, table).await?;
-        let owner = Owner { node: self.config.name.clone(), instance, memory: self.memory.clone() };
+        let owner = Owner {
+            node: self.config.name.clone(),
+            instance,
+            memory: self.memory.clone(),
+            health: self.health.clone(),
+        };
         Shard::open(series, shared.store.clone(), owner, shared.clock.clone(), self.config.limits, log).await
     }
 
@@ -308,6 +322,7 @@ impl Node {
             memory: self.memory.used(),
             cut_off_ms: state.reached.map_or(0, |at| at.elapsed().as_millis() as u64),
             tables,
+            work: self.health.describe(),
             load: Vec::new(),
         }
     }
@@ -366,7 +381,9 @@ impl Node {
             if self.state().leaving {
                 return;
             }
-            if self.join().await.is_err() {
+            let joined = self.join().await;
+            self.health.note("join", "", &joined);
+            if joined.is_err() {
                 sleep(Duration::from_millis(500)).await;
             }
         }
@@ -398,6 +415,7 @@ impl Node {
         if state.life.as_ref().is_some_and(|life| life.instance == instance) {
             state.active = true;
             state.reached = Some(Instant::now());
+            info!(node = &*self.config.name, instance, "is in the cluster");
         }
         Ok(())
     }
@@ -414,13 +432,37 @@ impl Node {
         }
         lives.sort_unstable();
         for life in lives {
+            let mut damaged = Vec::new();
             for table in self.shared.catalog.live_tables().await? {
-                let records = replay(&directory(root, &table, life))?;
-                if !records.is_empty() {
-                    self.open_shard(&table, life, None).await?.recover(records).await?;
+                let found = replay(&directory(root, &table, life))?;
+                damaged.extend(found.damage.map(|damage| format!("{table}: {damage}")));
+                let count = found.records.len();
+                if count == 0 {
+                    continue;
+                }
+                match self.open_shard(&table, life, None).await?.recover(found.records).await {
+                    Ok(()) => {
+                        info!(node = &*self.config.name, table, batches = count, "the log of an earlier life was read")
+                    }
+                    // The table is not the one that these rows were for, and no other try would help.
+                    Err(Error::InvalidRequest(why)) => damaged.push(format!("{table}: {why}")),
+                    Err(error) => return Err(error),
                 }
             }
-            std::fs::remove_dir_all(root.join(life.to_string())).map_err(failed)?;
+            let own = root.join(life.to_string());
+            if damaged.is_empty() {
+                std::fs::remove_dir_all(own).map_err(failed)?;
+                continue;
+            }
+            // Somebody may still get rows out of it.
+            let aside = root.join(format!("damaged-{life}"));
+            std::fs::rename(own, &aside).map_err(failed)?;
+            error!(
+                node = &*self.config.name,
+                "a part of the log could not be used: {}. Rows are lost if their producers have died, too. It is kept in {}",
+                damaged.join("; "),
+                aside.display()
+            );
         }
         Ok(())
     }
@@ -471,12 +513,14 @@ impl Node {
                 let node = self.clone();
                 let work = async move {
                     if shard.is_due() || Some(waiting) == most {
-                        match shard.flush().await {
+                        let done = shard.flush().await;
+                        node.health.note("publish", shard.table.name(), &done);
+                        match done {
                             Ok(()) => node.state().reached = Some(Instant::now()),
                             Err(_) => sleep(Duration::from_millis(200)).await, // it stays due
                         }
                     }
-                    let _ = shard.refresh_map(false).await;
+                    node.health.note("map", shard.table.name(), &shard.refresh_map(false).await);
                 };
                 busy.insert(name, tokio::spawn(work));
             }
@@ -492,14 +536,14 @@ impl Node {
                 sleep(Duration::from_millis(500)).await;
                 // A node outside the cluster can lead too: the first one has to.
                 if !self.state().leaving {
-                    let _ = self.lease.acquire().await;
+                    self.health.note("lease", "", &self.lease.acquire().await);
                 }
             }
         };
         let work = async {
             while !self.state().leaving {
                 sleep(Duration::from_millis(500)).await;
-                self.scheduler.tick().await;
+                self.health.note("schedule", "", &self.scheduler.tick().await);
             }
         };
         tokio::select! {
@@ -538,17 +582,18 @@ impl Node {
                 for table in tables {
                     let Some(term) = self.lease.valid().filter(|now| Some(*now) == term) else { break };
                     if promotes {
-                        let _ = promote(&self.shared, &table, term).await;
-                        let _ = update_derived(&self.shared, &table, term).await;
+                        self.health.note("promote", &table, &promote(&self.shared, &table, term).await);
+                        self.health.note("derive", &table, &update_derived(&self.shared, &table, term).await);
                     }
                     if maintains {
-                        let _ = maintain(&self.shared, &table, term, &every).await;
+                        self.health.note("maintain", &table, &maintain(&self.shared, &table, term, &every).await);
                     }
                 }
             }
             for shard in self.shards() {
-                let _ = self.find_boards(&shard).await;
-                let _ = shard.trim().await;
+                let name = shard.table.name();
+                self.health.note("find bars", name, &self.find_boards(&shard).await);
+                self.health.note("trim", name, &shard.trim().await);
             }
         }
     }

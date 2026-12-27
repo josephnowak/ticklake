@@ -15,9 +15,15 @@ use bytes::{Bytes, BytesMut};
 use sha2::{Digest, Sha256};
 use ticklake_core::Result;
 
-use crate::{Condition, Object, ObjectMeta, ObjectStore, SharedStore, Uploads, hex};
+use crate::{Condition, ETag, Object, ObjectMeta, ObjectStore, SharedStore, Uploads, hex};
 
 const BLOCK: u64 = 1 << 20;
+/// Blocks that are asked for in one request.
+const TOGETHER: u64 = 64;
+/// The number of the block that is a whole object.
+const WHOLE: u64 = u64::MAX;
+/// All files are in this directory, below the one that the user names. It changes with the format of the files.
+const OWN: &str = "ticklake-cache-1";
 
 #[derive(Clone, Debug)]
 pub struct CacheLimits {
@@ -28,9 +34,46 @@ pub struct CacheLimits {
 
 type BlockId = (Arc<str>, u64);
 
+/// Bytes of an object, and what the store calls their version if they are all of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Block {
+    data: Bytes,
+    etag: Option<ETag>,
+}
+
+impl Block {
+    fn part(data: Bytes) -> Self {
+        Self { data, etag: None }
+    }
+
+    /// As a file: a checksum, the length of the tag, the tag, and the data.
+    fn to_file(&self) -> Vec<u8> {
+        let tag = self.etag.as_ref().map_or("", |tag| &tag.0);
+        let mut whole = vec![0; 32];
+        whole.extend((tag.len() as u32).to_le_bytes());
+        whole.extend(tag.as_bytes());
+        whole.extend_from_slice(&self.data);
+        let sum = Sha256::digest(&whole[32..]);
+        whole[..32].copy_from_slice(&sum);
+        whole
+    }
+
+    fn of_file(file: Vec<u8>) -> Option<Self> {
+        let file = Bytes::from(file);
+        let (sum, rest) = file.split_at_checked(32)?;
+        if Sha256::digest(rest).as_slice() != sum {
+            return None;
+        }
+        let (length, rest) = rest.split_first_chunk::<4>()?;
+        let (tag, data) = rest.split_at_checked(u32::from_le_bytes(*length) as usize)?;
+        let etag = if tag.is_empty() { None } else { Some(ETag(std::str::from_utf8(tag).ok()?.into())) };
+        Some(Self { data: file.slice_ref(data), etag })
+    }
+}
+
 #[derive(Debug, Default)]
 struct Memory {
-    blocks: HashMap<BlockId, (Bytes, u64)>,
+    blocks: HashMap<BlockId, (Block, u64)>,
     /// The blocks by when they were used last.
     order: BTreeMap<u64, BlockId>,
     next: u64,
@@ -38,7 +81,7 @@ struct Memory {
 }
 
 impl Memory {
-    fn get(&mut self, id: &BlockId) -> Option<Bytes> {
+    fn get(&mut self, id: &BlockId) -> Option<Block> {
         let (data, used) = self.blocks.get_mut(id)?;
         self.order.remove(used);
         *used = self.next;
@@ -47,19 +90,21 @@ impl Memory {
         Some(data.clone())
     }
 
-    fn put(&mut self, id: BlockId, data: Bytes, limit: u64) {
-        if data.len() as u64 > limit || self.blocks.contains_key(&id) {
+    fn put(&mut self, id: BlockId, block: &Block, limit: u64) {
+        let size = block.data.len() as u64;
+        if size > limit || self.blocks.contains_key(&id) {
             return;
         }
-        self.bytes += data.len() as u64;
+        self.bytes += size;
         self.order.insert(self.next, id.clone());
         // A copy: a slice would keep the whole answer that it is of.
-        self.blocks.insert(id, (Bytes::copy_from_slice(&data), self.next));
+        let own = Block { data: Bytes::copy_from_slice(&block.data), etag: block.etag.clone() };
+        self.blocks.insert(id, (own, self.next));
         self.next += 1;
         while self.bytes > limit {
             let Some((_, oldest)) = self.order.pop_first() else { return };
-            if let Some((data, _)) = self.blocks.remove(&oldest) {
-                self.bytes -= data.len() as u64;
+            if let Some((block, _)) = self.blocks.remove(&oldest) {
+                self.bytes -= block.data.len() as u64;
             }
         }
     }
@@ -76,6 +121,8 @@ pub struct CacheStats {
 #[derive(Debug)]
 pub struct CachedStore {
     inner: SharedStore,
+    /// Which store it is. Processes with other stores can share the directory.
+    name: String,
     limits: CacheLimits,
     memory: Mutex<Memory>,
     written: AtomicU64,
@@ -90,8 +137,16 @@ fn is_constant(key: &str) -> bool {
 }
 
 impl CachedStore {
-    pub fn new(inner: SharedStore, limits: CacheLimits) -> Self {
-        Self { inner, limits, memory: Mutex::default(), written: AtomicU64::new(0), hits: Default::default() }
+    /// `name` is the URL of the store.
+    pub fn new(inner: SharedStore, name: &str, limits: CacheLimits) -> Self {
+        Self {
+            inner,
+            name: name.trim_end_matches('/').into(),
+            limits,
+            memory: Mutex::default(),
+            written: AtomicU64::new(0),
+            hits: Default::default(),
+        }
     }
 
     pub fn stats(&self) -> CacheStats {
@@ -101,30 +156,33 @@ impl CachedStore {
 
     fn path(&self, id: &BlockId) -> Option<PathBuf> {
         let (root, _) = self.limits.disk.as_ref()?;
-        let name = hex(&Sha256::digest(format!("{}\n{}", id.0, id.1).as_bytes()));
-        Some(root.join(&name[..2]).join(name))
+        let name = hex(&Sha256::digest(format!("{}\n{}\n{}", self.name, id.0, id.1).as_bytes()));
+        Some(root.join(OWN).join(&name[..2]).join(name))
     }
 
-    async fn read_disk(&self, id: &BlockId) -> Option<Bytes> {
+    async fn read_disk(&self, id: &BlockId) -> Option<Block> {
         let path = self.path(id)?;
         let read = tokio::task::spawn_blocking(move || {
-            let data = fs::read(&path).ok()?;
-            let (sum, data) = data.split_at_checked(32)?;
-            if Sha256::digest(data).as_slice() != sum {
+            let Some(block) = Block::of_file(fs::read(&path).ok()?) else {
                 let _ = fs::remove_file(&path);
                 return None;
-            }
+            };
             // When it was used last decides who goes first.
             let _ = fs::File::open(&path).and_then(|file| file.set_modified(std::time::SystemTime::now()));
-            Some(Bytes::copy_from_slice(data))
+            Some(block)
         });
         read.await.ok().flatten()
     }
 
-    async fn write_disk(&self, id: &BlockId, data: Bytes) {
+    async fn write_disk(&self, id: &BlockId, block: &Block) {
         let (Some(path), Some((root, limit))) = (self.path(id), self.limits.disk.clone()) else { return };
+        let whole = block.to_file();
+        let size = whole.len() as u64;
+        if size > limit {
+            return;
+        }
         // Now and then somebody has to look how much there is.
-        let written = self.written.fetch_add(data.len() as u64, Relaxed) + data.len() as u64;
+        let written = self.written.fetch_add(size, Relaxed) + size;
         let clean = written >= limit / 10;
         if clean {
             self.written.store(0, Relaxed);
@@ -134,16 +192,15 @@ impl CachedStore {
             fs::create_dir_all(directory).ok()?;
             // Aside and then renamed, so that nobody reads a part.
             let aside = path.with_extension(crate::random_id().ok()?);
-            let mut whole = Sha256::digest(&data).to_vec();
-            whole.extend_from_slice(&data);
-            fs::write(&aside, whole).ok()?;
-            fs::rename(&aside, &path).ok()?;
-            if clean { evict(&root, limit) } else { Some(()) }
+            if fs::write(&aside, whole).and_then(|()| fs::rename(&aside, &path)).is_err() {
+                let _ = fs::remove_file(&aside);
+            }
+            if clean { evict(&root.join(OWN), limit) } else { Some(()) }
         });
         let _ = kept.await; // a full disk only makes it slower
     }
 
-    async fn block(&self, id: &BlockId) -> Option<Bytes> {
+    async fn block(&self, id: &BlockId) -> Option<Block> {
         if let Some(data) = self.memory.lock().unwrap_or_else(PoisonError::into_inner).get(id) {
             self.hits[0].fetch_add(1, Relaxed);
             return Some(data);
@@ -154,25 +211,35 @@ impl CachedStore {
         Some(data)
     }
 
-    fn remember(&self, id: BlockId, data: &Bytes) {
-        self.memory.lock().unwrap_or_else(PoisonError::into_inner).put(id, data.clone(), self.limits.memory_bytes);
+    fn remember(&self, id: BlockId, block: &Block) {
+        self.memory.lock().unwrap_or_else(PoisonError::into_inner).put(id, block, self.limits.memory_bytes);
     }
 
-    /// Take blocks from the store, neighbours in one request, and keep them.
+    /// Something that the store had to give.
+    async fn keep(&self, id: BlockId, block: &Block) {
+        self.hits[2].fetch_add(1, Relaxed);
+        self.remember(id.clone(), block);
+        self.write_disk(&id, block).await;
+    }
+
+    /// Take blocks from the store, neighbours in one request, and keep them. There are fewer if the object ends before.
     async fn fetch(&self, key: &Arc<str>, first: u64, last: u64) -> Result<Vec<Bytes>> {
-        let data = self.inner.get_range(key, first * BLOCK..(last + 1) * BLOCK).await?;
+        let data = self.inner.get_range(key, first * BLOCK..(last + 1).saturating_mul(BLOCK)).await?;
         let mut blocks = Vec::new();
-        for number in first..=last {
-            let start = data.len().min(((number - first) * BLOCK) as usize);
-            let block = data.slice(start..data.len().min(start + BLOCK as usize));
-            self.hits[2].fetch_add(1, Relaxed);
-            let id = (key.clone(), number);
-            self.remember(id.clone(), &block);
-            self.write_disk(&id, block.clone()).await;
-            blocks.push(block);
+        for start in (0..data.len()).step_by(BLOCK as usize) {
+            let block = Block::part(data.slice(start..data.len().min(start + BLOCK as usize)));
+            self.keep((key.clone(), first + blocks.len() as u64), &block).await;
+            blocks.push(block.data);
         }
         Ok(blocks)
     }
+}
+
+/// Whether a file is a block, or a part of one that a process left behind when it died.
+fn is_own(name: &str) -> bool {
+    let is_hex = |text: &str| text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let (name, aside) = name.split_once('.').unwrap_or((name, "0"));
+    name.len() == 64 && is_hex(name) && !aside.is_empty() && is_hex(aside)
 }
 
 /// Delete what was used the longest ago, until there is some room.
@@ -180,8 +247,12 @@ fn evict(root: &std::path::Path, limit: u64) -> Option<()> {
     let mut files = Vec::new();
     for directory in fs::read_dir(root).ok()?.flatten() {
         for file in fs::read_dir(directory.path()).into_iter().flatten().flatten() {
-            if let Ok(meta) = file.metadata() {
-                files.push((meta.modified().ok()?, meta.len(), file.path()));
+            if file.file_name().to_str().is_some_and(is_own)
+                && let Ok(meta) = file.metadata()
+                && meta.is_file()
+                && let Ok(used) = meta.modified()
+            {
+                files.push((used, meta.len(), file.path()));
             }
         }
     }
@@ -205,15 +276,12 @@ impl ObjectStore for CachedStore {
         if !is_constant(key) {
             return self.inner.get(key).await;
         }
-        let id = (Arc::from(key), u64::MAX);
-        if let Some(data) = self.block(&id).await {
-            let etag = crate::ETag::of(&data);
+        let id = (Arc::from(key), WHOLE);
+        if let Some(Block { data, etag: Some(etag) }) = self.block(&id).await {
             return Ok(Object { meta: ObjectMeta { key: key.into(), size: data.len() as u64, etag }, data });
         }
         let found = self.inner.get(key).await?;
-        self.hits[2].fetch_add(1, Relaxed);
-        self.remember(id.clone(), &found.data);
-        self.write_disk(&id, found.data.clone()).await;
+        self.keep(id, &Block { data: found.data.clone(), etag: Some(found.meta.etag.clone()) }).await;
         Ok(found)
     }
 
@@ -223,24 +291,35 @@ impl ObjectStore for CachedStore {
         }
         let key: Arc<str> = key.into();
         let (first, last) = (range.start / BLOCK, (range.end - 1) / BLOCK);
-        let mut parts: Vec<Option<Bytes>> = Vec::new();
-        for number in first..=last {
-            parts.push(self.block(&(key.clone(), number)).await);
-        }
-        let mut at = 0;
-        while at < parts.len() {
-            if parts[at].is_some() {
-                at += 1;
+        let mut blocks: Vec<Bytes> = Vec::new();
+        let mut number = first;
+        // The range may go far beyond the end, which is where a block is not full.
+        let is_over = |blocks: &[Bytes]| blocks.last().is_some_and(|block| (block.len() as u64) < BLOCK);
+        while number <= last && !is_over(&blocks) {
+            if let Some(block) = self.block(&(key.clone(), number)).await {
+                blocks.push(block.data);
+                number += 1;
                 continue;
             }
-            let end = (at..parts.len()).find(|&other| parts[other].is_some()).unwrap_or(parts.len());
-            let fetched = self.fetch(&key, first + at as u64, first + end as u64 - 1).await?;
-            for (part, block) in parts[at..end].iter_mut().zip(fetched) {
-                *part = Some(block);
+            // This one and those after it that are missing too.
+            let (mut end, mut next) = (number, None);
+            while end < last && end - number + 1 < TOGETHER && next.is_none() {
+                next = self.block(&(key.clone(), end + 1)).await;
+                end += u64::from(next.is_none());
             }
-            at = end;
+            let fetched = self.fetch(&key, number, end).await?;
+            let is_all = fetched.len() as u64 == end - number + 1;
+            blocks.extend(fetched);
+            if !is_all {
+                break;
+            }
+            number = end + 1;
+            if let Some(next) = next {
+                blocks.push(next.data);
+                number += 1;
+            }
         }
-        let blocks = parts.into_iter().flatten().enumerate().map(|(at, block)| {
+        let blocks = blocks.into_iter().enumerate().map(|(at, block)| {
             let start = (first + at as u64) * BLOCK;
             let from = range.start.saturating_sub(start).min(block.len() as u64);
             let to = (range.end - start).min(block.len() as u64);
@@ -293,7 +372,7 @@ mod tests {
         let root = std::env::temp_dir().join(crate::random_id().unwrap());
         let open = |memory_bytes| {
             let disk = Some((root.clone(), 100 * BLOCK));
-            CachedStore::new(Arc::new(memory.clone()), CacheLimits { memory_bytes, disk })
+            CachedStore::new(Arc::new(memory.clone()), "s3://lake/", CacheLimits { memory_bytes, disk })
         };
         let store = open(10 * BLOCK);
         let mut rng = ticklake_core::Rng::new(1);
@@ -304,7 +383,15 @@ mod tests {
             assert_eq!(found, data.slice(from..to));
         }
         assert_eq!(store.stats().missed, 3, "each block once");
-        assert_eq!(store.get("t/data/a.parquet").await.unwrap().data, data);
+        for range in [0..u64::MAX, 5..u64::MAX, 2 * BLOCK..u64::MAX, 100 * BLOCK..u64::MAX, u64::MAX - 1..u64::MAX] {
+            let from = data.len().min(range.start as usize);
+            assert_eq!(store.get_range("t/data/a.parquet", range).await.unwrap(), data.slice(from..));
+        }
+        // The version is what the store said.
+        let first = store.get("t/data/a.parquet").await.unwrap();
+        assert_eq!(first.data, data);
+        assert_eq!(store.get("t/data/a.parquet").await.unwrap(), first);
+        assert_eq!(open(0).get("t/data/a.parquet").await.unwrap(), first);
 
         // Another process finds them on the disk, also when the store does not answer.
         memory.inject(FaultRule { times: None, ..FaultRule::new(FaultKind::Error, Op::GetRange) }).unwrap();
@@ -312,7 +399,7 @@ mod tests {
         assert_eq!(other.get_range("t/data/a.parquet", 5..BLOCK + 5).await.unwrap(), data.slice(5..BLOCK as usize + 5));
         assert_eq!(other.stats(), CacheStats { memory: 0, disk: 2, missed: 0 });
         // A damaged block is none.
-        for directory in fs::read_dir(&root).unwrap().flatten() {
+        for directory in fs::read_dir(root.join(OWN)).unwrap().flatten() {
             for file in fs::read_dir(directory.path()).unwrap().flatten() {
                 let mut damaged = fs::read(file.path()).unwrap();
                 *damaged.last_mut().unwrap() ^= 1;
@@ -323,10 +410,39 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// The directory may be one that somebody uses for other things, too.
+    #[tokio::test]
+    async fn only_its_own_files_are_deleted() {
+        let memory = MemoryStore::new();
+        let root = std::env::temp_dir().join(crate::random_id().unwrap());
+        fs::create_dir_all(root.join("photos")).unwrap();
+        fs::create_dir_all(root.join("ab")).unwrap();
+        let others = [root.join("photos/cat.jpg"), root.join("ab/notes.txt")];
+        others.iter().for_each(|path| fs::write(path, vec![1; 3 * BLOCK as usize]).unwrap());
+        let disk = Some((root.clone(), 2 * BLOCK));
+        let store = CachedStore::new(Arc::new(memory.clone()), "s3://lake/", CacheLimits { memory_bytes: 0, disk });
+        for name in 0..6 {
+            let key = format!("t/data/{name}.parquet");
+            memory.put(&key, vec![name; BLOCK as usize].into(), Condition::Always).await.unwrap();
+            store.get_range(&key, 0..BLOCK).await.unwrap();
+        }
+        assert!(others.iter().all(|path| path.exists()), "files of somebody else are gone");
+        let directories = fs::read_dir(root.join(OWN)).unwrap().flatten();
+        let count: usize = directories.map(|directory| fs::read_dir(directory.path()).unwrap().count()).sum();
+        assert!((1..=2).contains(&count), "{count}");
+        // Another store with the same names has other blocks.
+        let other = MemoryStore::new();
+        other.put("t/data/5.parquet", "other".into(), Condition::Always).await.unwrap();
+        let limits = CacheLimits { memory_bytes: 0, disk: Some((root.clone(), 2 * BLOCK)) };
+        let other = CachedStore::new(Arc::new(other), "s3://other", limits);
+        assert_eq!(other.get_range("t/data/5.parquet", 0..BLOCK).await.unwrap(), "other");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn what_changes_is_never_kept() {
         let memory = MemoryStore::new();
-        let store = CachedStore::new(Arc::new(memory), CacheLimits { memory_bytes: 1 << 20, disk: None });
+        let store = CachedStore::new(Arc::new(memory), "s3://lake", CacheLimits { memory_bytes: 1 << 20, disk: None });
         for key in ["scheduler/lease.json", "t/metadata/v1.metadata.json", "nodes/manifests/a/b.json"] {
             for text in ["one", "two"] {
                 store.put(key, text.into(), Condition::Always).await.unwrap();
@@ -342,12 +458,12 @@ mod tests {
         let mut memory = Memory::default();
         let id = |number| -> BlockId { ("a".into(), number) };
         for number in 0..3 {
-            memory.put(id(number), Bytes::from(vec![0; 10]), 30);
+            memory.put(id(number), &Block::part(vec![0; 10].into()), 30);
         }
         assert!(memory.get(&id(0)).is_some());
-        memory.put(id(3), Bytes::from(vec![0; 10]), 30);
+        memory.put(id(3), &Block::part(vec![0; 10].into()), 30);
         assert!(memory.get(&id(1)).is_none() && memory.get(&id(0)).is_some() && memory.bytes == 30);
-        memory.put(id(4), Bytes::from(vec![0; 99]), 30);
+        memory.put(id(4), &Block::part(vec![0; 99].into()), 30);
         assert!(memory.get(&id(4)).is_none());
     }
 }

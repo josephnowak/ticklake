@@ -9,8 +9,9 @@ struct Page(String);
 
 impl Page {
     fn metric(&mut self, name: &str, help: &str, rows: &[(Vec<(&str, &str)>, f64)]) {
+        let kind = if name.ends_with("_total") { "counter" } else { "gauge" };
         // Writing to a string cannot fail.
-        let _ = writeln!(self.0, "# HELP {name} {help}\n# TYPE {name} gauge");
+        let _ = writeln!(self.0, "# HELP {name} {help}\n# TYPE {name} {kind}");
         for (labels, value) in rows {
             let labels: Vec<String> = labels
                 .iter()
@@ -77,6 +78,29 @@ pub async fn render(client: &Client) -> Result<String> {
         &tables(&|table| table.durable as f64),
     );
     page.metric("ticklake_table_subscribers", "Places of subscribers.", &tables(&|table| table.watches as f64));
+    let work = |value: &dyn Fn(&ticklake_node::WorkState) -> Option<f64>| -> Vec<_> {
+        let rows = states.iter().flat_map(|(name, _, state)| {
+            state.work.iter().filter_map(|work| {
+                Some((vec![("node", *name), ("work", &*work.work), ("table", &*work.table)], value(work)?))
+            })
+        });
+        rows.collect()
+    };
+    page.metric(
+        "ticklake_node_failures_total",
+        "Tries that failed of what the node does by itself. Some fail while a cluster changes.",
+        &work(&|work| Some(work.failures as f64)),
+    );
+    page.metric(
+        "ticklake_node_failing_seconds",
+        "For how long it has failed without a success. 0 if it works. Alert on this.",
+        &work(&|work| Some(work.failing_ms as f64 / 1e3)),
+    );
+    page.metric(
+        "ticklake_node_worked_seconds",
+        "How long ago it worked.",
+        &work(&|work| work.worked_ms.map(|ms| ms as f64 / 1e3)),
+    );
     let mut waiting = Vec::new();
     for table in client.tables().await? {
         waiting.push((table.clone(), client.unpromoted(&table).await?));

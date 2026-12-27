@@ -234,7 +234,12 @@ the machine some room.
 **The log** is on by default, on the disk of the node, in a directory for each lake and name of a node. A node that restarts
 publishes what its log has. If somebody took over meanwhile (after about 6 s), the log is thrown away, because the producers have
 sent those rows elsewhere. It limits what a node can take to what its disk can write: 3.2 M rows/s
-[on one disk](../benchmarks/rust-questdb/RESULTS.md). A damaged end of the log is where it ends.
+[on one disk](../benchmarks/rust-questdb/RESULTS.md). What follows a damaged record is not used: a
+producer is told how far the node got, and would never send what is missing in between. An incomplete last write is normal after a
+crash, because nobody was told of it. If more can be damaged, the log is kept as `damaged-…`, and the node says so.
+
+**If the disk of the log fails or is full**, nothing is confirmed that is not safe. The node publishes what it has at once, confirms
+those rows because they are on the store, and then tries the disk again. Until it works, writes take as long as an upload.
 
 | Setting | Default |
 |---|---|
@@ -455,6 +460,11 @@ Functions on Arrow data, with or without a lake:
 * **Metrics** in the text format of Prometheus, for each node: whether it answers, whether it leads, its memory and limit, and how
   long it has not reached the store. For each table: unpublished bytes and their age, batches, subscribers, and files that
   Iceberg does not have yet.
+* **What fails**: a node does much that nobody waits for: `publish`, `promote`, `derive` (bars), `maintain`, `join`, `log` and others. It
+  counts the failures of each. `ticklake_node_failing_seconds` is above 0 while something does not work, so alert on it. `ticklake status`
+  and `nodes()` in Python show the same with the error.
+* **Lines on the standard error**: `TICKLAKE_LOG` is `off`, `error`, `warn`, `info` or `debug`. The programs begin with `info`, Python with
+  `warn`. Errors that a change of the cluster explains are told after 30 seconds, and all others at once.
 * **Commands**: `ticklake node`, `status`, `promote`, `maintain`, `gateway`, `grant`, and `ticklake-sql`.
 
 ## 20. Access and encryption
@@ -485,7 +495,8 @@ Each step can stop anywhere and be done again. A compaction never loses a row th
 gives up and starts again later. Readers keep working, because old files stay as long as a snapshot names them. **A read that takes
 longer than 7 days can fail.**
 
-Another cache of files (`cache_bytes`, `cache_dir`) is safe, because data files never change. Blocks on disk have checksums.
+Another cache of files (`cache_bytes`, `cache_dir`) is safe, because data files never change. Blocks on disk have checksums. They are in a
+directory `ticklake-cache-1` of their own, and nothing else is ever deleted. Several lakes can share it.
 
 ## 22. What happens when…
 
@@ -504,7 +515,8 @@ Another cache of files (`cache_bytes`, `cache_dir`) is safe, because data files 
 | Two bulk loads at once | — | both are there | the second waits |
 | A row comes late, by days | stored like any other, in its own partition | | bars are corrected. Order books are not, after 5 minutes |
 | Clocks differ by more than 3 s | safe | safe | two nodes may think that they lead. Terms and conditional writes still let only one of them change anything |
-| A disk of a node's log is damaged | what was before the damage is used | safe | |
+| A disk of a node's log is damaged | what was before the damage is used | safe | an error in the log of the process, and the file is kept |
+| A disk of a node's log is full or fails | confirmed only once they are on the store | safe | writes are slow, and `log` is failing (section 19) |
 | Another engine writes to the table | — | both are kept | a compaction is refused while there are deletes of single rows from other engines |
 
 The simulator provokes crashes, pauses, cuts, clock errors and store faults of this list with the real code, and checks that no row

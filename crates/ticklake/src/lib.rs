@@ -50,8 +50,8 @@ pub async fn open_store(url: &str) -> Result<SharedStore> {
 }
 
 /// The same store with a cache of data files and manifests, which never change.
-pub fn cached(store: SharedStore, limits: CacheLimits) -> SharedStore {
-    Arc::new(CachedStore::new(store, limits))
+pub fn cached(store: SharedStore, url: &str, limits: CacheLimits) -> SharedStore {
+    Arc::new(CachedStore::new(store, url, limits))
 }
 
 /// What a client and a node of this process share.
@@ -118,6 +118,24 @@ pub fn log_directory() -> PathBuf {
         of("XDG_STATE_HOME").or_else(|| Some(of("HOME")?.join(".local/state")))
     };
     base.unwrap_or_default().join("ticklake")
+}
+
+/// Write what the nodes of this process have to say to its standard error: errors, and what changes in the cluster. The
+/// variable `TICKLAKE_LOG` says how much, or else `level`: `off`, `error`, `warn`, `info` or `debug`. An application with a
+/// subscriber of its own for `tracing` does not need this.
+pub fn show_log(level: &str) -> Result<()> {
+    use tracing_subscriber::filter::{LevelFilter, Targets};
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
+    let asked = std::env::var("TICKLAKE_LOG").unwrap_or_else(|_| level.into());
+    let level: LevelFilter = asked
+        .parse()
+        .map_err(|_| Error::invalid(format!("TICKLAKE_LOG is off, error, warn, info or debug, and not {asked:?}")))?;
+    let lines = tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_ansi(false);
+    // Somebody else may have set one before, which then stays.
+    let _ = tracing_subscriber::registry().with(Targets::new().with_target("ticklake", level)).with(lines).try_init();
+    Ok(())
 }
 
 /// A node that works. Dropped, it dies as in a crash.
@@ -187,10 +205,13 @@ pub async fn serve(shared: Shared, settings: Serve) -> Result<Running> {
             let node = node.clone();
             async move { node.run().await }
         }),
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                let _ = rights.refresh(&shared.store).await;
+        tokio::spawn({
+            let node = node.clone();
+            async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    node.note("read rights", &rights.refresh(&shared.store).await);
+                }
             }
         }),
     ];

@@ -13,6 +13,7 @@ use ticklake_core::{Error, NodeId, Result, SeriesKey, Span};
 use ticklake_table::Selection;
 use tokio::time::timeout;
 
+use crate::health::WorkState;
 use crate::manifest::Position;
 use crate::shard::{Arrived, ShardTail};
 
@@ -151,6 +152,9 @@ pub struct NodeState {
     /// The tables that it has open.
     #[serde(default)]
     pub tables: Vec<TableState>,
+    /// What it does by itself, and whether it works.
+    #[serde(default)]
+    pub work: Vec<WorkState>,
     /// Bytes that came in since the last ping of the scheduler, by table and start of the interval.
     pub load: Vec<(String, u64, u64)>,
 }
