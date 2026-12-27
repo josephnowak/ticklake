@@ -51,7 +51,7 @@ something fails, is in [how it works](how-it-works.md).
 pip install ticklake
 ```
 
-Until the first version is on PyPI, or to change it, build it from the repository, with Rust installed:
+There are ready packages for Linux and macOS (x86-64 and ARM) and for Windows (x86-64). Elsewhere, or to change it, build it from the repository, with Rust installed:
 
 ```bash
 pip install maturin
