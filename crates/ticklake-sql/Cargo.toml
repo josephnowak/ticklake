@@ -34,7 +34,7 @@ arrow-flight = { version = "58.4", features = ["flight-sql"] }
 arrow-ipc.workspace = true
 arrow-schema.workspace = true
 async-trait.workspace = true
-datafusion = { version = "54.2", default-features = false, features = ["datetime_expressions", "math_expressions", "nested_expressions", "regex_expressions", "sql", "string_expressions", "unicode_expressions"] }
+datafusion = { version = "56.0", default-features = false, features = ["datetime_expressions", "math_expressions", "nested_expressions", "regex_expressions", "sql", "string_expressions", "unicode_expressions"] }
 futures-util.workspace = true
 prost = "0.14"
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "signal"] }
