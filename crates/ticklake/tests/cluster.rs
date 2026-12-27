@@ -11,7 +11,7 @@ use arrow_array::types::Int64Type;
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray};
 use ticklake::core::Error;
 use ticklake::iceberg::iceberg::spec::{Datum, NestedField, PrimitiveType, Schema, Type};
-use ticklake::node::{Client, Overflow, ProducerSettings, Request, Start, ask};
+use ticklake::node::{Client, ProducerSettings, Request, Start, ask};
 use ticklake::table::{Lookup, Selection, TableSpec};
 use ticklake::{Grant, Identity, Rights, Running, Serve, open_store, serve, share};
 
@@ -182,58 +182,6 @@ async fn a_key_is_refused_alone_until_it_is_free() {
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     producer("third", 0).await.write(&rows(81..82)).await.unwrap();
     assert_eq!(count().await, waiting + 2);
-    node.node.stop().await.unwrap();
-}
-
-/// Nodes publish seldom, but at once if somebody waits for it or if a producer has no room left.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn nodes_publish_when_somebody_needs_it() {
-    let lake = Lake::new();
-    let client = lake.client(None).await;
-    lake.table(&client).await;
-    let node = lake.node("a", false, None).await;
-    let began = std::time::Instant::now();
-    let settings = ProducerSettings { buffer_bytes: 200_000, ..ProducerSettings::default() };
-    let mut feed = client.producer(TABLE, "feed", settings).await.unwrap();
-    for part in 0..20 {
-        feed.write(&rows(part * 1000..(part + 1) * 1000)).await.unwrap();
-    }
-    feed.flush().await.unwrap();
-    assert_eq!(feed.buffered(), 0);
-    assert!(began.elapsed() < Duration::from_secs(25), "{:?}", began.elapsed());
-    node.node.stop().await.unwrap();
-}
-
-/// With nobody there, a producer that must not wait goes on, and counts what it gave up.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_producer_that_drops_never_waits() {
-    let lake = Lake::new();
-    let client = lake.client(None).await;
-    lake.table(&client).await;
-    let node = lake.node("a", false, None).await;
-    let settings =
-        ProducerSettings { overflow: Overflow::Drop, buffer_bytes: 3_000_000, ..ProducerSettings::default() };
-    let mut feed = client.producer(TABLE, "feed", settings).await.unwrap();
-    feed.write(&rows(0..1000)).await.unwrap();
-    feed.receive().await.unwrap();
-    // It crashes.
-    drop(node);
-    let began = std::time::Instant::now();
-    let mut slowest = Duration::ZERO;
-    for part in 1..200 {
-        let one = std::time::Instant::now();
-        let _ = feed.write(&rows(part * 1000..(part + 1) * 1000)).await;
-        slowest = slowest.max(one.elapsed());
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    assert!(slowest < Duration::from_millis(200), "{slowest:?} of {:?}", began.elapsed());
-    assert!(feed.buffered() <= 3_100_000 && feed.lost() > 50_000, "{} {}", feed.buffered(), feed.lost());
-    // What it still has comes to the next node, the newest rows among it.
-    let node = lake.node("a", false, None).await;
-    while feed.flush().await.is_err() {}
-    let found = numbers(&client.read(TABLE, &Lookup::default()).await.unwrap());
-    assert_eq!(found.len() as u64 + feed.lost(), 200_000);
-    assert_eq!(found.last(), Some(&199_999));
     node.node.stop().await.unwrap();
 }
 

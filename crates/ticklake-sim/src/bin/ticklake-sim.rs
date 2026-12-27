@@ -1,5 +1,6 @@
-//! `ticklake-sim [leases|commits|cluster] [--first SEED] [--seeds N] [--minutes M]`: look for defects, or
-//! replay one seed. Without a name it runs every simulation.
+//! `ticklake-sim [leases|commits|cluster] [--first SEED] [--seeds N] [--minutes M] [--twice N]`: look for defects, or
+//! replay one seed. Without a name it runs every simulation. The first N of `--twice` run again and must do exactly the same.
+//! `ticklake-sim known` runs those that found a defect once.
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,11 +34,28 @@ const ALL: [Simulation; 3] = [
     },
 ];
 
+/// Histories that found a defect, by the index of their simulation. After a change of the code a seed tells another story, so
+/// each defect also needs a test that provokes it.
+const KNOWN: [(usize, u64, &str); 1] =
+    [(2, 3464, "a follower of bars read what it had missed one piece at a time, and took a minute")];
+
+fn known() -> ExitCode {
+    let mut good = true;
+    for (at, seed, what) in KNOWN {
+        println!("{what}:");
+        good &= ALL[at].look(seed, 1, ALL[at].minutes, 1);
+    }
+    if good { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
 fn main() -> ExitCode {
-    let (mut first, mut seeds, mut minutes) = (0, 200, None);
+    let (mut first, mut seeds, mut minutes, mut twice) = (0, 200, None, 0);
     let mut chosen = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(name) = args.next() {
+        if name == "known" {
+            return known();
+        }
         if let Some(found) = ALL.iter().find(|known| known.name == name) {
             chosen.push(*found);
             continue;
@@ -47,18 +65,19 @@ fn main() -> ExitCode {
             "--first" => first = value,
             "--seeds" => seeds = value,
             "--minutes" => minutes = Some(value),
+            "--twice" => twice = value,
             _ => return usage(),
         }
     }
     let mut good = true;
     for simulation in if chosen.is_empty() { &ALL[..] } else { &chosen } {
-        good &= simulation.look(first, seeds, minutes.unwrap_or(simulation.minutes));
+        good &= simulation.look(first, seeds, minutes.unwrap_or(simulation.minutes), twice);
     }
     if good { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
 impl Simulation {
-    fn look(&self, first: u64, seeds: u64, minutes: u64) -> bool {
+    fn look(&self, first: u64, seeds: u64, minutes: u64, twice: u64) -> bool {
         let name = self.name;
         let (began, next, failed) = (Instant::now(), AtomicU64::new(first), AtomicU64::new(0));
         let work = || {
@@ -67,7 +86,14 @@ impl Simulation {
                 if seed >= first + seeds {
                     break;
                 }
-                match (self.run)(seed, minutes) {
+                let mut done = (self.run)(seed, minutes);
+                if seed - first < twice {
+                    let again = (self.run)(seed, minutes);
+                    if again != done {
+                        done = Err(format!("it does not replay: {done:?}, and then {again:?}"));
+                    }
+                }
+                match done {
                     Ok(outcome) if seeds == 1 => println!("{name}, seed {seed}: {outcome}"),
                     Ok(_) => {}
                     Err(error) => {
@@ -90,6 +116,8 @@ impl Simulation {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: ticklake-sim [leases|commits|cluster] [--first SEED] [--seeds N] [--minutes M]");
+    eprintln!(
+        "usage: ticklake-sim [leases|commits|cluster] [--first SEED] [--seeds N] [--minutes M] [--twice N] | known"
+    );
     ExitCode::from(2)
 }

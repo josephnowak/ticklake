@@ -35,11 +35,11 @@ use ticklake_store::Ids;
 use tokio::time::Instant;
 
 use crate::bars::Bars;
-use crate::encode::batch;
+use crate::encode::{batch, cores};
 use crate::grid::{Input, numbers_of, time_at, time_of};
 use crate::matrix::{self, Codec, Matrix};
 use crate::spec::{column, missing};
-use crate::tail::{Data, FileRef, Selection, Tail, read_files};
+use crate::tail::{Data, FileRef, Piece, Selection, Tail, read_files};
 use crate::window::{Calendar, Life, Plan, Scan, Windows};
 use crate::write::{Seen, arrow, arrow_schema, conform, last_of, newest, stamp, write_as};
 use crate::{Lookup, TableSpec, write};
@@ -212,22 +212,15 @@ impl SeriesTable {
     /// The rows of a tail alone, also those that the table has by now.
     pub async fn read_pieces(&self, selection: &Selection, tail: &Tail) -> Result<Vec<RecordBatch>> {
         let table = self.catalog.load(&self.name).await?;
-        let spec = TableSpec::of(table.metadata())?;
-        let lookup = selection.lookup(&spec, table.metadata().current_schema())?;
-        let mut found = Vec::new();
-        let mut files = Vec::new();
-        for piece in &tail.pieces {
-            match &piece.data {
-                Data::Rows(rows) => found.extend(selection.filter(rows, &spec)?),
-                Data::Files(more) => {
-                    for file in more {
-                        files.push(file.open(&table)?);
-                    }
-                }
-            }
-        }
-        found.extend(read_files(&table, files, &lookup).await?);
-        Ok(found)
+        read_pieces(&table, selection, &tail.pieces).await
+    }
+
+    /// The same for each piece by itself, in their order, and several at once.
+    pub async fn read_each(&self, selection: &Selection, pieces: &[Piece]) -> Result<Vec<Vec<RecordBatch>>> {
+        let table = &self.catalog.load(&self.name).await?;
+        let read = |piece| read_pieces(table, selection, std::slice::from_ref(piece));
+        let reads: Vec<_> = pieces.iter().map(read).collect();
+        stream::iter(reads).buffered(PIECES_AT_ONCE).try_collect().await
     }
 
     /// List these series, if they are not. It must be done before anybody is told that their rows were accepted: a read by
@@ -894,10 +887,8 @@ pub(crate) fn stream_tasks(
     at_once: Option<usize>,
 ) -> Result<BoxStream<'static, Result<RecordBatch>>> {
     let runtime = iceberg::Runtime::try_current().map_err(ours)?;
-    let mut reader = ArrowReaderBuilder::new(table.file_io().clone(), runtime);
-    if let Some(files) = at_once {
-        reader = reader.with_data_file_concurrency_limit(files);
-    }
+    let reader = ArrowReaderBuilder::new(table.file_io().clone(), runtime)
+        .with_data_file_concurrency_limit(at_once.unwrap_or_else(cores));
     let reader = reader.with_row_group_filtering_enabled(true).with_row_selection_enabled(true).build();
     let tasks = Box::pin(stream::iter(tasks.into_iter().map(Ok)));
     Ok(reader.read(tasks).map_err(ours)?.stream().map_err(ours).boxed())
@@ -906,6 +897,27 @@ pub(crate) fn stream_tasks(
 pub(crate) fn project(rows: &RecordBatch, names: &[String]) -> Result<RecordBatch> {
     let place = |name: &String| rows.schema_ref().index_of(name).map_err(arrow);
     rows.project(&names.iter().map(place).collect::<Result<Vec<_>>>()?).map_err(arrow)
+}
+
+/// The files of a tail are small, and a read of one is mostly waiting for the store.
+const PIECES_AT_ONCE: usize = 32;
+
+async fn read_pieces(table: &Table, selection: &Selection, pieces: &[Piece]) -> Result<Vec<RecordBatch>> {
+    let spec = TableSpec::of(table.metadata())?;
+    let lookup = selection.lookup(&spec, table.metadata().current_schema())?;
+    let (mut found, mut files) = (Vec::new(), Vec::new());
+    for piece in pieces {
+        match &piece.data {
+            Data::Rows(rows) => found.extend(selection.filter(rows, &spec)?),
+            Data::Files(more) => {
+                for file in more {
+                    files.push(file.open(table)?);
+                }
+            }
+        }
+    }
+    found.extend(read_files(table, files, &lookup).await?);
+    Ok(found)
 }
 
 /// The distinct series of some rows. It is quick if those of one series come together.

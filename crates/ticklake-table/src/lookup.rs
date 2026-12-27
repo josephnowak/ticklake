@@ -10,6 +10,7 @@ use ticklake_core::{Component, Error, Result, Span};
 use ticklake_iceberg::{iceberg, ours};
 
 use crate::TableSpec;
+use crate::encode::cores;
 
 /// Rows by any part of their identity, and by time: one option, every option of an underlying, or
 /// an option without knowing its underlying.
@@ -104,7 +105,7 @@ impl Lookup {
         let spec = if bounded { TableSpec::of(table.metadata())? } else { TableSpec::new(&[], &[], None) };
         let filter = self.predicate(&spec)?;
         let mut scan = table.scan().with_filter(filter).with_row_group_filtering_enabled(true);
-        scan = scan.with_row_selection_enabled(true);
+        scan = scan.with_row_selection_enabled(true).with_concurrency_limit(cores());
         if let Some(columns) = &self.columns {
             scan = scan.select(columns);
         }

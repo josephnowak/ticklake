@@ -1,0 +1,26 @@
+name: nightly
+
+# Histories of the simulator that nobody has seen yet. One that fails is replayed with the workflow `replay`, or with
+# `cargo run --release -p ticklake-sim -- cluster --first SEED --seeds 1`, and goes to the list of known ones.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  simulation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --profile sim --locked -p ticklake-sim
+      - run: target/sim/ticklake-sim leases --seeds 5000 --twice 500 --first "$((GITHUB_RUN_NUMBER * 5000))"
+      - run: target/sim/ticklake-sim commits --seeds 600 --twice 60 --first "$((GITHUB_RUN_NUMBER * 600))"
+        if: always()
+      - run: target/sim/ticklake-sim cluster --seeds 1000 --twice 50 --first "$((GITHUB_RUN_NUMBER * 1000))"
+        if: always()

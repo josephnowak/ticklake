@@ -1,0 +1,29 @@
+name: package
+
+# What crates.io would get, built from the packages alone, and with the oldest compiler that they promise.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ["**/Cargo.toml", "Cargo.lock", "crates/*/README.md", "tools/rust/publish.sh", ".github/workflows/package.yml"]
+
+concurrency:
+  group: package-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable 1.95 --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: tools/rust/publish.sh --check
+      - run: cargo publish --workspace --locked --dry-run
+      - run: cargo +1.95 check --locked -p ticklake -p ticklake-sql

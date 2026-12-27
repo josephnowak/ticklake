@@ -330,12 +330,11 @@ impl Subscription {
             }
         }
         if source.is_some() {
-            // One after another, because each has its own age.
+            // Each by itself, because it has its own age.
             missed.sort_by_key(|piece| piece.age);
-            for piece in std::mem::take(&mut missed) {
-                let map = piece.age.map;
-                let rows = self.table.read_pieces(&self.selection, &Tail { pieces: vec![piece] }).await?;
-                bars.extend(rows.into_iter().map(|rows| (rows, Some(map))));
+            let pieces = std::mem::take(&mut missed);
+            for (piece, rows) in pieces.iter().zip(self.table.read_each(&self.selection, &pieces).await?) {
+                bars.extend(rows.into_iter().map(|rows| (rows, Some(piece.age.map))));
             }
             // It has all rows, also those of the others.
             bars.extend(computed.map(|rows| (rows, None)));

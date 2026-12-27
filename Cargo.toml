@@ -81,3 +81,9 @@ debug = false
 codegen-units = 16
 lto = "thin"
 debug = "line-tables-only"
+
+# The simulator in CI, where it is built almost as long as it runs.
+[profile.sim]
+inherits = "release"
+lto = false
+debug = false

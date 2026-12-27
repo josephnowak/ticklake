@@ -33,6 +33,8 @@ pub struct Outcome {
     pub replaces: usize,
     pub crashes: usize,
     pub versions: u64,
+    /// A digest of all that happened, and when.
+    pub history: u64,
 }
 
 /// The rows of each file: the numbers of the appends that they came from. Every process writes here
@@ -251,7 +253,13 @@ impl World {
             }
         }
         let versions = ticklake_iceberg::version_of(table.metadata_location().unwrap_or("")).unwrap_or(0);
-        Ok(Outcome { appends: ledger.appended.len(), replaces: ledger.replaces, crashes: ledger.crashes, versions })
+        Ok(Outcome {
+            appends: ledger.appended.len(),
+            replaces: ledger.replaces,
+            crashes: ledger.crashes,
+            versions,
+            history: self.dice.history(),
+        })
     }
 }
 

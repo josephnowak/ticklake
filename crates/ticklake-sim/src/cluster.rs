@@ -33,7 +33,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 use crate::{Dice, SimClock, SimStore, Weather};
 
-const TABLE: &str = "market.trades";
+pub(crate) const TABLE: &str = "market.trades";
 const BARS: &str = "market.bars";
 /// In microseconds. Of about 200 rows, one comes in each millisecond.
 const EVERY: i64 = 200_000;
@@ -49,22 +49,24 @@ pub struct Outcome {
     pub crashes: u64,
     pub moves: usize,
     pub delivered: usize,
+    /// A digest of all that happened, and when.
+    pub history: u64,
 }
 
 /// The machines that can be reached, and what the wires do.
 #[derive(Debug, Default)]
-struct Wires {
-    nodes: Mutex<HashMap<String, Arc<Node>>>,
+pub(crate) struct Wires {
+    pub(crate) nodes: Mutex<HashMap<String, Arc<Node>>>,
     /// Machines that nobody reaches, and that reach nobody.
     cut: Mutex<BTreeSet<String>>,
 }
 
 /// The network as one machine sees it.
 #[derive(Clone, Debug)]
-struct SimNetwork {
-    wires: Arc<Wires>,
-    dice: Dice,
-    own: String,
+pub(crate) struct SimNetwork {
+    pub(crate) wires: Arc<Wires>,
+    pub(crate) dice: Dice,
+    pub(crate) own: String,
 }
 
 impl SimNetwork {
@@ -200,7 +202,7 @@ pub fn simulate(seed: u64, minutes: u64) -> Result<Outcome, String> {
     })
 }
 
-fn schema() -> Schema {
+pub(crate) fn schema() -> Schema {
     let field = |id, name, kind| Arc::new(NestedField::required(id, name, Type::Primitive(kind)));
     let fields = [
         field(1, "underlying", PrimitiveType::String),
@@ -211,7 +213,7 @@ fn schema() -> Schema {
     Schema::builder().with_fields(fields).build().expect("a schema")
 }
 
-fn numbers(batches: &[RecordBatch]) -> Vec<i64> {
+pub(crate) fn numbers(batches: &[RecordBatch]) -> Vec<i64> {
     let column =
         |batch: &RecordBatch| batch.column_by_name("n").expect("n").as_primitive::<Int64Type>().values().to_vec();
     batches.iter().flat_map(column).collect()
@@ -353,6 +355,7 @@ impl World {
             crashes: self.crashes.get(),
             moves,
             delivered: delivered.len(),
+            history: self.dice.history(),
         })
     }
 
@@ -500,7 +503,11 @@ impl World {
                     }
                 }
                 match came {
-                    Ok(Some(rows)) => self.followed.borrow_mut().extend(bars_in(&[rows])),
+                    Ok(Some(rows)) => {
+                        let new = bars_in(&[rows]);
+                        self.dice.note(&("followed", &new));
+                        self.followed.borrow_mut().extend(new);
+                    }
                     Ok(None) => {}
                     Err(Error::Unavailable(_) | Error::Storage(_) | Error::UnknownOutcome(_)) => {
                         sleep(Duration::from_millis(500)).await;
@@ -793,7 +800,9 @@ impl World {
                 *self.note.borrow_mut() = format!("{:?} at {:?}", subscription.seen(), self.began.elapsed());
                 match subscription.next(Duration::from_secs(2)).await {
                     Ok(Some(rows)) => {
-                        for n in numbers(&[rows]) {
+                        let new = numbers(&[rows]);
+                        self.dice.note(&("delivered", &new));
+                        for n in new {
                             *self.delivered.borrow_mut().entry(n).or_default() += 1;
                         }
                     }
@@ -812,15 +821,15 @@ impl World {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
+    /// Few and short here, without optimization. `ticklake-sim cluster --twice 1` does the same with as many as you like.
     #[test]
-    fn seeds_pass() {
-        for seed in 0..3 {
-            let outcome = simulate(seed, 3).unwrap_or_else(|error| panic!("seed {seed}: {error}"));
-            assert!(outcome.rows > 300 && outcome.reads > 1, "seed {seed}: {outcome:?}");
-            assert_eq!(simulate(seed, 3), Ok(outcome), "seed {seed} does not replay");
-        }
+    fn a_seed_passes_and_replays() {
+        let outcome = simulate(1, 1).unwrap();
+        assert!(outcome.rows > 100, "{outcome:?}");
+        assert_eq!(simulate(1, 1), Ok(outcome));
     }
 }
