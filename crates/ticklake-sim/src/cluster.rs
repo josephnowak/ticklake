@@ -745,13 +745,13 @@ impl World {
                 }
             }
             if self.dice.chance(0.2) {
-                self.read_matrix(&client).await;
+                self.scan(&client).await;
             }
         }
     }
 
     /// The matrix has the value of the last row of each option and day, as an ordinary read has it.
-    async fn read_matrix(&self, client: &Client) {
+    async fn scan(&self, client: &Client) {
         let days = vec![20_832, 20_833];
         let series: Vec<SeriesKey> = (0..SYMBOLS as i64).map(SeriesKey::from).collect();
         let before = self.confirmed.borrow().clone();
@@ -759,10 +759,10 @@ impl World {
         let scan = ticklake_table::Scan {
             series: Some(series.clone()),
             fields: Some(vec!["n".into()]),
-            ..ticklake_table::Scan::new(ticklake_table::Calendar::Days(days.clone()), 2)
+            ..ticklake_table::Scan::whole(ticklake_table::Calendar::Days(days.clone()))
         };
-        let Ok(mut windows) = client.scan_window(TABLE, scan).await else { return };
-        let Ok(Some(window)) = windows.next().await else { return };
+        let Ok(mut batches) = client.scan(TABLE, scan).await else { return };
+        let Ok(Some(batch)) = batches.next().await else { return };
         let mut last = BTreeMap::<(i64, i64), (i64, i64)>::new();
         for batch in &rows {
             let column =
@@ -775,13 +775,13 @@ impl World {
                 }
             }
         }
-        let grid = window.grid("n").expect("n");
+        let grid = batch.field("n").expect("n");
         for (row, day) in days.iter().enumerate() {
             for option in 0..SYMBOLS as i64 {
                 let found = grid[row * series.len() + option as usize];
                 let least = last.get(&(*day, option)).map_or(-1, |cell| cell.1);
                 if (found.is_nan() && least >= 0) || found < least as f64 {
-                    self.wrong(format!("a window has {found} for {option} on {day}, and {least} was confirmed"));
+                    self.wrong(format!("a scan has {found} for {option} on {day}, and {least} was confirmed"));
                 }
             }
         }

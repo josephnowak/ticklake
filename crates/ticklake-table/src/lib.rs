@@ -1,6 +1,5 @@
 //! Tables of series: rows with a key and mostly a time, written as sorted Parquet files and looked up by
-//! any part of the key. Or by time and series at once, as matrices: `SeriesTable::write_matrix`,
-//! `read_matrix` and `scan_window`.
+//! any part of the key. Or by time and series at once, as matrices: `SeriesTable::write_matrix` and `scan`.
 
 mod bars;
 mod chunks;
@@ -13,10 +12,10 @@ mod load;
 mod lookup;
 mod maintain;
 mod matrix;
+mod scan;
 mod series;
 mod spec;
 mod tail;
-mod window;
 mod write;
 
 pub use bars::{
@@ -31,10 +30,10 @@ pub use load::Load;
 pub use lookup::Lookup;
 pub use maintain::{Compaction, Orphans};
 pub use matrix::{Matrix, per_second, time_column as time_array};
+pub use scan::{Batch, BatchSize, Batches, Calendar, Life, Scan};
 pub use series::{
     Claim, SeriesTable, newest_time, positions, rows_by_series, series_of, series_row, time_values, times_of,
 };
 pub use spec::{Order, TableSpec};
 pub use tail::{Age, Data, FileRef, Piece, Selection, Tail};
-pub use window::{Calendar, Life, Scan, Window, Windows};
 pub use write::{arrow_schema, conform, conform_to, last_of, named, size_of, sort_rows, stamp, write};

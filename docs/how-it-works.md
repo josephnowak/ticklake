@@ -20,7 +20,7 @@ things up.
 12. [The scheduler: who owns what](#12-the-scheduler-who-owns-what)
 13. [Reads](#13-reads)
 14. [Subscriptions, mirrors and replays](#14-subscriptions-mirrors-and-replays)
-15. [Matrices and windows](#15-matrices-and-windows)
+15. [Matrices](#15-matrices)
 16. [Bars](#16-bars)
 17. [Order books](#17-order-books)
 18. [Finance functions](#18-finance-functions)
@@ -383,17 +383,20 @@ since then when the call returns. Without it, only what comes from now on.
 
 **A replay** gives stored rows in the order of time. It has one time partition in memory.
 
-## 15. Matrices and windows
+## 15. Matrices
 
 `write_matrix` stores a row for each cell that has a value in some field. Any table with a time will do. Values are exact or
 refused: a price that a decimal or a count of units cannot hold is an error.
 
-`read_matrix` puts decoded values straight into the result, on all cores. If a cell has several rows, the newest wins. On a
-calendar of days, a table with finer times gives the last value of each day.
+`scan` reads dense grids over a calendar, in batches of consecutive rows. Values are decoded straight into the grids, on all cores,
+and the caller gets these grids and no copies, in Python too. If a cell has several rows, the newest wins. On a calendar of days, a
+table with finer times gives the last value of each day.
 
-`scan_window` gives rolling windows as views, without copies. It reads the calendar in parts of about 1 GB, and reads the next
-part while you work, so two are in memory. The whole scan sees one moment of the table. Without a list of series it has a column
-for every series of the table: for options, give the list.
+A task reads the next batches while you work: one by default, and never more than `prefetch`. Batches of a size in bytes end where a
+file does if one ends near, because a file with rows in two batches is decoded twice. Each batch has memory of its own, so whoever
+keeps an array keeps that batch and no more. Rows that come again (`overlap`) are copied from the batch before, on all cores, instead of
+clearing them. The whole scan sees one moment of the table. Without a list of series it has a column for every series of the
+table: for options, give the list.
 
 A table with rows that another engine deleted one by one must be compacted before it can be read as a matrix.
 

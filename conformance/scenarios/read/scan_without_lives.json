@@ -1,8 +1,8 @@
 {
   "format": 1,
-  "name": "scan_window_with_lives",
+  "name": "scan_without_lives",
   "component": "bulk",
-  "description": "Life masks hide values outside a key's life; future listings are never columns.",
+  "description": "Batches have the rows of the calendar and a column for each key, always in the same place.",
   "steps": [
     {
       "op": "create_namespace",
@@ -52,28 +52,58 @@
       }
     },
     {
-      "op": "scan_window",
+      "op": "scan",
       "table": "lake.px",
       "calendar": [
         "2026-01-29",
         "2026-01-30",
         "2026-02-02"
       ],
-      "size": 2,
-      "lives": [
-        [
-          1,
-          null,
-          null
-        ],
-        [
-          2,
-          null,
-          "2026-01-30"
-        ]
-      ],
+      "batch-rows": 10,
       "expect": {
-        "windows": [
+        "batches": [
+          {
+            "times": [
+              "2026-01-29",
+              "2026-01-30",
+              "2026-02-02"
+            ],
+            "keys": [
+              1,
+              2
+            ],
+            "overlap": 0,
+            "values": {
+              "px": [
+                [
+                  1.0,
+                  2.0
+                ],
+                [
+                  null,
+                  3.0
+                ],
+                [
+                  4.5,
+                  null
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "op": "scan",
+      "table": "lake.px",
+      "calendar": [
+        "2026-01-29",
+        "2026-01-30",
+        "2026-02-02"
+      ],
+      "batch-rows": 2,
+      "expect": {
+        "batches": [
           {
             "times": [
               "2026-01-29",
@@ -83,6 +113,7 @@
               1,
               2
             ],
+            "overlap": 0,
             "values": {
               "px": [
                 [
@@ -91,103 +122,24 @@
                 ],
                 [
                   null,
-                  null
+                  3.0
                 ]
               ]
             }
           },
           {
             "times": [
-              "2026-01-30",
               "2026-02-02"
-            ],
-            "keys": [
-              1
-            ],
-            "values": {
-              "px": [
-                [
-                  null
-                ],
-                [
-                  4.5
-                ]
-              ]
-            }
-          }
-        ]
-      }
-    },
-    {
-      "op": "scan_window",
-      "table": "lake.px",
-      "calendar": [
-        "2026-01-29",
-        "2026-01-31",
-        "2026-02-02"
-      ],
-      "size": 2,
-      "lives": [
-        [
-          1,
-          null,
-          null
-        ],
-        [
-          2,
-          null,
-          null
-        ],
-        [
-          3,
-          "2026-02-01",
-          null
-        ]
-      ],
-      "expect": {
-        "windows": [
-          {
-            "times": [
-              "2026-01-29",
-              "2026-01-31"
             ],
             "keys": [
               1,
               2
             ],
+            "overlap": 0,
             "values": {
               "px": [
-                [
-                  1.0,
-                  2.0
-                ],
-                [
-                  null,
-                  null
-                ]
-              ]
-            }
-          },
-          {
-            "times": [
-              "2026-01-31",
-              "2026-02-02"
-            ],
-            "keys": [
-              1,
-              2,
-              3
-            ],
-            "values": {
-              "px": [
-                [
-                  null,
-                  null,
-                  null
-                ],
                 [
                   4.5,
-                  null,
                   null
                 ]
               ]
@@ -197,27 +149,133 @@
       }
     },
     {
-      "op": "scan_window",
+      "op": "scan",
       "table": "lake.px",
       "calendar": [
         "2026-01-29",
         "2026-01-30",
         "2026-02-02"
       ],
-      "size": 1,
-      "keys": [
-        1,
-        3
-      ],
-      "lives": [
-        [
-          1,
-          null,
-          null
+      "batch-rows": 1,
+      "overlap": 2,
+      "expect": {
+        "batches": [
+          {
+            "times": [
+              "2026-01-29"
+            ],
+            "keys": [
+              1,
+              2
+            ],
+            "overlap": 0,
+            "values": {
+              "px": [
+                [
+                  1.0,
+                  2.0
+                ]
+              ]
+            }
+          },
+          {
+            "times": [
+              "2026-01-29",
+              "2026-01-30"
+            ],
+            "keys": [
+              1,
+              2
+            ],
+            "overlap": 1,
+            "values": {
+              "px": [
+                [
+                  1.0,
+                  2.0
+                ],
+                [
+                  null,
+                  3.0
+                ]
+              ]
+            }
+          },
+          {
+            "times": [
+              "2026-01-29",
+              "2026-01-30",
+              "2026-02-02"
+            ],
+            "keys": [
+              1,
+              2
+            ],
+            "overlap": 2,
+            "values": {
+              "px": [
+                [
+                  1.0,
+                  2.0
+                ],
+                [
+                  null,
+                  3.0
+                ],
+                [
+                  4.5,
+                  null
+                ]
+              ]
+            }
+          }
         ]
+      }
+    },
+    {
+      "op": "scan",
+      "table": "lake.px",
+      "calendar": [
+        "2026-01-29",
+        "2026-01-30",
+        "2026-02-02"
+      ],
+      "batch-rows": 3,
+      "keys": [
+        2,
+        1
       ],
       "expect": {
-        "error": "InvalidRequest"
+        "batches": [
+          {
+            "times": [
+              "2026-01-29",
+              "2026-01-30",
+              "2026-02-02"
+            ],
+            "keys": [
+              2,
+              1
+            ],
+            "overlap": 0,
+            "values": {
+              "px": [
+                [
+                  2.0,
+                  1.0
+                ],
+                [
+                  3.0,
+                  null
+                ],
+                [
+                  null,
+                  4.5
+                ]
+              ]
+            }
+          }
+        ]
       }
     }
   ]

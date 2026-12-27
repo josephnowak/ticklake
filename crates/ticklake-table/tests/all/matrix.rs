@@ -3,15 +3,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 use arrow_array::types::Date32Type;
+use bytes::Bytes;
 use iceberg::spec::{NestedField, PrimitiveType, Schema, Transform, Type};
 use serde::Deserialize;
 use ticklake_conformance::{Fault, load, scenarios};
 use ticklake_core::{Component, Error, Result, Rng, SeriesKey, SystemClock};
 use ticklake_iceberg::{Catalog, Change, Divide, Remove, Retry, iceberg, ours};
-use ticklake_store::{Ids, MemoryStore, ObjectStore};
-use ticklake_table::{Calendar, Matrix, Order, Scan, SeriesTable, TableSpec, Window};
+use ticklake_store::{Condition, Ids, MemoryStore, Object, ObjectMeta, ObjectStore};
+use ticklake_table::{Batch, BatchSize, Calendar, Matrix, Order, Scan, SeriesTable, TableSpec};
 
 fn catalog(store: &MemoryStore) -> Catalog {
     Catalog::new(Arc::new(store.clone()), "memory://lake", Arc::new(SystemClock), Ids::seeded(3), Retry::default())
@@ -53,9 +55,10 @@ struct Step {
     fault: Option<Fault>,
     #[serde(default)]
     calendar: Vec<String>,
+    #[serde(default, rename = "batch-rows")]
+    batch_rows: usize,
     #[serde(default)]
-    size: usize,
-    step: Option<usize>,
+    overlap: usize,
     keys: Option<Vec<Component>>,
     lives: Option<Vec<Life>>,
     #[serde(default)]
@@ -91,6 +94,8 @@ struct Cells {
     keys: Vec<Component>,
     #[serde(alias = "values")]
     fields: BTreeMap<String, Vec<Vec<Option<f64>>>>,
+    #[serde(default)]
+    overlap: usize,
 }
 
 #[derive(Default, Deserialize)]
@@ -99,7 +104,7 @@ struct Expect {
     error: Option<String>,
     matrix: Option<Cells>,
     data_objects: Option<usize>,
-    windows: Option<Vec<Cells>>,
+    batches: Option<Vec<Cells>>,
     /// The layout of another implementation. Ours may differ.
     #[serde(rename = "golden")]
     _golden: Option<String>,
@@ -209,39 +214,51 @@ impl Run {
                 let table = self.open(step).await?;
                 let Some(cells) = &step.expect.matrix else { return Ok(()) };
                 let wanted = self.matrix(cells)?;
-                let found = table.read_matrix(wanted.times.clone(), Some(wanted.series.clone()), None).await?;
-                assert_eq!(found.series, wanted.series);
+                let found = whole(&table, wanted.times.clone(), Some(wanted.series.clone()), None).await?;
+                assert_eq!(found.series(), wanted.series);
                 for (name, values) in &wanted.fields {
                     assert_eq!(bits(found.field(name).unwrap()), bits(values), "{name}");
                 }
                 Ok(())
             }
-            "scan_window" => {
+            "scan" => {
                 let day = |text: &Option<String>| text.as_deref().map(|text| self.time(text)).transpose();
                 let life = |(key, from, until): &Life| Ok((SeriesKey::new([key.clone()])?, (day(from)?, day(until)?)));
                 let lives = step.lives.as_ref().map(|lives| lives.iter().map(life).collect::<Result<_>>());
                 let scan = Scan {
-                    step: step.step.unwrap_or(1),
+                    size: BatchSize::Rows(step.batch_rows),
+                    overlap: step.overlap,
                     series: step.keys.as_deref().map(keys),
                     lives: lives.transpose()?,
-                    ..Scan::new(Calendar::Days(self.times(&step.calendar)?), step.size)
+                    ..Scan::new(Calendar::Days(self.times(&step.calendar)?))
                 };
-                let mut windows = self.open(step).await?.scan_window(scan).await?;
-                for wanted in step.expect.windows.as_ref().unwrap() {
-                    let wanted = self.matrix(wanted)?;
-                    let window = windows.next().await?.expect("another window");
-                    assert_eq!(window.times(), wanted.times);
-                    assert_eq!(window.series().cloned().collect::<Vec<_>>(), wanted.series);
+                let mut batches = self.open(step).await?.scan(scan).await?;
+                for cells in step.expect.batches.as_ref().unwrap() {
+                    let wanted = self.matrix(cells)?;
+                    let batch = batches.next().await?.expect("another batch");
+                    assert_eq!((batch.times(), batch.overlap()), (&wanted.times[..], cells.overlap));
+                    assert_eq!(batch.series(), wanted.series);
                     for (name, values) in &wanted.fields {
-                        assert_eq!(bits(&window.packed(name).unwrap()), bits(values), "{name}");
+                        assert_eq!(bits(batch.field(name).unwrap()), bits(values), "{name}");
                     }
                 }
-                assert!(windows.next().await?.is_none());
+                assert!(batches.next().await?.is_none());
                 Ok(())
             }
             other => panic!("no step {other}"),
         }
     }
+}
+
+/// The values at some times, in one batch.
+async fn whole(
+    table: &SeriesTable,
+    times: Vec<i64>,
+    series: Option<Vec<SeriesKey>>,
+    fields: Option<Vec<String>>,
+) -> Result<Batch> {
+    let mut batches = table.scan(Scan { series, fields, ..Scan::whole(Calendar::Times(times)) }).await?;
+    Ok(batches.next().await?.expect("one batch"))
 }
 
 fn keys(all: &[Component]) -> Vec<SeriesKey> {
@@ -382,9 +399,9 @@ async fn random_writes(rng: &mut Rng, table: &SeriesTable, times: &[i64], cluste
 
 const FIELDS: [&str; 3] = ["ticks", "px", "vol"];
 
-/// What a window should be, straight from its definition.
-fn check_window(window: &Window<'_>, model: &Model, scan: &Scan, times: &[i64], days: bool) {
-    assert_eq!(window.times(), times);
+/// What a batch should be, straight from its definition.
+fn check_batch(batch: &Batch, model: &Model, scan: &Scan, times: &[i64], days: bool) {
+    assert_eq!(batch.times(), times);
     let (unit, by_day) = match scan.calendar {
         Calendar::Days(_) if !days => (DAY_US, true),
         _ => (1, false),
@@ -411,17 +428,11 @@ fn check_window(window: &Window<'_>, model: &Model, scan: &Scan, times: &[i64], 
         (None, Some(lives)) => lives.iter().map(|(name, _)| name.clone()).collect(),
         (None, None) => known.into_iter().collect(),
     };
-    assert_eq!(window.all_series(), all);
-    let is_in = |name: &&SeriesKey| match &lives {
-        Some(_) => times.iter().any(|&time| alive(name, time)),
-        None => times.iter().any(|&time| cell(name, time).iter().any(|value| !value.is_nan())),
-    };
-    let wanted: Vec<_> = all.iter().filter(is_in).collect();
-    assert_eq!(window.series().collect::<Vec<_>>(), wanted);
+    assert_eq!(batch.series(), all);
+    assert_eq!(batch.shape(), (times.len(), all.len()));
     for (at, field) in FIELDS.iter().enumerate() {
-        let packed = window.packed(field).unwrap();
-        let cells = times.iter().flat_map(|&time| wanted.iter().map(move |name| cell(name, time)[at]));
-        assert_eq!(bits(&packed), bits(&cells.collect::<Vec<_>>()), "{field}");
+        let cells = times.iter().flat_map(|&time| all.iter().map(move |name| cell(name, time)[at]));
+        assert_eq!(bits(batch.field(field).unwrap()), bits(&cells.collect::<Vec<_>>()), "{field}");
     }
 }
 
@@ -465,11 +476,15 @@ async fn random_table(seed: u64) {
         let rows = if by_day { subset(rng, &(-25..35).collect::<Vec<_>>(), 40) } else { subset(rng, &times, 60) };
         let ids = subset(rng, &(0..15).collect::<Vec<_>>(), 15);
         let names: Vec<_> = shuffled(rng, ids).into_iter().map(|id| series(id, clustered)).collect();
+        let mut scan = Scan::new(if by_day { Calendar::Days(rows.clone()) } else { Calendar::Times(rows.clone()) });
         let size = 1 + rng.below(rows.len() as u64 + 1) as usize;
-        let mut scan =
-            Scan::new(if by_day { Calendar::Days(rows.clone()) } else { Calendar::Times(rows.clone()) }, size);
-        scan.step = 1 + rng.below(4) as usize;
-        scan.chunk_bytes = [1, 2000, 1 << 20][rng.below(3) as usize];
+        scan.size = match rng.below(4) {
+            0 => BatchSize::Bytes([1, 2000, 1 << 20][rng.below(3) as usize]),
+            _ => BatchSize::Rows(size),
+        };
+        // Also longer than a batch.
+        scan.overlap = [0, 1, 5, 40][rng.below(4) as usize];
+        scan.prefetch = rng.below(4) as usize;
         match rng.below(3) {
             0 => scan.series = Some(names),
             1 => {
@@ -478,14 +493,25 @@ async fn random_table(seed: u64) {
             }
             _ => {}
         }
-        let mut windows = table.scan_window(scan.clone()).await.unwrap();
-        let mut last = size;
-        while last <= rows.len() {
-            let window = windows.next().await.unwrap().expect("another window");
-            check_window(&window, &model, &scan, &rows[last - size..last], days);
-            last += scan.step;
+        let mut batches = table.scan(scan.clone()).await.unwrap();
+        let mut found = Vec::new();
+        while let Some(batch) = batches.next().await.unwrap() {
+            found.push(batch);
         }
-        assert!(windows.next().await.unwrap().is_none());
+        assert!(batches.next().await.unwrap().is_none(), "it stays at its end");
+        // They are looked at when all are there: none may change those before it.
+        let mut start = 0;
+        for (index, batch) in found.iter().enumerate() {
+            let (at, overlap) = (batch.rows(), scan.overlap.min(start));
+            assert_eq!((at.start, batch.overlap()), (start - overlap, overlap));
+            if let BatchSize::Rows(size) = scan.size {
+                assert!(at.end - start == size || index + 1 == found.len());
+            }
+            assert!(at.end > start);
+            check_batch(batch, &model, &scan, &rows[at.clone()], days);
+            start = at.end;
+        }
+        assert_eq!(start, rows.len());
     }
 }
 
@@ -515,10 +541,15 @@ async fn a_replace_takes_whole_partitions_and_a_key_finds_its_clusters() {
     table.write_matrix(matrix(vec![2], vec![name("XNYS", 7)], 3.0), Change::default()).await.unwrap();
 
     let nan = f64::NAN;
-    let found = table.read_matrix(vec![0, 1, 2, 40], Some(vec![8.into(), 7.into()]), Some(vec!["px".into()])).await;
+    let found = whole(&table, vec![0, 1, 2, 40], Some(vec![8.into(), 7.into()]), Some(vec!["px".into()])).await;
     let found = found.unwrap();
     assert_eq!(bits(found.field("px").unwrap()), bits(&[nan, nan, nan, 2.0, nan, 3.0, 1.0, 1.0]));
-    assert_eq!(found.fields.len(), 1);
+    assert_eq!(found.fields().collect::<Vec<_>>(), ["px"]);
+    assert_eq!(
+        found.field("px").unwrap().as_ptr(),
+        found.clone().field("px").unwrap().as_ptr(),
+        "a clone copies nothing"
+    );
 
     let rows = table.read(&ticklake_table::Lookup::default()).await.unwrap();
     let days = |batch: &arrow_array::RecordBatch| {
@@ -543,8 +574,110 @@ async fn a_replace_takes_whole_partitions_and_a_key_finds_its_clusters() {
         (vec![1], None, Some(vec!["none".to_owned()])),
     ];
     for (times, series, fields) in reads {
-        assert!(matches!(table.read_matrix(times, series, fields).await, Err(Error::InvalidRequest(_))));
+        assert!(matches!(whole(&table, times, series, fields).await, Err(Error::InvalidRequest(_))));
     }
-    let nothing = table.read_matrix(vec![1], Some(vec![]), None).await.unwrap();
-    assert!(nothing.fields.iter().all(|field| field.1.is_empty()));
+    let nothing = whole(&table, vec![1], Some(vec![]), None).await.unwrap();
+    assert!(nothing.grids().iter().all(|grid| grid.is_empty()));
+}
+
+/// The store as a scan sees it: how many requests it made, and whether it answers.
+#[derive(Debug)]
+struct Counted {
+    inner: MemoryStore,
+    asked: AtomicUsize,
+    fails: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for Counted {
+    async fn get(&self, key: &str) -> Result<Object> {
+        self.inner.get(key).await
+    }
+    async fn get_range(&self, key: &str, range: std::ops::Range<u64>) -> Result<Bytes> {
+        if key.contains("/data/") {
+            self.asked.fetch_add(1, Relaxed);
+            if self.fails.load(Relaxed) {
+                return Err(Error::InvalidRequest("no".into()));
+            }
+        }
+        self.inner.get_range(key, range).await
+    }
+    async fn head(&self, key: &str) -> Result<ObjectMeta> {
+        self.inner.head(key).await
+    }
+    async fn put(&self, key: &str, data: Bytes, condition: Condition) -> Result<ObjectMeta> {
+        self.inner.put(key, data, condition).await
+    }
+    async fn put_parts(&self, key: &str, parts: Vec<Bytes>) -> Result<ObjectMeta> {
+        self.inner.put_parts(key, parts).await
+    }
+    async fn list(&self, prefix: &str) -> Result<Vec<ObjectMeta>> {
+        self.inner.list(prefix).await
+    }
+    async fn delete(&self, key: &str) -> Result<()> {
+        self.inner.delete(key).await
+    }
+}
+
+/// Whoever is slow does not get the whole calendar into memory, whoever leaves stops it, and an error is never an early end.
+#[tokio::test]
+async fn a_scan_reads_only_as_far_ahead_as_it_may() {
+    let inner = MemoryStore::new();
+    let store = Arc::new(Counted { inner, asked: AtomicUsize::new(0), fails: AtomicBool::new(false) });
+    let catalog = Catalog::new(store.clone(), "memory://lake", Arc::new(SystemClock), Ids::seeded(3), Retry::default());
+    catalog.create_namespace("lake", BTreeMap::new()).await.unwrap();
+    let mut spec = TableSpec::new(&["id"], &[], Some("time"));
+    spec.partition = vec![Divide::new("time", Transform::Day)];
+    spec.units.insert("ticks".into(), 64);
+    let table = SeriesTable::create(&catalog, &Ids::seeded(1), TABLE, &spec, random_schema(false, true)).await.unwrap();
+    let days: Vec<i64> = (0..40).collect();
+    let grid =
+        |name: &str, one: f64| (name.to_owned(), days.iter().map(|day| *day as f64 * one).collect::<Vec<_>>().into());
+    let fields = vec![grid("px", 1.0), grid("vol", 2.0), grid("ticks", 3.0)];
+    let matrix = Matrix { times: days.clone(), series: vec![1.into()], fields };
+    table.write_matrix(Arc::new(matrix), Change::default()).await.unwrap();
+    let asked = || store.asked.swap(0, Relaxed);
+    let settle = async || {
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    };
+    asked();
+    let scan = |prefetch| {
+        // With their names, or it would read the list of series first.
+        let (fields, series) = (Some(vec!["px".to_owned()]), Some(vec![1.into()]));
+        Scan { size: BatchSize::Rows(1), fields, series, prefetch, ..Scan::new(Calendar::Days(days.clone())) }
+    };
+    let mut batches = table.scan(scan(0)).await.unwrap();
+    settle().await;
+    assert_eq!(asked(), 0, "nobody has asked for a batch");
+    batches.next().await.unwrap().unwrap();
+    // A file for each day, so this is what a batch costs.
+    let one = asked();
+    assert!(one > 0);
+    for prefetch in [1, 3] {
+        let mut batches = table.scan(scan(prefetch)).await.unwrap();
+        settle().await;
+        assert_eq!(asked(), prefetch * one, "{prefetch} ahead");
+        batches.next().await.unwrap().unwrap();
+        settle().await;
+        assert_eq!(asked(), one, "one more for the one that was taken");
+        drop(batches);
+        settle().await;
+        assert_eq!(asked(), 0, "nobody is there any more");
+    }
+    for prefetch in [0, 2] {
+        let mut batches = table.scan(scan(prefetch)).await.unwrap();
+        settle().await;
+        store.fails.store(true, Relaxed);
+        let mut good = 0;
+        while let Ok(found) = batches.next().await {
+            assert!(found.is_some(), "an error is no end");
+            good += 1;
+        }
+        assert_eq!(good, prefetch);
+        assert!(batches.next().await.is_err(), "it stays failed");
+        store.fails.store(false, Relaxed);
+    }
 }

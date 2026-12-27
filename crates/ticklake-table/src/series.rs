@@ -38,9 +38,9 @@ use crate::bars::Bars;
 use crate::encode::{batch, cores};
 use crate::grid::{Input, numbers_of, time_at, time_of};
 use crate::matrix::{self, Codec, Matrix};
+use crate::scan::{Batches, Calendar, Life, Plan, Scan};
 use crate::spec::{column, missing};
 use crate::tail::{Data, FileRef, Piece, Selection, Tail, read_files};
-use crate::window::{Calendar, Life, Plan, Scan, Windows};
 use crate::write::{Seen, arrow, arrow_schema, conform, last_of, newest, stamp, write_as};
 use crate::{Lookup, TableSpec, write};
 
@@ -695,62 +695,19 @@ impl SeriesTable {
 impl SeriesTable {
     // Matrices.
 
-    /// The values of some series at some times, given in the unit of the table's time column. The columns are
-    /// the series that are asked for, in their order, or else all of the table. Newer data of a cell wins.
-    pub async fn read_matrix(
-        &self,
-        times: Vec<i64>,
-        series: Option<Vec<SeriesKey>>,
-        fields: Option<Vec<String>>,
-    ) -> Result<Matrix> {
-        self.read_matrix_with(times, series, fields, &Tail::default()).await
+    /// Dense grids over a calendar, batch after batch. See `Scan`.
+    pub async fn scan(&self, scan: Scan) -> Result<Batches> {
+        self.scan_with(scan, &Tail::default()).await
     }
 
     /// The same, together with a tail that was taken before.
-    pub async fn read_matrix_with(
-        &self,
-        times: Vec<i64>,
-        series: Option<Vec<SeriesKey>>,
-        fields: Option<Vec<String>>,
-        tail: &Tail,
-    ) -> Result<Matrix> {
-        self.read_matrix_table(self.catalog.load(&self.name).await?, times, series, fields, tail).await
-    }
-
-    /// Read a matrix from a version of this table that was loaded before.
-    pub async fn read_matrix_table(
-        &self,
-        table: Table,
-        times: Vec<i64>,
-        series: Option<Vec<SeriesKey>>,
-        fields: Option<Vec<String>>,
-        tail: &Tail,
-    ) -> Result<Matrix> {
-        let scan = Scan { series, fields, ..Scan::new(Calendar::Times(times), 1) };
-        let plan = self.plan(table, &scan, tail).await?;
-        let grids = plan.load(0..plan.times.len(), 0).await?;
-        let names = plan.fields.into_iter().map(|(name, ..)| name);
-        let fields = names.zip(grids.into_iter().map(Into::into)).collect();
-        Ok(Matrix { times: plan.times, series: plan.names, fields })
-    }
-
-    /// Dense windows that roll over a calendar. See `Scan`.
-    pub async fn scan_window(&self, scan: Scan) -> Result<Windows> {
-        self.scan_window_with(scan, &Tail::default()).await
-    }
-
-    /// The same, together with a tail that was taken before.
-    pub async fn scan_window_with(&self, scan: Scan, tail: &Tail) -> Result<Windows> {
-        self.scan_window_table(self.catalog.load(&self.name).await?, scan, tail).await
+    pub async fn scan_with(&self, scan: Scan, tail: &Tail) -> Result<Batches> {
+        self.scan_table(self.catalog.load(&self.name).await?, scan, tail).await
     }
 
     /// Scan a version of this table that was loaded before.
-    pub async fn scan_window_table(&self, table: Table, scan: Scan, tail: &Tail) -> Result<Windows> {
-        if scan.size == 0 || scan.step == 0 {
-            return Err(Error::invalid("the size and the step of a window are at least 1"));
-        }
-        let plan = self.plan(table, &scan, tail).await?;
-        Ok(Windows::new(plan, scan.size, scan.step, scan.chunk_bytes))
+    pub async fn scan_table(&self, table: Table, scan: Scan, tail: &Tail) -> Result<Batches> {
+        Batches::new(self.plan(table, &scan, tail).await?, scan.size, scan.overlap, scan.prefetch)
     }
 
     async fn plan(&self, table: Table, scan: &Scan, tail: &Tail) -> Result<Plan> {
@@ -812,7 +769,7 @@ impl SeriesTable {
             unit,
             columns,
             lives: lives.transpose()?,
-            names,
+            names: names.into(),
             fields,
             identity: identity.iter().map(|name| id(name)).collect::<Result<_>>()?,
             time: id(time)?,

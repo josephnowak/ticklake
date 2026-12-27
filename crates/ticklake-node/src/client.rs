@@ -12,8 +12,8 @@ use ticklake_control::{Lease, Member, Members, SCHEDULER_LEASE_KEY, TableMap};
 use ticklake_core::{Error, NodeId, Result, SeriesKey, Span};
 use ticklake_iceberg::iceberg;
 use ticklake_table::{
-    Age, Bars, Chunk, Cover, Data, Lookup, Matrix, Part, Piece, Scan, Selection, SeriesTable, TableSpec, Tail,
-    Together, Windows, last_of,
+    Age, Bars, Batches, Chunk, Cover, Data, Lookup, Part, Piece, Scan, Selection, SeriesTable, TableSpec, Tail,
+    Together, last_of,
 };
 use tokio::time::{Instant, sleep};
 
@@ -476,24 +476,11 @@ impl Client {
         Ok(self.capture(table, &[Span::ALL], &Selection::default(), None).await?.tail)
     }
 
-    /// A matrix, live rows included.
-    pub async fn read_matrix(
-        &self,
-        table: &str,
-        times: Vec<i64>,
-        series: Option<Vec<SeriesKey>>,
-        fields: Option<Vec<String>>,
-    ) -> Result<Matrix> {
+    /// Dense grids over a calendar, live rows included. The whole scan sees the table as it was at this moment.
+    pub async fn scan(&self, table: &str, scan: Scan) -> Result<Batches> {
         let table = self.table(table).await?;
         let tail = self.whole_tail(&table).await?;
-        table.read_matrix_with(times, series, fields, &tail).await
-    }
-
-    /// Rolling windows, live rows included. The whole scan sees the table as it was at this moment.
-    pub async fn scan_window(&self, table: &str, scan: Scan) -> Result<Windows> {
-        let table = self.table(table).await?;
-        let tail = self.whole_tail(&table).await?;
-        table.scan_window_with(scan, &tail).await
+        table.scan_with(scan, &tail).await
     }
 
     /// Rows as they come in. See `Start`.
@@ -525,16 +512,7 @@ impl Pinned {
         self.series.read_table(&self.at, lookup, &self.tail).await
     }
 
-    pub async fn read_matrix(
-        &self,
-        times: Vec<i64>,
-        series: Option<Vec<SeriesKey>>,
-        fields: Option<Vec<String>>,
-    ) -> Result<Matrix> {
-        self.series.read_matrix_table(self.at.clone(), times, series, fields, &self.tail).await
-    }
-
-    pub async fn scan_window(&self, scan: Scan) -> Result<Windows> {
-        self.series.scan_window_table(self.at.clone(), scan, &self.tail).await
+    pub async fn scan(&self, scan: Scan) -> Result<Batches> {
+        self.series.scan_table(self.at.clone(), scan, &self.tail).await
     }
 }

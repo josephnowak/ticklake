@@ -15,7 +15,7 @@ use ticklake_core::{Result, Rng, SeriesKey, SystemClock};
 use ticklake_iceberg::{Catalog, Change, Divide, Retry, iceberg, ours};
 use ticklake_s3::{S3Settings, S3Store};
 use ticklake_store::{Condition, ETag, Ids, LocalStore, MemoryStore, Object, ObjectMeta, ObjectStore, SharedStore};
-use ticklake_table::{Calendar, Matrix, Scan, SeriesTable, TableSpec};
+use ticklake_table::{BatchSize, Calendar, Matrix, Scan, SeriesTable, TableSpec};
 
 /// Memory that keeps data files without hashing them, which costs more than all the rest.
 #[derive(Debug, Default)]
@@ -199,31 +199,41 @@ async fn run() -> Result<()> {
         let mut seconds = 0.0;
         for (field, name) in names.iter().enumerate() {
             let started = Instant::now();
-            let found = table.read_matrix(times.clone(), Some(all_series.clone()), Some(vec![name.clone()])).await?;
+            let whole = Scan::whole(Calendar::Days(times.clone()));
+            let scan = Scan { series: Some(all_series.clone()), fields: Some(vec![name.clone()]), ..whole };
+            let found = table.scan(scan).await?.next().await?.expect("one batch");
             seconds += started.elapsed().as_secs_f64();
             if setting("VERIFY", 0) == 1 {
                 let wanted = values(field, 0..days, days, series, prices);
                 let same = |(a, b): (&f64, &f64)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
-                assert!(found.fields[0].1.iter().zip(&wanted).all(same), "{name}");
+                assert!(found.grids()[0].iter().zip(&wanted).all(same), "{name}");
             }
         }
         report("read, one whole field at a time", seconds, raw);
 
-        let started = Instant::now();
-        let scan = Scan::new(Calendar::Days(times.clone()), 250);
-        let mut windows = table.scan_window(scan).await?;
-        let (mut count, mut sum) = (0, 0usize);
-        while let Some(window) = windows.next().await? {
-            count += 1;
-            sum += window.columns().len();
-            black_box(window.grid(&names[0]));
+        let runs = [
+            ("scan, batches of 1 GiB", BatchSize::Bytes(1 << 30), 0),
+            ("scan, the same, 249 days again", BatchSize::Bytes(1 << 30), 249),
+            ("scan, 250 days, 249 again", BatchSize::Rows(250), 249),
+        ];
+        for (what, size, overlap) in runs {
+            let started = Instant::now();
+            let mut batches = table.scan(Scan { size, overlap, ..Scan::new(Calendar::Days(times.clone())) }).await?;
+            let (mut count, mut first) = (0, 0.0);
+            while let Some(batch) = batches.next().await? {
+                if count == 0 {
+                    first = started.elapsed().as_secs_f64();
+                }
+                count += 1;
+                black_box(batch.grids());
+            }
+            report(what, started.elapsed().as_secs_f64(), raw);
+            println!("{:<34} {count}, the first after {first:.2} s", "batches");
         }
-        report("scan, all fields, window of 250", started.elapsed().as_secs_f64(), raw);
-        println!("{:<34} {count} of {} series on average", "windows", sum / count.max(1));
 
         let some: Vec<SeriesKey> = (0..50).map(|at| SeriesKey::from(at * series as i64 / 50)).collect();
         let started = Instant::now();
-        table.read_matrix(times, Some(some), None).await?;
+        table.scan(Scan { series: Some(some), ..Scan::whole(Calendar::Days(times)) }).await?.next().await?;
         println!("{:<34} {:>7.2} s", "read, 50 series, all fields", started.elapsed().as_secs_f64());
     }
     if remote {

@@ -34,7 +34,8 @@ use ticklake::node::{
     Client, Keep, NodeState, Overflow, ProducerSettings, ReplaySettings, Shared, Start, decode_chunk,
 };
 use ticklake::table::{
-    Bars, Calendar, FileRef, Life, Load, Lookup, Matrix, Order, Scan, Selection, SeriesTable, TableSpec, Together,
+    Bars, BatchSize, Calendar, FileRef, Life, Load, Lookup, Matrix, Order, Scan, Selection, SeriesTable, TableSpec,
+    Together,
 };
 use ticklake::{CacheLimits, Serve, cached, open_store, own_identity, serve, share};
 use ticklake_control::Member;
@@ -43,7 +44,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::Mutex;
 
 use live::{
-    Batches, LiveBars, Mirror, Node, Pinned, Plan, Producer, Replay, Server, Serving, Subscription, Windows, matrix_out,
+    Batches, DenseBatches, LiveBars, Mirror, Node, Pinned, Plan, Producer, Replay, Server, Serving, Subscription,
 };
 
 create_exception!(_core, TicklakeError, PyException, "What every error of Ticklake is.");
@@ -219,22 +220,23 @@ fn out(batches: Vec<RecordBatch>) -> Vec<PyArrowType<RecordBatch>> {
 fn scan_of(
     calendar: Vec<i64>,
     by_day: bool,
-    size: usize,
-    step: usize,
     fields: Option<Vec<String>>,
     series: Option<Vec<Key>>,
     lives: Option<Vec<Listed>>,
-    chunk_bytes: usize,
+    rows: Option<usize>,
+    bytes: usize,
+    ahead: (usize, usize),
 ) -> PyResult<Scan> {
     let calendar = if by_day { Calendar::Days(calendar) } else { Calendar::Times(calendar) };
     let life = |(series, from, until)| Ok::<(SeriesKey, Life), PyErr>((key(series)?, (from, until)));
     Ok(Scan {
-        step,
+        calendar,
         fields,
         series: series.map(keys).transpose()?,
         lives: lives.map(|lives| lives.into_iter().map(life).collect::<PyResult<_>>()).transpose()?,
-        chunk_bytes,
-        ..Scan::new(calendar, size)
+        size: rows.map_or(BatchSize::Bytes(bytes), BatchSize::Rows),
+        overlap: ahead.0,
+        prefetch: ahead.1,
     })
 }
 
@@ -383,34 +385,22 @@ impl Lake {
         wait(py, async { Ok(self.client.table(name).await?.update_bars(None).await?.is_some()) })
     }
 
-    fn read_matrix<'py>(
-        &self,
-        py: Python<'py>,
-        table: &str,
-        times: Vec<i64>,
-        series: Option<Vec<Key>>,
-        fields: Option<Vec<String>>,
-    ) -> PyResult<(Vec<Bound<'py, PyTuple>>, Grids)> {
-        let series = series.map(keys).transpose()?;
-        matrix_out(py, wait(py, self.client.read_matrix(table, times, series, fields))?)
-    }
-
-    fn scan_window(
+    /// `ahead` has the rows that come again, and the batches that are read ahead.
+    fn scan(
         &self,
         py: Python<'_>,
         table: &str,
         calendar: Vec<i64>,
         by_day: bool,
-        size: usize,
-        step: usize,
         fields: Option<Vec<String>>,
         series: Option<Vec<Key>>,
         lives: Option<Vec<Listed>>,
-        chunk_bytes: usize,
-    ) -> PyResult<Windows> {
-        let scan = scan_of(calendar, by_day, size, step, fields, series, lives, chunk_bytes)?;
-        let windows = wait(py, self.client.scan_window(table, scan))?;
-        Ok(Windows(Mutex::new(windows)))
+        rows: Option<usize>,
+        bytes: usize,
+        ahead: (usize, usize),
+    ) -> PyResult<DenseBatches> {
+        let scan = scan_of(calendar, by_day, fields, series, lives, rows, bytes, ahead)?;
+        Ok(DenseBatches(Mutex::new(wait(py, self.client.scan(table, scan))?)))
     }
 
     fn producer(
