@@ -211,6 +211,9 @@ processes that commit to the same table at once make it slower, and not faster. 
 be published within a day of its first file. If the partitions of the table changed meanwhile, `publish` refuses, and the files
 must be staged again.
 
+**Many workers can write the same partition at once.** They share nothing: the new keys of each worker
+come back with its files, and `publish` adds them to the list of series. So the speed grows with the machines ([measured on Dask](../benchmarks/rust-dask/RESULTS.md)).
+
 `write_matrix` is for dense data: section 15.
 
 ## 9. Nodes

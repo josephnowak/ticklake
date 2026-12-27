@@ -150,6 +150,23 @@ def test_many_processes_load_and_read(lake, table):
     assert sorted(found) == list(range(4000))
 
 
+def _load_keys(job: tuple[str, str, int]) -> list[str]:
+    url, table, worker = job
+    rows = ticks(0, 3000).set_column(0, "symbol", pa.array([f"{worker}-{n % 5}" for n in range(3000)]))
+    return ticklake.connect(url).stage(table, rows)
+
+
+def test_many_processes_write_the_same_day_at_once(lake, table):
+    """As a cluster does. Each has new keys, so all of them change the list of series at the same time."""
+    with ProcessPoolExecutor(4, mp_context=get_context("spawn")) as pool:
+        parts = list(pool.map(_load_keys, [(lake.url, table, worker) for worker in range(12)]))
+    lake.publish(table, [file for part in parts for file in part], id="load")
+    assert lake.read(table).num_rows == 12 * 3000
+    # A key is found by itself, so each of them is in the list.
+    for worker in range(12):
+        assert lake.read(table, where={"symbol": f"{worker}-3"}).num_rows == 600
+
+
 @pytest.mark.parametrize("cached", [False, True])
 def test_polars_pushes_conditions_down(lake, table, cached):
     pl = pytest.importorskip("polars")

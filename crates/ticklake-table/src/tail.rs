@@ -34,6 +34,9 @@ use crate::{Lookup, TableSpec};
 pub struct FileRef {
     pub spec_id: i32,
     pub file: String,
+    /// It is not of the table, but of its list of series: `SeriesTable::stage` gives both.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_list: bool,
 }
 
 impl FileRef {
@@ -42,7 +45,7 @@ impl FileRef {
         let spec = metadata.partition_spec_by_id(spec_id).ok_or_else(|| missing("partition"))?;
         let kind = spec.partition_type(metadata.current_schema()).map_err(ours)?;
         let file = serialize_data_file_to_json(file, &kind, metadata.format_version()).map_err(ours)?;
-        Ok(Self { spec_id, file })
+        Ok(Self { spec_id, file, is_list: false })
     }
 
     pub fn open(&self, table: &Table) -> Result<DataFile> {
