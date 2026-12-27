@@ -1,0 +1,59 @@
+{
+  "format": 1,
+  "name": "not_found",
+  "component": "store",
+  "description": "Reads of a missing key raise NotFound; a key that is only a prefix of others is missing too.",
+  "steps": [
+    {
+      "op": "get",
+      "key": "missing",
+      "expect": {
+        "error": "NotFound"
+      }
+    },
+    {
+      "op": "head",
+      "key": "missing",
+      "expect": {
+        "error": "NotFound"
+      }
+    },
+    {
+      "op": "get_range",
+      "key": "missing",
+      "start": 0,
+      "end": 4,
+      "expect": {
+        "error": "NotFound"
+      }
+    },
+    {
+      "op": "get_range",
+      "key": "missing",
+      "start": 0,
+      "end": 0,
+      "expect": {
+        "error": "NotFound"
+      }
+    },
+    {
+      "op": "put",
+      "key": "dir/child",
+      "data": "x"
+    },
+    {
+      "op": "get",
+      "key": "dir",
+      "expect": {
+        "error": "NotFound"
+      }
+    },
+    {
+      "op": "head",
+      "key": "dir",
+      "expect": {
+        "error": "NotFound"
+      }
+    }
+  ]
+}

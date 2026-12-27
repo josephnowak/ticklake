@@ -1,0 +1,112 @@
+{
+  "format": 1,
+  "name": "source_sequence_tiebreak",
+  "component": "writer",
+  "description": "Equal-time first and last aggregates follow exact int64 source sequence, not writer arrival order.",
+  "steps": [
+    {
+      "op": "create",
+      "spec": {
+        "table": "lake.ticks",
+        "fields": [
+          "px",
+          {
+            "name": "source_seq",
+            "type": "long"
+          }
+        ],
+        "source_sequence_name": "source_seq",
+        "derived": [
+          {
+            "table": "lake.bars",
+            "interval_us": 60000000,
+            "aggregates": [
+              {
+                "output": "open",
+                "kind": "first",
+                "column": "px"
+              },
+              {
+                "output": "close",
+                "kind": "last",
+                "column": "px"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "op": "open",
+      "log": true
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 1,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:10",
+          30.0,
+          9007199254740994
+        ],
+        [
+          1,
+          "2026-01-01T00:00:10",
+          10.0,
+          9007199254740992
+        ],
+        [
+          1,
+          "2026-01-01T00:00:10",
+          20.0,
+          9007199254740993
+        ]
+      ],
+      "expect": {
+        "ack": {
+          "durable": true
+        }
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "bars": [
+          [
+            1,
+            "2026-01-01T00:00:00",
+            10.0,
+            30.0,
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "op": "flush"
+    },
+    {
+      "op": "crash"
+    },
+    {
+      "op": "open",
+      "log": true
+    },
+    {
+      "op": "check",
+      "expect": {
+        "bars": [
+          [
+            1,
+            "2026-01-01T00:00:00",
+            10.0,
+            30.0,
+            3
+          ]
+        ]
+      }
+    }
+  ]
+}

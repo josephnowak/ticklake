@@ -1,0 +1,18 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "ticklake"
+version = "0.1.0"
+description = "Live and historical time series on an object store, in Apache Iceberg"
+requires-python = ">=3.11"
+dependencies = ["numpy>=2", "pyarrow>=18"]
+
+[tool.maturin]
+module-name = "ticklake._core"
+python-source = "python"
+features = ["pyo3/extension-module"]
+
+[tool.ruff]
+line-length = 120

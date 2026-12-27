@@ -1,0 +1,36 @@
+# Rust
+target/
+**/*.rs.bk
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv*/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+uv.lock
+
+# Benchmark outputs and local data (keep only RESULTS.md and scripts in git)
+*.jsonl
+*.npz
+*.parquet
+*.vortex
+benchmarks/**/logs/
+benchmarks/**/raw/
+benchmarks/**/data/
+
+# Secrets: never commit
+.env
+*.env
+dotenv*.txt
+*.id
+
+# IDEs / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

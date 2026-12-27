@@ -1,0 +1,57 @@
+name: rust
+
+on:
+  push:
+    branches: [main]
+    paths: ["crates/**", "conformance/**", "Cargo.*", "clippy.toml", "rustfmt.toml", "docs/guide-python.md", "tools/rust/publish.sh", ".github/workflows/rust.yml"]
+  pull_request:
+    paths: ["crates/**", "conformance/**", "Cargo.*", "clippy.toml", "rustfmt.toml", "docs/guide-python.md", "tools/rust/publish.sh", ".github/workflows/rust.yml"]
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # On stable, to keep the workspace free of the nightly features that only make development faster.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: on one core, where work that waits for a core could stop for ever
+        run: timeout 300 taskset -c 0 cargo test --locked -p ticklake-table --test all matrix
+      - name: simulation, with new seeds on every run
+        run: |
+          cargo run --release --locked -p ticklake-sim -- leases --seeds 500 --first "$((GITHUB_RUN_NUMBER * 500))"
+          cargo run --release --locked -p ticklake-sim -- commits --seeds 60 --first "$((GITHUB_RUN_NUMBER * 60))"
+          cargo run --release --locked -p ticklake-sim -- cluster --seeds 100 --first "$((GITHUB_RUN_NUMBER * 200))"
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m venv venv && venv/bin/pip install -q maturin pytest polars pandas
+      - run: . venv/bin/activate && cd crates/ticklake-py && maturin develop && python -m pytest -q tests
+
+  # What crates.io would get, built from the packages alone, and with the oldest compiler that they promise.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable 1.95 --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: tools/rust/publish.sh --check
+      - run: cargo publish --workspace --locked --dry-run
+      - run: cargo +1.95 check --locked -p ticklake -p ticklake-sql

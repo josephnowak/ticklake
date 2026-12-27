@@ -1,0 +1,54 @@
+{
+  "format": 1,
+  "name": "put_get_roundtrip",
+  "component": "store",
+  "description": "An unconditional put is read back whole, with its size; a second put replaces it.",
+  "steps": [
+    {
+      "op": "put",
+      "key": "a/b.bin",
+      "data_hex": "00ff10"
+    },
+    {
+      "op": "get",
+      "key": "a/b.bin",
+      "expect": {
+        "data_hex": "00ff10",
+        "size": 3
+      }
+    },
+    {
+      "op": "head",
+      "key": "a/b.bin",
+      "expect": {
+        "size": 3
+      }
+    },
+    {
+      "op": "put",
+      "key": "a/b.bin",
+      "data": "replaced"
+    },
+    {
+      "op": "get",
+      "key": "a/b.bin",
+      "expect": {
+        "data": "replaced",
+        "size": 8
+      }
+    },
+    {
+      "op": "put",
+      "key": "empty",
+      "data": ""
+    },
+    {
+      "op": "get",
+      "key": "empty",
+      "expect": {
+        "data": "",
+        "size": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+[package]
+name = "ticklake-sim"
+description = "Deterministic simulation: production code in virtual time, decided by a seed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "ticklake-sim"
+test = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ticklake-core.workspace = true
+ticklake-store.workspace = true
+ticklake-control.workspace = true
+ticklake-iceberg.workspace = true
+ticklake-node.workspace = true
+ticklake-table.workspace = true
+arrow-array.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

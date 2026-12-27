@@ -1,0 +1,177 @@
+{
+  "current-entries": [
+    {
+      "content": "DATA",
+      "file-path": "<table>/data/w1/a.parquet",
+      "file-size-in-bytes": 1000,
+      "partition": [
+        20455
+      ],
+      "record-count": 10,
+      "sequence-number": 1,
+      "snapshot-id": "snapshot-1",
+      "status": "ADDED"
+    },
+    {
+      "content": "DATA",
+      "file-path": "<table>/data/w1/b.parquet",
+      "file-size-in-bytes": 1000,
+      "partition": [
+        20456
+      ],
+      "record-count": 10,
+      "sequence-number": 1,
+      "snapshot-id": "snapshot-1",
+      "status": "ADDED"
+    },
+    {
+      "content": "DATA",
+      "file-path": "<table>/data/w2/c.parquet",
+      "file-size-in-bytes": 500,
+      "partition": [
+        20456
+      ],
+      "record-count": 5,
+      "sequence-number": 2,
+      "snapshot-id": "snapshot-2",
+      "status": "ADDED"
+    }
+  ],
+  "metadata": {
+    "current-schema-id": 0,
+    "current-snapshot-id": "snapshot-2",
+    "default-sort-order-id": 0,
+    "default-spec-id": 0,
+    "format-version": 2,
+    "last-column-id": 3,
+    "last-partition-id": 1000,
+    "last-sequence-number": 2,
+    "last-updated-ms": "<time>",
+    "location": "<table>",
+    "metadata-log": [
+      {
+        "metadata-file": "<table>/metadata/v1.metadata.json",
+        "timestamp-ms": "<time>"
+      },
+      {
+        "metadata-file": "<table>/metadata/v2.metadata.json",
+        "timestamp-ms": "<time>"
+      }
+    ],
+    "partition-specs": [
+      {
+        "fields": [
+          {
+            "field-id": 1000,
+            "name": "date_day",
+            "source-id": 2,
+            "transform": "day"
+          }
+        ],
+        "spec-id": 0
+      }
+    ],
+    "partition-statistics": [],
+    "properties": {},
+    "refs": {
+      "main": {
+        "snapshot-id": "snapshot-2",
+        "type": "branch"
+      }
+    },
+    "schemas": [
+      {
+        "fields": [
+          {
+            "id": 1,
+            "name": "key",
+            "required": true,
+            "type": "long"
+          },
+          {
+            "id": 2,
+            "name": "date",
+            "required": true,
+            "type": "date"
+          },
+          {
+            "id": 3,
+            "name": "price",
+            "required": false,
+            "type": "long"
+          }
+        ],
+        "identifier-field-ids": [],
+        "schema-id": 0,
+        "type": "struct"
+      }
+    ],
+    "snapshot-log": [
+      {
+        "snapshot-id": "snapshot-1",
+        "timestamp-ms": "<time>"
+      },
+      {
+        "snapshot-id": "snapshot-2",
+        "timestamp-ms": "<time>"
+      }
+    ],
+    "snapshots": [
+      {
+        "manifest-list": "<manifest-list>",
+        "schema-id": 0,
+        "sequence-number": 1,
+        "snapshot-id": "snapshot-1",
+        "summary": {
+          "added-data-files": "2",
+          "added-files-size": "2000",
+          "added-records": "20",
+          "changed-partition-count": "2",
+          "operation": "append",
+          "ticklake.commit-id": "<commit-id>",
+          "ticklake.watermark.w1": "100",
+          "total-data-files": "2",
+          "total-delete-files": "0",
+          "total-equality-deletes": "0",
+          "total-files-size": "2000",
+          "total-position-deletes": "0",
+          "total-records": "20"
+        },
+        "timestamp-ms": "<time>"
+      },
+      {
+        "manifest-list": "<manifest-list>",
+        "parent-snapshot-id": "snapshot-1",
+        "schema-id": 0,
+        "sequence-number": 2,
+        "snapshot-id": "snapshot-2",
+        "summary": {
+          "added-data-files": "1",
+          "added-files-size": "500",
+          "added-records": "5",
+          "changed-partition-count": "1",
+          "operation": "append",
+          "ticklake.commit-id": "<commit-id>",
+          "ticklake.watermark.w1": "100",
+          "ticklake.watermark.w2": "7",
+          "total-data-files": "3",
+          "total-delete-files": "0",
+          "total-equality-deletes": "0",
+          "total-files-size": "2500",
+          "total-position-deletes": "0",
+          "total-records": "25"
+        },
+        "timestamp-ms": "<time>"
+      }
+    ],
+    "sort-orders": [
+      {
+        "fields": [],
+        "order-id": 0
+      }
+    ],
+    "statistics": [],
+    "table-uuid": "<uuid>"
+  },
+  "version": 3
+}

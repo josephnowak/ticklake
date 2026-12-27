@@ -1,0 +1,331 @@
+"""What is built on tables: finance, books, mirrors, SQL, divided reads and staged loads."""
+
+import json
+import time
+import urllib.request
+from concurrent.futures import ProcessPoolExecutor
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as clock
+from multiprocessing import get_context
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+import pytest
+import ticklake
+from ticklake import finance
+
+START = datetime(2026, 1, 5, 14, 30)
+TICKS = pa.schema([("symbol", pa.string()), ("time", pa.timestamp("us")), ("price", pa.float64())])
+
+
+def ticks(first: int, count: int) -> pa.Table:
+    numbers = range(first, first + count)
+    return pa.table(
+        {
+            "symbol": ["ABC"[n % 3] for n in numbers],
+            "time": [START + timedelta(seconds=n) for n in numbers],
+            "price": [float(n) for n in numbers],
+        },
+        schema=TICKS,
+    )
+
+
+@pytest.fixture
+def lake(tmp_path):
+    return ticklake.connect(f"file://{tmp_path}/lake")
+
+
+@pytest.fixture
+def table(lake):
+    lake.create_table("market.ticks", TICKS, key="symbol", time="time")
+    return "market.ticks"
+
+
+def prices(rows) -> list[float]:
+    return sorted(rows.column("price").to_pylist())
+
+
+def test_joins():
+    trades = pa.table({"symbol": ["A", "B", "A"], "time": [START, START, START + timedelta(seconds=5)]})
+    quotes = {
+        "symbol": ["A", "A", "B"],
+        "time": [START - timedelta(seconds=1), START + timedelta(seconds=4), START + timedelta(seconds=1)],
+        "bid": [1.0, 2.0, 3.0],
+    }
+    assert finance.asof_join(trades, quotes, by="symbol").column("bid").to_pylist() == [1.0, None, 2.0]
+    ahead = finance.asof_join(trades, quotes, by="symbol", direction="forward", tolerance=timedelta(seconds=3))
+    assert ahead.column("bid").to_pylist() == [None, 3.0, None]
+    around = (timedelta(seconds=-2), timedelta(seconds=4))
+    found = finance.window_join(trades, quotes, around, {"n": ("count", "bid"), "top": ("max", "bid")}, by="symbol")
+    assert found.column("n").to_pylist() == [2.0, 1.0, 2.0] and found.column("top").to_pylist() == [2.0, 3.0, 2.0]
+    with pytest.raises(ticklake.InvalidRequest, match="direction"):
+        finance.asof_join(trades, quotes, by="symbol", direction="sideways")
+
+
+def test_sessions_and_functions():
+    sessions = finance.SessionCalendar.from_rules(
+        "2025-12-31", "2026-01-31", zone="America/New_York", open=clock(9, 30), close=clock(16), holidays=["2026-01-01"]
+    )
+    assert sessions.shift("2025-12-31", 1) == date(2026, 1, 2) and len(sessions.dates) == 22
+    first = sessions.sessions().slice(0, 1).to_pylist()[0]
+    assert first == {
+        "session": date(2025, 12, 31),
+        "open": datetime(2025, 12, 31, 14, 30),
+        "close": datetime(2025, 12, 31, 21),
+    }
+    same = finance.SessionCalendar([(row["session"], row["open"], row["close"]) for row in [first]])
+    assert same.dates.tolist() == [date(2025, 12, 31)]
+    rows = ticks(-60, 7200)
+    assert sessions.only(rows).num_rows == 7140
+    assert pc.sum(pc.is_null(sessions.label(rows).column("session"))).as_py() == 60
+    ticklake.register_function("steps", lambda times, price: np.abs(np.diff(price)).sum())
+    bars = sessions.bars(rows, {"steps": ("custom", "steps", "price")}, by="symbol", every=timedelta(hours=1))
+    assert bars.num_rows == 6 and bars.column("steps").to_pylist()[0] == 3 * 1199
+    ticklake.register_function("bad", lambda times, price: 1 / 0)
+    with pytest.raises(ticklake.InvalidRequest, match="division"):
+        sessions.bars(rows, {"x": ("custom", "bad", "price")}, by="symbol")
+
+
+def test_adjusted_prices():
+    days = [date(2026, 1, day) for day in (5, 6, 7)]
+    closes = pa.table({"symbol": ["A"] * 3, "date": days, "close": [100.0, 100.0, 50.0], "volume": [10, 10, 20]})
+    splits = finance.split_factors({"symbol": ["A"], "ex": [days[2]], "ratio": [2.0]}, by="symbol")
+    paid = finance.dividend_factors({"symbol": ["A"], "ex": [days[1]], "amount": [10.0]}, closes, by="symbol")
+    how = {"by": "symbol", "prices": "close", "volumes": "volume", "on": "date"}
+    found = finance.adjust(closes, pa.concat_tables([splits, paid]), **how)
+    np.testing.assert_allclose(found.column("close").to_numpy(), [45, 50, 50])
+    assert found.column("volume").to_pylist() == [20, 20, 20]
+    then = finance.adjust(closes, splits, as_of="2026-01-06", **how)
+    assert then.column("close").to_pylist() == [100, 100, 50]
+
+
+def test_what_was_known(lake):
+    schema = pa.schema([*TICKS, ("known", pa.timestamp("us"))])
+    lake.create_table("ref.eps", schema, key="symbol", time="time", known_at="known")
+    known = [START + timedelta(days=day) for day in (1, 2, 3)]
+    rows = {"symbol": ["A"] * 3, "time": [START, START + timedelta(hours=1), START], "price": [1.0, 2.0, 1.5]}
+    lake.write("ref.eps", {**rows, "known": known})
+    assert prices(lake.read_known("ref.eps", known[1])) == [1, 2]
+    assert prices(lake.read_known("ref.eps", known[2], columns=["price"])) == [1.5, 2]
+    assert prices(lake.read_known("ref.eps", known[2], revisions="all")) == [1, 1.5, 2]
+    assert prices(lake.last("ref.eps")) == [2]
+
+
+def test_pinned_tables_and_past_ones(lake, table):
+    lake.write(table, ticks(0, 100))
+    pinned = lake.pin(table)
+    time.sleep(0.05)
+    before = datetime.now(UTC)
+    time.sleep(0.05)
+    lake.write(table, ticks(100, 100))
+    assert prices(pinned.read()) == list(range(100))
+    assert prices(lake.pin(table, as_of=before).read(where={"symbol": "A"})) == list(range(0, 100, 3))
+    assert pinned.read_matrix([START], ["A"], ["price"])["price"].tolist() == [[0.0]]
+    with pytest.raises(ticklake.NotFound):
+        lake.pin(table, as_of="2020-01-01")
+
+
+def _read_part(job: tuple[str, bytes]) -> list[float]:
+    url, chunk = job
+    return prices(ticklake.connect(url).read_chunk(chunk))
+
+
+def _load_part(job: tuple[str, str, int]) -> list[str]:
+    url, table, first = job
+    return ticklake.connect(url).stage(table, ticks(first, 1000))
+
+
+def test_many_processes_load_and_read(lake, table):
+    with ProcessPoolExecutor(2, mp_context=get_context("spawn")) as pool:
+        parts = list(pool.map(_load_part, [(lake.url, table, first) for first in range(0, 4000, 1000)]))
+        files = [file for part in parts for file in part]
+        assert lake.read(table).num_rows == 0
+        for _ in range(2):
+            lake.publish(table, files, id="load")
+        assert prices(lake.read(table)) == list(range(4000))
+        chunks = lake.pin(table).split(rows=1000)
+        assert len(chunks) == 4
+        found = [price for part in pool.map(_read_part, [(lake.url, chunk) for chunk in chunks]) for price in part]
+    assert sorted(found) == list(range(4000))
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_polars_pushes_conditions_down(lake, table, cached):
+    pl = pytest.importorskip("polars")
+    lake.write(table, ticks(0, 600))
+    if cached:  # then Ticklake reads the files, and not Polars
+        lake = ticklake.connect(lake.url, cache_bytes=1 << 20)
+    asked, core = [], lake._core
+
+    class Spy:
+        def __getattr__(self, name):
+            return getattr(core, name)
+
+        def plan(self, name, selection, columns):
+            asked.append(json.loads(selection))
+            return core.plan(name, selection, columns)
+
+    lake._core = Spy()
+    end = START + timedelta(seconds=30)
+    symbol, when = pl.col("symbol"), pl.col("time")
+    for filters, where, start, until in [
+        ([symbol == "A", when < end], {"symbol": ["A"]}, None, 30),
+        ([symbol.is_in(["A", "B"]), when.is_between(START, end)], {"symbol": ["A", "B"]}, 0, 31),
+        ([pl.lit(end) >= when, when > START], {}, 1, 31),
+        ([(symbol == "A") | (pl.col("price") == 1)], {}, None, None),
+    ]:
+        frame = lake.scan(table).filter(*filters).select("price")
+        assert not asked, "nothing happens before it is collected"
+        plain = pl.from_arrow(ticks(0, 600)).filter(*filters).select("price")
+        assert sorted(frame.collect()["price"]) == sorted(plain["price"])
+        how = asked.pop()
+        assert {name: sorted(values) for name, values in how["values"].items()} == where
+        base = int(np.datetime64(START, "us").astype(np.int64))
+        # A bound is a second here, or a microsecond after one.
+        seconds = [None if bound is None else -(-(bound - base) // 1_000_000) for bound in (how["from"], how["until"])]
+        assert seconds == [start, until]
+    assert lake.scan(table).head(5).collect().height == 5
+    assert lake.scan(table).filter(symbol == "Z").collect().height == 0
+    both = lake.scan(table).join(lake.scan(table), on=["symbol", "time"]).select(pl.len())
+    assert both.collect(engine="streaming").item() == 600
+
+
+@pytest.mark.parametrize("unique", [False, True])
+def test_polars_and_sql_see_what_a_read_sees(lake, unique):
+    """Files that overlap, segments that are not in Iceberg, and rows that only a node has."""
+    pl = pytest.importorskip("polars")
+    schema = pa.schema(
+        [*TICKS, ("exact", pa.decimal128(12, 2)), ("day", pa.date32()), ("note", pa.string()), ("seq", pa.int64())]
+    )
+    lake.create_table("market.all", schema, key="symbol", time="time", unique=unique)
+
+    def rows(first: int, count: int, by: int) -> pa.Table:
+        found = ticks(first, count)
+        prices = [price + by for price in found.column("price").to_pylist()]
+        exact = pa.array(prices).cast(pa.decimal128(12, 2))
+        columns = [found.column("symbol"), found.column("time"), pa.array(prices), exact]
+        columns += [pa.array([date(2026, 1, 5)] * count), pa.array([None] * count, pa.string())]
+        return pa.table([*columns, pa.array([int(price) for price in prices])], schema)
+
+    for part in range(4):
+        lake.write("market.all", rows(part * 100, 200, part * 1000))
+    with lake.serve("a", flush_every=0.2), lake.producer("market.all", "feed") as feed:
+        feed.write(rows(350, 100, 10_000))
+        feed.flush()
+        feed.write(rows(420, 100, 20_000))
+        order = ["time", "price"]
+        whole = pl.from_arrow(lake.read("market.all")).sort(order)
+        assert whole.height == (520 if unique else 1000)
+        assert lake.scan("market.all").collect().sort(order).equals(whole)
+        assert pl.from_arrow(lake.sql("SELECT * FROM market.all")).sort(order).equals(whole)
+        some = pl.col("symbol") == "B", pl.col("price") > 10_000
+        found = lake.scan("market.all").filter(*some).select("time", "exact").collect().sort("time", "exact")
+        assert found.equals(whole.filter(*some).select("time", "exact").sort("time", "exact"))
+        count = "SELECT count(*), sum(price) FROM market.all WHERE symbol = 'B' AND price > 10000"
+        assert list(lake.sql(count).to_pylist()[0].values()) == [found.height, whole.filter(*some)["price"].sum()]
+        played = pa.Table.from_batches(lake.replay("market.all", batch_rows=70))
+        assert sorted(played.column("price").to_pylist()) == sorted(whole["price"])
+        assert played.column("time").to_pylist() == sorted(whole["time"])
+        # A table of bars has the live rows of its source, too.
+        # Several rows have the same time, and only `order` says which of them opens a bar.
+        bars = ticklake.ohlcv(timedelta(minutes=1), size="price", order="seq")
+        lake.create_bars("market.all", "market.bars", bars)
+        feed.write(rows(520, 60, 0))
+        minutes = pl.from_arrow(lake.read("market.bars")).sort("symbol", "time")
+        assert lake.scan("market.bars").collect().sort("symbol", "time").equals(minutes)
+        assert pl.from_arrow(lake.sql("SELECT * FROM market.bars ORDER BY symbol, time")).equals(minutes)
+        assert minutes["count"].sum() == (580 if unique else 1060)
+
+
+def test_sql(lake, table):
+    lake.write(table, ticks(0, 300))
+    found = lake.sql("SELECT symbol, max(price) AS top FROM market.ticks GROUP BY symbol ORDER BY symbol")
+    assert found.to_pydict() == {"symbol": ["A", "B", "C"], "top": [297.0, 298.0, 299.0]}
+    assert lake.sql("SELECT price FROM market.ticks WHERE symbol = 'Z'").num_rows == 0
+    reader = lake.sql_reader("SELECT price FROM market.ticks ORDER BY price DESC", memory_bytes=64 << 20)
+    assert reader.read_all().column("price").to_pylist() == list(range(299, -1, -1))
+    with pytest.raises(ticklake.InvalidRequest):
+        lake.sql("DROP TABLE market.ticks")
+    with lake.serve_sql(bind="127.0.0.1:0", token="secret") as server:
+        assert server.address.startswith("127.0.0.1:")
+
+
+def test_a_producer_can_be_ahead(lake, table):
+    with lake.serve("a"), lake.producer(table, "feed", ahead=50) as feed:
+        for at in range(300):
+            feed.write(ticks(at, 1))
+        feed.receive()
+        assert prices(lake.read(table)) == list(range(300)), "a node has all rows, each once"
+    assert prices(lake.read(table)) == list(range(300))
+
+
+def test_mirror_replay_and_live_bars(lake, table):
+    lake.write(table, ticks(0, 300))
+    with (
+        lake.serve("a"),
+        lake.mirror(table, start=START, rows=20) as mirror,
+        lake.follow_bars(table, ticklake.ohlcv(timedelta(minutes=1), size="price"), start=START) as bars,
+        lake.producer(table, "feed") as feed,
+    ):
+        feed.write(ticks(300, 60))
+        deadline, states = time.monotonic() + 30, {}
+        while time.monotonic() < deadline and (mirror.received < 360 or sum(row[1] for row in states.values()) < 360):
+            if (rows := bars.next(0.2)) is not None:
+                for row in rows.to_pylist():
+                    states[row["symbol"], row["time"]] = (row["close"], row["count"])
+        assert prices(mirror.last()) == [357, 358, 359] == prices(lake.last(table))
+        assert prices(lake.recent(table, last=True)) == [357, 358, 359]
+        assert prices(lake.recent(table, where={"symbol": "A"})) == list(range(300, 360, 3)), "history is not in memory"
+        assert prices(mirror.rows(["A"])) == list(range(300, 360, 3))
+        assert states["A", START + timedelta(minutes=5)] == (357.0, 20)
+        played = [price for rows in lake.replay(table, batch_rows=50) for price in rows.column("price").to_pylist()]
+        assert played == list(range(360)), "in order"
+
+
+def test_a_book(lake):
+    lake.create_book("market.book", {"symbol": str}, level=3)
+    at = [START + timedelta(seconds=n) for n in range(4)]
+    changes = {
+        "symbol": ["A"] * 4,
+        "time": at,
+        "seq": [1, 2, 3, 4],
+        "action": ["add", "add", "add", "execute"],
+        "side": ["B", "B", "A", None],
+        "price": [10.0, 10.0, 11.0, None],
+        "size": [5.0, 6.0, 7.0, 5.0],
+        "order_id": [1, 2, 3, 1],
+    }
+    lake.write("market.book_deltas", changes)
+    before = lake.book("market.book", [at[0], at[2], at[3]], where={"symbol": "A"})
+    assert [book.bids.tolist() for book in before] == [[[10, 5, 1]], [[10, 11, 2]], [[10, 6, 1]]]
+    assert before[2].asks.tolist() == [[11, 7, 1]] and before[2].seq == 4 and before[2].unknown == 0
+    assert lake.advance_book("market.book") and not lake.advance_book("market.book")
+    after = lake.book("market.book", datetime.now(), where={"symbol": "A"})
+    assert after.bids.tolist() == [[10, 6, 1]]
+    late = {name: values[:1] for name, values in changes.items()}
+    late |= {"time": [at[3] + timedelta(seconds=1)], "seq": [5], "price": [9.0], "order_id": [4]}
+    lake.write("market.book_deltas", late)
+    assert lake.book("market.book", datetime.now(), where={"symbol": "A"}).bids.tolist() == [[10, 6, 1]]
+    lake.rebuild_book("market.book", START)
+    assert lake.book("market.book", datetime.now(), where={"symbol": "A"}).bids.tolist() == [[10, 6, 1], [9, 5, 1]]
+
+
+def test_the_gateway(lake, table):
+    with lake.serve("a"), lake.serve_gateway("http", bind="127.0.0.1:0", namespace="market") as gateway:
+        base = f"http://{gateway.address}"
+        body = b"ticks,symbol=A price=1.5 1767623400000000000\n"
+        with urllib.request.urlopen(f"{base}/api/v2/write", body) as answer:
+            assert answer.status == 204
+        assert lake.read(table).to_pylist() == [{"symbol": "A", "time": START, "price": 1.5}]
+        with urllib.request.urlopen(f"{base}/metrics") as answer:
+            assert b'ticklake_node_up{node="a"} 1' in answer.read()
+        assert 'table="market.ticks"' in lake.metrics()
+
+
+def test_a_cache_on_disk(lake, table, tmp_path):
+    lake.write(table, ticks(0, 1000))
+    cached = ticklake.connect(lake.url, cache_bytes=1 << 20, cache_dir=str(tmp_path / "cache"))
+    for _ in range(2):
+        assert prices(cached.read(table)) == list(range(1000))
+    assert any(file.is_file() for file in (tmp_path / "cache").rglob("*"))

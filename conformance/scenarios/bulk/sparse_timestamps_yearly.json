@@ -1,0 +1,94 @@
+{
+  "format": 1,
+  "name": "sparse_timestamps_yearly",
+  "component": "bulk",
+  "description": "Yearly partitions on a timestamp axis; only rows with data are stored.",
+  "steps": [
+    {
+      "op": "create_namespace",
+      "namespace": "lake"
+    },
+    {
+      "op": "create_matrix_table",
+      "table": "lake.bars",
+      "axis-layout": {
+        "time-type": "timestamp",
+        "time-name": "ts",
+        "partition": "year"
+      },
+      "fields": [
+        {
+          "name": "close",
+          "type": "fixed",
+          "scale": 64
+        }
+      ]
+    },
+    {
+      "op": "write_matrix",
+      "table": "lake.bars",
+      "matrix": {
+        "times": [
+          "2025-12-31T23:59:00",
+          "2026-01-02T09:30:00",
+          "2026-01-02T09:31:00.000001"
+        ],
+        "keys": [
+          1,
+          2
+        ],
+        "fields": {
+          "close": [
+            [
+              null,
+              10.015625
+            ],
+            [
+              3.5,
+              null
+            ],
+            [
+              null,
+              null
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "op": "check",
+      "table": "lake.bars",
+      "expect": {
+        "matrix": {
+          "times": [
+            "2025-12-31T23:59:00",
+            "2026-01-02T09:30:00",
+            "2026-01-02T09:31:00.000001"
+          ],
+          "keys": [
+            1,
+            2
+          ],
+          "fields": {
+            "close": [
+              [
+                null,
+                10.015625
+              ],
+              [
+                3.5,
+                null
+              ],
+              [
+                null,
+                null
+              ]
+            ]
+          }
+        },
+        "golden": "sparse_timestamps_yearly.golden.json",
+        "data_objects": 2
+      }
+    }
+  ]
+}

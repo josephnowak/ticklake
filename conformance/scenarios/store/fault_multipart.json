@@ -1,0 +1,167 @@
+{
+  "format": 1,
+  "name": "fault_multipart",
+  "component": "store",
+  "description": "A crash between parts or before complete leaves an invisible incomplete upload; a failed part aborts the upload; a crash after complete leaves the object; abort removes what is left.",
+  "requires": [
+    "faults",
+    "uploads"
+  ],
+  "steps": [
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "crash_before",
+        "op": "upload_part",
+        "skip": 1
+      }
+    },
+    {
+      "op": "put_parts",
+      "key": "w/a",
+      "parts": [
+        "ab",
+        "cd",
+        "e"
+      ],
+      "expect": {
+        "error": "SimulatedCrash"
+      }
+    },
+    {
+      "op": "get",
+      "key": "w/a",
+      "expect": {
+        "error": "NotFound"
+      }
+    },
+    {
+      "op": "list_uploads",
+      "prefix": "w/",
+      "expect": {
+        "keys": [
+          "w/a"
+        ]
+      }
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "crash_before",
+        "op": "complete_upload"
+      }
+    },
+    {
+      "op": "put_parts",
+      "key": "w/b",
+      "parts": [
+        "ab",
+        "c"
+      ],
+      "expect": {
+        "error": "SimulatedCrash"
+      }
+    },
+    {
+      "op": "list_uploads",
+      "prefix": "w/",
+      "expect": {
+        "keys": [
+          "w/a",
+          "w/b"
+        ]
+      }
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "error",
+        "op": "upload_part"
+      }
+    },
+    {
+      "op": "put_parts",
+      "key": "w/c",
+      "parts": [
+        "ab",
+        "c"
+      ],
+      "expect": {
+        "error": "StorageError"
+      }
+    },
+    {
+      "op": "get",
+      "key": "w/c",
+      "expect": {
+        "error": "NotFound"
+      }
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "crash_after",
+        "op": "complete_upload"
+      }
+    },
+    {
+      "op": "put_parts",
+      "key": "w/d",
+      "parts": [
+        "ab",
+        "c"
+      ],
+      "expect": {
+        "error": "SimulatedCrash"
+      }
+    },
+    {
+      "op": "get",
+      "key": "w/d",
+      "expect": {
+        "data": "abc"
+      }
+    },
+    {
+      "op": "list_uploads",
+      "prefix": "w/",
+      "expect": {
+        "keys": [
+          "w/a",
+          "w/b"
+        ]
+      }
+    },
+    {
+      "op": "list_uploads",
+      "prefix": "x/",
+      "expect": {
+        "keys": []
+      }
+    },
+    {
+      "op": "abort_upload",
+      "prefix": "w/a"
+    },
+    {
+      "op": "list_uploads",
+      "prefix": "w/",
+      "expect": {
+        "keys": [
+          "w/b"
+        ]
+      }
+    },
+    {
+      "op": "abort_upload",
+      "prefix": "w/"
+    },
+    {
+      "op": "list_uploads",
+      "prefix": "",
+      "expect": {
+        "keys": []
+      }
+    }
+  ]
+}

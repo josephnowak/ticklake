@@ -1,0 +1,95 @@
+{
+  "format": 1,
+  "name": "fault_drop_and_error",
+  "component": "store",
+  "description": "A dropped mutation is UnknownOutcome and did not apply; transient errors stop after `times`.",
+  "requires": [
+    "faults"
+  ],
+  "steps": [
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "drop",
+        "op": "put"
+      }
+    },
+    {
+      "op": "put",
+      "key": "k",
+      "data": "x",
+      "expect": {
+        "error": "UnknownOutcome"
+      }
+    },
+    {
+      "op": "get",
+      "key": "k",
+      "expect": {
+        "error": "NotFound"
+      }
+    },
+    {
+      "op": "put",
+      "key": "k",
+      "data": "x"
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "error",
+        "op": "get",
+        "times": 2
+      }
+    },
+    {
+      "op": "get",
+      "key": "k",
+      "expect": {
+        "error": "StorageError"
+      }
+    },
+    {
+      "op": "get",
+      "key": "k",
+      "expect": {
+        "error": "StorageError"
+      }
+    },
+    {
+      "op": "get",
+      "key": "k",
+      "expect": {
+        "data": "x"
+      }
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "drop",
+        "op": "list"
+      }
+    },
+    {
+      "op": "list",
+      "prefix": "",
+      "expect": {
+        "error": "StorageError"
+      }
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "slow",
+        "op": "get"
+      }
+    },
+    {
+      "op": "get",
+      "key": "k",
+      "expect": {
+        "data": "x"
+      }
+    }
+  ]
+}

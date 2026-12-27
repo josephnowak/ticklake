@@ -1,0 +1,380 @@
+{
+  "lake.prices": {
+    "files": [
+      {
+        "columns": [
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 1,
+            "name": "quote",
+            "physical-type": "BYTE_ARRAY"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 2,
+            "name": "date",
+            "physical-type": "INT32"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": true,
+            "field-id": 3,
+            "name": "px",
+            "physical-type": "INT64"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 4,
+            "name": "vol",
+            "physical-type": "DOUBLE"
+          }
+        ],
+        "key-value": {
+          "ticklake.axis-hash": "aa3ae34d6419450c276b61c9ca6b5a5c",
+          "ticklake.rows": "2"
+        },
+        "partition": 20483,
+        "path": "data/date_day=2026-01-30/<write>-00000.parquet",
+        "record-count": 2,
+        "rows": [
+          [
+            "a",
+            "2026-01-30",
+            "99.50",
+            null
+          ],
+          [
+            "b",
+            "2026-01-30",
+            "7.01",
+            5.5
+          ]
+        ]
+      },
+      {
+        "columns": [
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 1,
+            "name": "quote",
+            "physical-type": "BYTE_ARRAY"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 2,
+            "name": "date",
+            "physical-type": "INT32"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": true,
+            "field-id": 3,
+            "name": "px",
+            "physical-type": "INT64"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 4,
+            "name": "vol",
+            "physical-type": "DOUBLE"
+          }
+        ],
+        "key-value": {
+          "ticklake.axis-hash": "1cd14034edad155207236b6700fbefef",
+          "ticklake.rows": "1"
+        },
+        "partition": 20483,
+        "path": "data/date_day=2026-01-30/<write>-00001.parquet",
+        "record-count": 1,
+        "rows": [
+          [
+            "c",
+            "2026-01-30",
+            "101.25",
+            1000.0
+          ]
+        ]
+      },
+      {
+        "columns": [
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 1,
+            "name": "quote",
+            "physical-type": "BYTE_ARRAY"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 2,
+            "name": "date",
+            "physical-type": "INT32"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": true,
+            "field-id": 3,
+            "name": "px",
+            "physical-type": "INT64"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 4,
+            "name": "vol",
+            "physical-type": "DOUBLE"
+          }
+        ],
+        "key-value": {
+          "ticklake.axis-hash": "5c0c5bfe62a80919886a7add55fd5f56",
+          "ticklake.rows": "2"
+        },
+        "partition": 20484,
+        "path": "data/date_day=2026-01-31/<write>-00002.parquet",
+        "record-count": 2,
+        "rows": [
+          [
+            "a",
+            "2026-01-31",
+            null,
+            2000.0
+          ],
+          [
+            "b",
+            "2026-01-31",
+            "7.02",
+            -0.0
+          ]
+        ]
+      },
+      {
+        "columns": [
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 1,
+            "name": "quote",
+            "physical-type": "BYTE_ARRAY"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 2,
+            "name": "date",
+            "physical-type": "INT32"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": true,
+            "field-id": 3,
+            "name": "px",
+            "physical-type": "INT64"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 4,
+            "name": "vol",
+            "physical-type": "DOUBLE"
+          }
+        ],
+        "key-value": {
+          "ticklake.axis-hash": "3070ee0aa15b67825d57e718982ab47c",
+          "ticklake.rows": "1"
+        },
+        "partition": 20484,
+        "path": "data/date_day=2026-01-31/<write>-00003.parquet",
+        "record-count": 1,
+        "rows": [
+          [
+            "c",
+            "2026-01-31",
+            "101.50",
+            null
+          ]
+        ]
+      },
+      {
+        "columns": [
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 1,
+            "name": "quote",
+            "physical-type": "BYTE_ARRAY"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 2,
+            "name": "date",
+            "physical-type": "INT32"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": true,
+            "field-id": 3,
+            "name": "px",
+            "physical-type": "INT64"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 4,
+            "name": "vol",
+            "physical-type": "DOUBLE"
+          }
+        ],
+        "key-value": {
+          "ticklake.axis-hash": "a6b48dca9bb56adb76210888cb9fa57a",
+          "ticklake.rows": "2"
+        },
+        "partition": 20486,
+        "path": "data/date_day=2026-02-02/<write>-00004.parquet",
+        "record-count": 2,
+        "rows": [
+          [
+            "a",
+            "2026-02-02",
+            "98.75",
+            3.0
+          ],
+          [
+            "c",
+            "2026-02-02",
+            "102.00",
+            1e-300
+          ]
+        ]
+      }
+    ],
+    "layout": {
+      "axis-layout": {
+        "key-name": "quote",
+        "key-type": "string",
+        "max-rows-per-file": 2,
+        "order": "date-major",
+        "partition": "day",
+        "time-name": "date",
+        "time-type": "date"
+      },
+      "fields": [
+        {
+          "digits": 2,
+          "name": "px",
+          "type": "decimal"
+        },
+        {
+          "name": "vol",
+          "type": "double"
+        }
+      ]
+    },
+    "partition-spec": {
+      "fields": [
+        {
+          "field-id": 1000,
+          "name": "date_day",
+          "source-id": 2,
+          "transform": "day"
+        }
+      ],
+      "spec-id": 0
+    },
+    "schema": {
+      "fields": [
+        {
+          "id": 1,
+          "name": "quote",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "id": 2,
+          "name": "date",
+          "required": true,
+          "type": "date"
+        },
+        {
+          "id": 3,
+          "name": "px",
+          "required": false,
+          "type": "decimal(18, 2)"
+        },
+        {
+          "id": 4,
+          "name": "vol",
+          "required": false,
+          "type": "double"
+        }
+      ],
+      "identifier-field-ids": [],
+      "schema-id": 0,
+      "type": "struct"
+    },
+    "sort-order": {
+      "fields": [
+        {
+          "direction": "asc",
+          "null-order": "nulls-first",
+          "source-id": 2,
+          "transform": "identity"
+        },
+        {
+          "direction": "asc",
+          "null-order": "nulls-first",
+          "source-id": 1,
+          "transform": "identity"
+        }
+      ],
+      "order-id": 1
+    }
+  }
+}

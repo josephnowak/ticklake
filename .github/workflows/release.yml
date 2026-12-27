@@ -1,0 +1,30 @@
+name: release
+
+# A tag `v1.2.3` publishes that version to crates.io. The secret CARGO_REGISTRY_TOKEN must be set. What is published stays public
+# for ever, so do it only from a commit whose checks have passed.
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release
+
+permissions:
+  contents: read
+
+jobs:
+  crates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: the tag is the version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "ticklake") | .version')
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::the tag is $GITHUB_REF_NAME and the version $version"; exit 1; }
+      - run: cargo publish --workspace --locked --dry-run
+      - run: tools/rust/publish.sh
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

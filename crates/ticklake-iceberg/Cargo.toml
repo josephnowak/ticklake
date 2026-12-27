@@ -1,0 +1,30 @@
+[package]
+name = "ticklake-iceberg"
+description = "A part of Ticklake. Iceberg tables whose only catalog is the object store, on iceberg-rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ticklake-core.workspace = true
+ticklake-store.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+iceberg.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+typetag.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+ticklake-conformance.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

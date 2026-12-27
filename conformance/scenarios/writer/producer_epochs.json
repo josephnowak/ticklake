@@ -1,0 +1,188 @@
+{
+  "format": 1,
+  "name": "producer_epochs",
+  "component": "writer",
+  "description": "A producer's new epoch fences its old session, durably: batches and hellos of the old epoch are refused, also after a writer restart; sequences restart at 1 in the new epoch.",
+  "steps": [
+    {
+      "op": "create",
+      "spec": {
+        "table": "lake.ticks",
+        "fields": [
+          "px",
+          "qty"
+        ]
+      }
+    },
+    {
+      "op": "open",
+      "log": true,
+      "config": {
+        "seq_block": 10
+      }
+    },
+    {
+      "op": "hello",
+      "producer": "p1",
+      "expect": {
+        "last": 0
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 1,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:01",
+          10.0,
+          1.0
+        ]
+      ],
+      "expect": {
+        "ack": {
+          "durable": true
+        }
+      }
+    },
+    {
+      "op": "hello",
+      "producer": "p1",
+      "producer_epoch": 1,
+      "expect": {
+        "last": 0
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 2,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:02",
+          99.0,
+          1.0
+        ]
+      ],
+      "expect": {
+        "error": "ProducerFenced"
+      }
+    },
+    {
+      "op": "hello",
+      "producer": "p1",
+      "expect": {
+        "error": "ProducerFenced"
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "producer_epoch": 1,
+      "sequence": 1,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:03",
+          11.0,
+          1.0
+        ]
+      ],
+      "expect": {
+        "ack": {
+          "durable": true
+        }
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "producer_epoch": 1,
+      "sequence": 1,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:03",
+          11.0,
+          1.0
+        ]
+      ],
+      "expect": {
+        "ack": {
+          "durable": true,
+          "duplicate": true
+        }
+      }
+    },
+    {
+      "op": "crash"
+    },
+    {
+      "op": "open",
+      "log": true,
+      "config": {
+        "seq_block": 10
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 2,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:04",
+          99.0,
+          1.0
+        ]
+      ],
+      "expect": {
+        "error": "ProducerFenced"
+      }
+    },
+    {
+      "op": "hello",
+      "producer": "p1",
+      "producer_epoch": 1,
+      "expect": {
+        "last": 1
+      }
+    },
+    {
+      "op": "flush"
+    },
+    {
+      "op": "check",
+      "expect": {
+        "ticks": [
+          [
+            1,
+            "2026-01-01T00:00:01",
+            10.0,
+            1.0,
+            1
+          ],
+          [
+            1,
+            "2026-01-01T00:00:03",
+            11.0,
+            1.0,
+            2
+          ]
+        ],
+        "manifest": {
+          "producers": {
+            "p1": {
+              "epoch": 1,
+              "seq": 1
+            }
+          },
+          "next_seq": 11,
+          "reserved_seq": 11
+        }
+      }
+    }
+  ]
+}

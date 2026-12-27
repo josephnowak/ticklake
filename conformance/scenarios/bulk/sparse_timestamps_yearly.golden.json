@@ -1,0 +1,168 @@
+{
+  "lake.bars": {
+    "files": [
+      {
+        "columns": [
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 1,
+            "name": "key",
+            "physical-type": "INT64"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 2,
+            "name": "ts",
+            "physical-type": "INT64"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": true,
+            "field-id": 3,
+            "name": "close",
+            "physical-type": "INT64"
+          }
+        ],
+        "key-value": {
+          "ticklake.axis-hash": "be9acd33ff3f33086661a5ea241aa72f",
+          "ticklake.rows": "1"
+        },
+        "partition": 55,
+        "path": "data/ts_year=2025/<write>-00000.parquet",
+        "record-count": 1,
+        "rows": [
+          [
+            2,
+            "2025-12-31 23:59:00",
+            641
+          ]
+        ]
+      },
+      {
+        "columns": [
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 1,
+            "name": "key",
+            "physical-type": "INT64"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 2,
+            "name": "ts",
+            "physical-type": "INT64"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": true,
+            "field-id": 3,
+            "name": "close",
+            "physical-type": "INT64"
+          }
+        ],
+        "key-value": {
+          "ticklake.axis-hash": "2a8bd2ce06f933913717ba189c9b8156",
+          "ticklake.rows": "1"
+        },
+        "partition": 56,
+        "path": "data/ts_year=2026/<write>-00001.parquet",
+        "record-count": 1,
+        "rows": [
+          [
+            1,
+            "2026-01-02 09:30:00",
+            224
+          ]
+        ]
+      }
+    ],
+    "layout": {
+      "axis-layout": {
+        "key-name": "key",
+        "key-type": "long",
+        "max-rows-per-file": 4000000,
+        "order": "series-major",
+        "partition": "year",
+        "time-name": "ts",
+        "time-type": "timestamp"
+      },
+      "fields": [
+        {
+          "name": "close",
+          "scale": 64,
+          "type": "fixed"
+        }
+      ]
+    },
+    "partition-spec": {
+      "fields": [
+        {
+          "field-id": 1000,
+          "name": "ts_year",
+          "source-id": 2,
+          "transform": "year"
+        }
+      ],
+      "spec-id": 0
+    },
+    "schema": {
+      "fields": [
+        {
+          "id": 1,
+          "name": "key",
+          "required": true,
+          "type": "long"
+        },
+        {
+          "id": 2,
+          "name": "ts",
+          "required": true,
+          "type": "timestamp"
+        },
+        {
+          "doc": "fixed point: value * 64",
+          "id": 3,
+          "name": "close",
+          "required": false,
+          "type": "long"
+        }
+      ],
+      "identifier-field-ids": [],
+      "schema-id": 0,
+      "type": "struct"
+    },
+    "sort-order": {
+      "fields": [
+        {
+          "direction": "asc",
+          "null-order": "nulls-first",
+          "source-id": 1,
+          "transform": "identity"
+        },
+        {
+          "direction": "asc",
+          "null-order": "nulls-first",
+          "source-id": 2,
+          "transform": "identity"
+        }
+      ],
+      "order-id": 1
+    }
+  }
+}

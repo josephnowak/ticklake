@@ -1,0 +1,78 @@
+{
+  "format": 1,
+  "name": "put_if_match",
+  "component": "store",
+  "description": "If-Match: only the current ETag replaces the object; a stale or foreign ETag fails.",
+  "steps": [
+    {
+      "op": "put_if_absent",
+      "key": "catalog.json",
+      "data": "v1",
+      "save": "e1"
+    },
+    {
+      "op": "put_if_match",
+      "key": "catalog.json",
+      "data": "v2",
+      "etag_ref": "e1",
+      "save": "e2"
+    },
+    {
+      "op": "put_if_match",
+      "key": "catalog.json",
+      "data": "stale",
+      "etag_ref": "e1",
+      "expect": {
+        "error": "PreconditionFailed"
+      }
+    },
+    {
+      "op": "put_if_match",
+      "key": "catalog.json",
+      "data": "foreign",
+      "etag": "\"00000000000000000000000000000000\"",
+      "expect": {
+        "error": "PreconditionFailed"
+      }
+    },
+    {
+      "op": "get",
+      "key": "catalog.json",
+      "expect": {
+        "data": "v2"
+      }
+    },
+    {
+      "op": "head",
+      "key": "catalog.json",
+      "save": "e3"
+    },
+    {
+      "op": "put_if_match",
+      "key": "catalog.json",
+      "data": "v3",
+      "etag_ref": "e3"
+    },
+    {
+      "op": "get",
+      "key": "catalog.json",
+      "save": "e4",
+      "expect": {
+        "data": "v3"
+      }
+    },
+    {
+      "op": "put_if_match",
+      "key": "catalog.json",
+      "data": "v4",
+      "etag_ref": "e4"
+    },
+    {
+      "op": "get",
+      "key": "catalog.json",
+      "expect": {
+        "data": "v4"
+      }
+    }
+  ]
+}

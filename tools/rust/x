@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# The development loop, on the build server:
+#   tools/rust/x check | test [nextest args] | lint | sim [args] | <any cargo command>
+# `-p CRATE` after check or test builds that crate alone, which links far less.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+export RUSTUP_TOOLCHAIN="${TICKLAKE_TOOLCHAIN:-nightly-2026-12-24}"
+fast=(--config tools/rust/fast.toml)
+command="${1:-check}"
+[ $# -gt 0 ] && shift
+scope=(--workspace)
+[[ " $* " == *" -p "* ]] && scope=()
+case "$command" in
+  check) exec cargo "${fast[@]}" check "${scope[@]}" --all-targets "$@" ;;
+  # After `run`: cargo does not pass its own --config on to nextest, and says nothing about it.
+  test) exec cargo nextest run "${fast[@]}" "${scope[@]}" "$@" ;;
+  lint)
+    cargo fmt --all --check
+    exec cargo "${fast[@]}" clippy --workspace --all-targets "$@" -- -D warnings
+    ;;
+  sim) exec cargo "${fast[@]}" run -q -p ticklake-sim --bin ticklake-sim -- "$@" ;;
+  *) exec cargo "${fast[@]}" "$command" "$@" ;;
+esac

@@ -1,0 +1,170 @@
+{
+  "format": 1,
+  "name": "replace_partitions",
+  "component": "bulk",
+  "description": "A replace rewrites only the partitions the matrix touches.",
+  "steps": [
+    {
+      "op": "create_namespace",
+      "namespace": "lake"
+    },
+    {
+      "op": "create_matrix_table",
+      "table": "lake.prices",
+      "axis-layout": {},
+      "fields": [
+        {
+          "name": "px",
+          "type": "decimal",
+          "digits": 2
+        },
+        {
+          "name": "vol"
+        }
+      ]
+    },
+    {
+      "op": "write_matrix",
+      "table": "lake.prices",
+      "matrix": {
+        "times": [
+          "2026-01-30",
+          "2026-01-31",
+          "2026-02-02"
+        ],
+        "keys": [
+          10,
+          20,
+          30
+        ],
+        "fields": {
+          "px": [
+            [
+              101.25,
+              99.5,
+              7.01
+            ],
+            [
+              101.5,
+              null,
+              7.02
+            ],
+            [
+              102.0,
+              98.75,
+              null
+            ]
+          ],
+          "vol": [
+            [
+              1000.0,
+              null,
+              5.5
+            ],
+            [
+              null,
+              2000.0,
+              -0.0
+            ],
+            [
+              1e-300,
+              3.0,
+              null
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "op": "write_matrix",
+      "table": "lake.prices",
+      "mode": "replace",
+      "matrix": {
+        "times": [
+          "2026-02-02"
+        ],
+        "keys": [
+          10,
+          40
+        ],
+        "fields": {
+          "px": [
+            [
+              1.0,
+              2.0
+            ]
+          ],
+          "vol": [
+            [
+              null,
+              4.0
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "op": "check",
+      "table": "lake.prices",
+      "expect": {
+        "matrix": {
+          "times": [
+            "2026-01-30",
+            "2026-01-31",
+            "2026-02-02"
+          ],
+          "keys": [
+            10,
+            20,
+            30,
+            40
+          ],
+          "fields": {
+            "px": [
+              [
+                101.25,
+                99.5,
+                7.01,
+                null
+              ],
+              [
+                101.5,
+                null,
+                7.02,
+                null
+              ],
+              [
+                1.0,
+                null,
+                null,
+                2.0
+              ]
+            ],
+            "vol": [
+              [
+                1000.0,
+                null,
+                5.5,
+                null
+              ],
+              [
+                null,
+                2000.0,
+                -0.0,
+                null
+              ],
+              [
+                null,
+                null,
+                null,
+                4.0
+              ]
+            ]
+          }
+        },
+        "golden": "replace_partitions.golden.json",
+        "data_objects": 3
+      }
+    }
+  ]
+}

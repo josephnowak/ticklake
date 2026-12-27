@@ -1,0 +1,205 @@
+{
+  "format": 1,
+  "name": "crash_recovery_with_log",
+  "component": "writer",
+  "description": "Synced batches survive a crash through the log; resends are duplicates.",
+  "steps": [
+    {
+      "op": "create",
+      "spec": {
+        "table": "lake.ticks",
+        "fields": [
+          "px",
+          "qty"
+        ],
+        "derived": [
+          {
+            "table": "lake.bars",
+            "interval_us": 60000000,
+            "aggregates": [
+              {
+                "output": "open",
+                "kind": "first",
+                "column": "px"
+              },
+              {
+                "output": "close",
+                "kind": "last",
+                "column": "px"
+              },
+              {
+                "output": "vwap",
+                "kind": "vwap",
+                "column": "px",
+                "weight": "qty"
+              },
+              {
+                "output": "n",
+                "kind": "count",
+                "column": "px"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "op": "open",
+      "log": true,
+      "config": {
+        "l1_min_objects": 100,
+        "seq_block": 10
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 1,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:10",
+          10.0,
+          1.0
+        ],
+        [
+          1,
+          "2026-01-01T00:00:20",
+          12.0,
+          3.0
+        ]
+      ],
+      "expect": {
+        "ack": {
+          "durable": true
+        }
+      }
+    },
+    {
+      "op": "flush"
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 2,
+      "rows": [
+        [
+          2,
+          "2026-01-01T00:01:05",
+          20.0,
+          2.0
+        ]
+      ],
+      "expect": {
+        "ack": {
+          "durable": true
+        }
+      }
+    },
+    {
+      "op": "crash"
+    },
+    {
+      "op": "open",
+      "log": true,
+      "config": {
+        "l1_min_objects": 100,
+        "seq_block": 10
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "ticks": [
+          [
+            1,
+            "2026-01-01T00:00:10",
+            10.0,
+            1.0,
+            1
+          ],
+          [
+            1,
+            "2026-01-01T00:00:20",
+            12.0,
+            3.0,
+            2
+          ],
+          [
+            2,
+            "2026-01-01T00:01:05",
+            20.0,
+            2.0,
+            3
+          ]
+        ],
+        "manifest": {
+          "l0": 1,
+          "producers": {
+            "p1": {
+              "epoch": 0,
+              "seq": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 2,
+      "rows": [
+        [
+          2,
+          "2026-01-01T00:01:05",
+          20.0,
+          2.0
+        ]
+      ],
+      "expect": {
+        "ack": {
+          "durable": true,
+          "duplicate": true
+        }
+      }
+    },
+    {
+      "op": "flush"
+    },
+    {
+      "op": "check",
+      "expect": {
+        "manifest": {
+          "l0": 2,
+          "producers": {
+            "p1": {
+              "epoch": 0,
+              "seq": 2
+            }
+          },
+          "next_seq": 11
+        },
+        "bars": [
+          [
+            1,
+            "2026-01-01T00:00:00",
+            10.0,
+            12.0,
+            11.5,
+            2.0,
+            2
+          ],
+          [
+            2,
+            "2026-01-01T00:01:00",
+            20.0,
+            20.0,
+            20.0,
+            1.0,
+            3
+          ]
+        ]
+      }
+    }
+  ]
+}

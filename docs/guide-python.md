@@ -1,0 +1,605 @@
+# Ticklake in Python
+
+Ticklake keeps live and historical time series in one place: recent rows in the memory of a few nodes, and everything on an
+object store as Apache Iceberg tables. This guide shows all of it from Python, in the order in which you would build it.
+
+Every block marked `python` runs as a test, from top to bottom
+([test_guide.py](../crates/ticklake-py/tests/test_guide.py)), so the code here works. How each part behaves, also when
+something fails, is in [how it works](how-it-works.md).
+
+1. [The parts](#1-the-parts)
+2. [Install](#2-install)
+3. [Connect, and start a cluster](#3-connect-and-start-a-cluster)
+4. [Tables](#4-tables)
+5. [Bulk writes](#5-bulk-writes)
+6. [Live writes](#6-live-writes)
+7. [Reads](#7-reads)
+8. [Follow live rows](#8-follow-live-rows)
+9. [Matrices and rolling windows](#9-matrices-and-rolling-windows)
+10. [Bars](#10-bars)
+11. [Order books](#11-order-books)
+12. [Joins, sessions, splits and dividends](#12-joins-sessions-splits-and-dividends)
+13. [Other programs: SQL, HTTP, metrics](#13-other-programs-sql-http-metrics)
+14. [Run it on several machines](#14-run-it-on-several-machines)
+15. [Errors](#15-errors)
+16. [Which call do I need?](#16-which-call-do-i-need)
+
+## 1. The parts
+
+```text
+ your program                 nodes (memory)                       object store
+┌──────────────┐  live rows  ┌─────────────┐  files, every 30 s   ┌────────────────────┐
+│ producer     ├────────────►│ node-1      ├─────────────────────►│ s3://bucket/lake   │
+│ subscription │◄────────────┤ node-2      │                      │  Iceberg tables    │
+│ mirror       │  as they    │ node-3      │                      │  who owns what     │
+│              │  come       └─────────────┘                      │                    │
+│ read, scan   │◄── only what is not published yet                │                    │
+│ and SQL      │◄─────────────────────────────────────────────────┤  (files, directly) │
+│ bulk write   ├─────────────────────────────────────────────────►│                    │
+└──────────────┘                                                  └────────────────────┘
+```
+
+* A **lake** is a place on a store. Opening it needs no server.
+* **History** goes straight to the store and back. It needs no node.
+* **Nodes** are only for live rows. Each owns some of the keys. They find each other through the store: there is no broker,
+  no database and no catalog service.
+* A **query runs where you are**. It reads files from the store and asks nodes only for rows that are not published yet.
+
+## 2. Install
+
+There is no package on PyPI yet. Build it from the repository, with Rust installed:
+
+```bash
+pip install maturin
+cd crates/ticklake-py && maturin develop --release
+```
+
+It needs Python 3.11 or later, NumPy and PyArrow. Polars is needed only for `scan`.
+
+## 3. Connect, and start a cluster
+
+`connect` opens a lake. The URL says where it is:
+
+| URL | For |
+|---|---|
+| `s3://bucket/prefix` | the real thing. Credentials come from the usual `AWS_` variables. S3 Express buckets work too |
+| `file:///data/lake` | one machine |
+| `memory://name` | tests. It lives as long as the `Lake` object, and no other process sees it |
+
+A cluster in this process, all in memory:
+
+```python
+from datetime import date, datetime, time, timedelta
+
+import numpy as np
+import pyarrow as pa
+import ticklake
+from ticklake import finance
+
+lake = ticklake.connect("memory://demo")
+
+node_1 = lake.serve("node-1")
+node_2 = lake.serve("node-2", memory_bytes=512 << 20)
+
+for node in lake.nodes():
+    print(node["name"], node["address"], node["scheduler"], node["memory_bytes"])
+```
+
+`serve` returns once the node is in the cluster. A new node gets its share of the keys by itself. One of the nodes is also
+the scheduler, which decides who owns what.
+
+| Setting of `serve` | Default | |
+|---|---|---|
+| `bind`, `advertise` | `127.0.0.1:0` | where it listens, and how others reach it. Port 0 is any free one |
+| `memory_bytes` | 1 GB | for rows in memory. Published rows stay there until the room is needed |
+| `flush_every` | 30 seconds | how long rows wait before they become files on the store, or until they are 64 MB. Everybody sees them before that. Each time costs requests to the store |
+| `promote_every` | 10 minutes | how often those files are added to the Iceberg table, where other engines see them |
+| `maintain_every` | 1 hour | how often small files are joined, if there is enough to join |
+| `log` | yes | keeps rows on the disk of the node until they are on the store, so that a restart loses nothing. It goes to `~/.local/state/ticklake` (`%LOCALAPPDATA%\ticklake` on Windows), or to the directory that you give. `False` turns it off. In a container, give it a volume |
+| `encrypt` | yes | TLS with a certificate of its own. Nothing to set up |
+
+## 4. Tables
+
+A table is an Arrow schema, and which columns name a series.
+
+```python
+trades = pa.schema(
+    [
+        ("underlying", pa.string()),
+        ("option_id", pa.int64()),
+        ("time", pa.timestamp("us")),
+        ("price", pa.float64()),
+        ("size", pa.float64()),
+    ]
+)
+lake.create_table("market.trades", trades, key="option_id", cluster_by="underlying", time="time")
+
+assert lake.tables() == ["market.trades"]
+assert lake.schema("market.trades").names == trades.names
+```
+
+* `key` names a series, such as an option with an identifier of its own. It can be several columns, of integers or text.
+* `cluster_by` keeps related series on one node and side by side in files. Here, all options of an underlying.
+* `time` is a date or a timestamp. Without it the table is a plain keyed table.
+
+What else a table can say:
+
+| Setting | |
+|---|---|
+| `partition=[("time", "month"), ("option_id", "bucket[16]")]` | any Iceberg transforms. By default a partition is a day |
+| `partition_bytes`, `partition_keys` | a goal instead: Ticklake chooses the partitions, time first, and changes them as the table grows |
+| `file_bytes`, `file_rows`, `file_keys` | when a file is full |
+| `time_first=True` | sort files by time and then key, for reads of all series at some times |
+| `unique=True` | one row for each series and time: a newer one replaces the older |
+| `known_at="column"` | when each row became known, for reads as of then |
+| `keep_days=30` | forget older rows |
+| `units={"price": 64}` | an integer column that counts parts, such as 1/64 |
+
+```python
+daily = pa.schema([("quote", pa.int64()), ("date", pa.date32()), ("close", pa.decimal128(18, 2)), ("weight", pa.float64())])
+lake.create_table("eq.daily", daily, key="quote", time="date", partition=[("date", "month")], unique=True)
+```
+
+`lake.drop_table(name)` forgets a table. Its files stay on the store.
+
+## 5. Bulk writes
+
+`write` puts rows straight into Iceberg, without any node. **All rows of a call appear at once, in one commit, or none do.**
+
+```python
+start = datetime(2026, 1, 5, 14, 30)
+
+
+def ticks(first: int, count: int) -> dict:
+    numbers = np.arange(first, first + count)
+    return {
+        "underlying": [("SPX", "NDX", "VIX")[n % 3] for n in numbers],
+        "option_id": numbers % 30,
+        "time": np.datetime64(start, "us") + numbers * np.timedelta64(1, "s"),
+        "price": 100 + numbers % 7 / 4,
+        "size": np.ones(count),
+    }
+
+
+lake.write("market.trades", ticks(0, 1000))                    # a dictionary of columns
+lake.write("market.trades", pa.table(ticks(1000, 1000)))       # Arrow. Polars and pandas frames work too
+assert lake.read("market.trades").num_rows == 2000
+```
+
+**More than fits in memory.** Give anything that comes in parts: an iterator of tables, a `RecordBatchReader`, a
+`pyarrow.dataset`, or a Polars `LazyFrame`. It is still one commit, and it uses about `memory_bytes`:
+
+```python
+parts = (ticks(first, 1000) for first in range(2000, 10_000, 1000))
+lake.write("market.trades", parts, memory_bytes=1 << 30)
+assert lake.read("market.trades").num_rows == 10_000
+```
+
+```python no-run
+import pyarrow.dataset as ds
+
+lake.write("market.trades", ds.dataset("s3://bucket/old-parquet/", format="parquet"))
+```
+
+Rows can come in any order. In the order of time they make the fewest files.
+
+**Replace, and retry.** `replace=True` empties the partitions that the rows fall in, in the same commit. An `id` makes a
+load safe to repeat: the second time does nothing.
+
+```python
+day = pa.table(ticks(0, 10_000))
+lake.write("market.trades", day, replace=True, id="reload-2026-01-05")
+lake.write("market.trades", day, replace=True, id="reload-2026-01-05")  # a retry
+assert lake.read("market.trades").num_rows == 10_000
+```
+
+**Many processes.** Each one stages its part, which nobody sees. One call then publishes them all, in one commit:
+
+```python
+files = []
+for worker in range(4):  # in reality on Dask, Ray, or many machines
+    files += lake.stage("market.trades", ticks(10_000 + worker * 500, 500))
+assert lake.read("market.trades").num_rows == 10_000
+
+lake.publish("market.trades", files, id="load-7")
+assert lake.read("market.trades").num_rows == 12_000
+```
+
+Files that nobody publishes are deleted after a day.
+
+## 6. Live writes
+
+A producer sends rows to the nodes that own their keys.
+
+```python
+with lake.producer("market.trades", "opra-feed") as feed:
+    feed.write(ticks(12_000, 100))
+    # A node has the rows now, and everybody can read them.
+    assert lake.read("market.trades").num_rows == 12_100
+
+    feed.flush()
+    # Now they are on the store, and survive the loss of every machine.
+```
+
+Leaving the `with` flushes. What each call promises:
+
+| Call | When it returns |
+|---|---|
+| `write` | a node has the rows in memory, and readers see them |
+| `write`, with `ahead=N` | the rows are in the queue of the producer. Nobody has confirmed them |
+| `receive` | a node has all rows |
+| `flush` | all rows are on the store. The nodes publish at once for it, but not more than once a second |
+
+The producer keeps every row until it is on the store, and sends it again if a node dies.
+
+**For speed, do not wait.** With `ahead`, `write` only queues the rows, and small batches are sent together:
+
+```python
+with lake.producer("market.trades", "opra-feed", ahead=10_000) as feed:
+    for first in range(12_100, 13_100, 10):
+        feed.write(ticks(first, 10))
+    feed.receive()
+    assert lake.read("market.trades").num_rows == 13_100
+```
+
+An error may then be about rows of an earlier call.
+
+**One producer owns a key.** Two feeds of the same data cannot both store it:
+
+```python
+backup = lake.producer("market.trades", "backup-feed")
+try:
+    backup.write(ticks(0, 30))
+except ticklake.Claimed as error:
+    print(error)
+
+taking = lake.producer("market.trades", "backup-feed", take_over=True)  # on purpose
+taking.write(ticks(13_100, 30))
+taking.flush()
+```
+
+Only the rows of keys that belong to somebody else are refused. All others of the call are stored.
+
+A process that starts again with the same producer name replaces the one before it. Bulk writes ignore owners.
+
+**Keys become free.** After 8 hours without a row (`claim_idle` of `create_table`) the next producer can have a key. For options
+that have expired, free them at once. Their rows stay:
+
+```python
+freed = lake.retire("market.trades", [0, 3])        # by key, or by (cluster, key)
+assert freed == 2
+```
+
+**Never wait.** For a feed that must not stop, whatever happens to the nodes:
+
+```python
+with lake.producer("market.trades", "backup-feed", overflow="drop", buffer_bytes=64 << 20) as feed:
+    feed.write(ticks(13_160, 30))       # returns at once, always
+    feed.receive()
+    assert feed.lost == 0               # rows that were given up and are nowhere
+```
+
+| Setting of `producer` | Default | |
+|---|---|---|
+| `ahead` | 0 | how many batches may be unconfirmed when `write` returns. Never more than 32 MB |
+| `buffer_bytes` | 256 MB | rows that are kept until they are on the store |
+| `overflow` | `"wait"` | when the buffer is full. With `"drop"`, `write` never waits, and the oldest rows go |
+| `patience` | 60 s | how long a call tries before `Unavailable` |
+| `take_over` | no | take keys from another producer |
+
+## 7. Reads
+
+Every read here sees history and live rows together, each row once.
+
+```python
+one = lake.read("market.trades", where={"option_id": 7})
+some = lake.read(
+    "market.trades",
+    where={"underlying": "SPX", "option_id": [3, 6, 9]},
+    start=start,                              # included
+    end=start + timedelta(minutes=10),        # not included
+    columns=["time", "price"],
+)
+assert some.column_names == ["time", "price"]
+```
+
+Rows are found by key, by cluster, by both, and by time. By key alone is as fast as by both. For other conditions use
+`scan` or `sql`.
+
+```python
+newest = lake.last("market.trades", where={"underlying": "SPX"})     # the last row of each series
+assert newest.num_rows == 10
+
+quick = lake.recent("market.trades", where={"option_id": 7}, last=True)  # from the memory of the nodes alone
+assert quick.num_rows == 1
+```
+
+`recent` does not touch the store, so it takes well under a millisecond on a fast network. It only knows what the nodes
+still hold: the last seconds or minutes.
+
+**Lazily, with Polars.** Nothing is read before `collect`. Polars then reads only the files and columns that it needs, straight
+from the store:
+
+```python
+import polars as pl
+
+frame = (
+    lake.scan("market.trades")
+    .filter(pl.col("underlying") == "SPX", pl.col("time") < start + timedelta(hours=1))
+    .group_by("option_id")
+    .agg(pl.col("price").mean(), pl.len())
+)
+assert frame.collect().height == 10
+```
+
+`collect(engine="streaming")` and `sink_parquet` handle more than fits in memory.
+
+**With SQL.** Statements can only read:
+
+```python
+busy = lake.sql("SELECT option_id, sum(size) AS volume FROM market.trades GROUP BY option_id ORDER BY volume DESC LIMIT 5")
+reader = lake.sql_reader("SELECT * FROM market.trades ORDER BY price", memory_bytes=256 << 20)  # as a stream
+assert busy.num_rows == 5 and reader.read_all().num_rows == lake.read("market.trades").num_rows
+```
+
+**The same rows several times.** `pin` holds one moment, and `as_of` goes back in time:
+
+```python
+now = lake.pin("market.trades")
+before = now.read().num_rows
+lake.write("market.trades", ticks(20_000, 10))
+assert now.read().num_rows == before
+```
+
+```python no-run
+yesterday = lake.pin("market.trades", as_of="2026-01-04T22:00:00").read()   # snapshots are kept for 7 days
+```
+
+**On many machines.** A pinned table divides itself. Each part is a few bytes that any process can read:
+
+```python
+parts = lake.pin("market.trades").split(rows=5_000)
+assert sum(lake.read_chunk(part).num_rows for part in parts) == before + 10
+```
+
+**What was known.** In a table with `known_at`, a backtest can ask for what was known at a time:
+
+```python
+eps = pa.schema([("symbol", pa.string()), ("period", pa.date32()), ("known", pa.timestamp("us")), ("eps", pa.float64())])
+lake.create_table("ref.eps", eps, key="symbol", time="period", known_at="known")
+lake.write(
+    "ref.eps",
+    {
+        "symbol": ["A", "A"],
+        "period": [date(2025, 12, 31)] * 2,
+        "known": [datetime(2026, 1, 20), datetime(2026, 3, 1)],
+        "eps": [1.00, 0.90],  # revised in March
+    },
+)
+assert lake.read_known("ref.eps", datetime(2026, 2, 1)).column("eps").to_pylist() == [1.00]
+```
+
+**A cache.** `ticklake.connect(url, cache_bytes=1 << 30, cache_dir="/nvme/cache")` keeps data files in memory and on a disk.
+
+## 8. Follow live rows
+
+```python
+with lake.subscribe("market.trades", where={"underlying": "SPX"}) as live:
+    live.next(0.1)                      # take the place first, so that no row is missed
+    taking = lake.producer("market.trades", "backup-feed")
+    taking.write(ticks(13_130, 30))
+    rows = live.next(timeout=10)        # an Arrow batch, or None
+    assert set(rows.column("underlying").to_pylist()) == {"SPX"}
+```
+
+`for rows in live:` goes on for ever.
+
+| Setting of `subscribe` | |
+|---|---|
+| (none) | new rows, a fraction of a millisecond after a node has them. After a node dies some may come twice |
+| `durable=True` | rows once they are on the store, up to 30 seconds later, **each exactly once** |
+| `history=True`, or `start=...` | first the rows that are there, then the new ones, without a gap |
+
+**A mirror** keeps the newest rows of some series in your process, always up to date:
+
+```python
+with lake.mirror("market.trades", where={"option_id": [7, 8]}, start=start, rows=100) as mirror:
+    assert mirror.last().num_rows == 2
+    assert mirror.rows([("NDX", 7)]).num_rows <= 100     # a whole identity: cluster columns first
+```
+
+**A replay** gives stored rows again in the order of time, at once or at a pace:
+
+```python
+for batch in lake.replay("market.trades", where={"option_id": 7}, start=start, speed=None):
+    pass    # speed=60 plays a minute in a second
+```
+
+## 9. Matrices and rolling windows
+
+For backtests: a row for each time, a column for each series, NaN where there is nothing.
+
+```python
+days = np.arange("2026-01-01", "2026-04-01", dtype="datetime64[D]")
+quotes = [30, 10, 20]
+close = np.round(np.random.default_rng(1).uniform(1, 500, (len(days), 3)), 2)
+weight = np.full_like(close, 1 / 3)
+lake.write_matrix("eq.daily", days, quotes, {"close": close, "weight": weight})
+
+found = lake.read_matrix("eq.daily", days, quotes, ["close"])
+np.testing.assert_array_equal(found["close"], close)
+
+for window in lake.scan_window("eq.daily", days, 20, fields=["close"]):
+    window.times, window.series, window["close"]       # 20 days, the series that live in it, a copy of the values
+    window.grids["close"]                              # all series of the scan, without a copy
+```
+
+`scan_window` reads ahead while you compute. With `lives={quote: (listed, delisted)}` a window only has the series that exist
+in it. A value that a column cannot hold exactly, such as 0.125 in `decimal(18, 2)`, is refused and never rounded.
+
+## 10. Bars
+
+```python
+minutes = ticklake.ohlcv(timedelta(minutes=1))                  # open, high, low, close, volume, count, vwap
+now = lake.sum("market.trades", minutes, where={"option_id": 7})  # computed now, live rows included
+
+lake.create_bars("market.trades", "market.minutes", minutes)    # or a table: the node that owns a key keeps its bars
+kept = lake.read("market.minutes", where={"option_id": 7})      # up to the last row, although it is stored later
+assert kept.num_rows == now.num_rows
+```
+
+If ticks of a key can have the same time, name the column that says which one is first, such as the number that the feed gives
+them: `ticklake.ohlcv(timedelta(minutes=1), order="seq")`. Without it either one can be the open or the close.
+
+Any measures: `first`, `last`, `min`, `max`, `sum`, `count`, a weighted mean, or a function of yours.
+
+```python
+ticklake.register_function("range", lambda times, price: price.max() - price.min())
+own = ticklake.Bars(
+    every=timedelta(minutes=5),
+    measures={"range": ("custom", "range", "price"), "vwap": ("weighted", "price", "size")},
+)
+assert lake.sum("market.trades", own).num_rows > 0
+```
+
+A table of bars can be followed and mirrored like any other. The node sends the new state of each bar that changed:
+
+```python
+with lake.mirror("market.minutes", start=start, rows=60) as last_hour:
+    assert last_hour.last().num_rows > 0
+```
+
+`lake.follow_bars(table, bars)` does the same for bars without a table, and computes them in your process.
+
+## 11. Order books
+
+```python
+lake.create_book("market.book", {"symbol": str}, level=2)       # or level=3, with single orders
+lake.write(
+    "market.book_deltas",
+    {
+        "symbol": ["A"] * 3,
+        "time": [start, start + timedelta(seconds=1), start + timedelta(seconds=2)],
+        "seq": [1, 2, 3],
+        "action": ["set"] * 3,
+        "side": ["B", "A", "B"],
+        "price": [10.0, 10.5, 10.0],
+        "size": [5.0, 7.0, 0.0],        # 0 takes the price away
+        "order_id": [None] * 3,
+    },
+)
+book = lake.book("market.book", start + timedelta(seconds=1), where={"symbol": "A"})
+assert book.bids.tolist() == [[10.0, 5.0, 0.0]] and book.asks[0][0] == 10.5
+```
+
+A live feed writes the changes with a producer on `market.book_deltas`. Nodes store whole books every so often, so that a
+read goes through few changes.
+
+## 12. Joins, sessions, splits and dividends
+
+These work on any Arrow data, also without a lake.
+
+```python
+prints = pa.table({"symbol": ["A"], "time": [start + timedelta(seconds=5)], "price": [10.2]})
+book_top = {"symbol": ["A", "A"], "time": [start, start + timedelta(seconds=9)], "bid": [10.0, 10.1]}
+joined = finance.asof_join(prints, book_top, by="symbol")                    # the quote in force
+assert joined.column("bid").to_pylist() == [10.0]
+
+around = (timedelta(seconds=-5), timedelta(seconds=5))
+finance.window_join(prints, book_top, around, {"best": ("max", "bid")}, by="symbol")
+
+nyse = finance.SessionCalendar.from_rules(
+    "2026-01-01", "2026-12-31", zone="America/New_York", open=time(9, 30), close=time(16), holidays=["2026-01-01"]
+)
+regular = nyse.only(lake.read("market.trades"))                              # only rows inside a session
+hourly = nyse.bars(regular, {"close": ("last", "price")}, by="option_id", every=timedelta(hours=1))
+
+closes = pa.table({"symbol": ["A"] * 2, "date": [date(2026, 1, 5), date(2026, 1, 6)], "close": [100.0, 50.0]})
+splits = finance.split_factors({"symbol": ["A"], "ex": [date(2026, 1, 6)], "ratio": [2.0]}, by="symbol")
+adjusted = finance.adjust(closes, splits, by="symbol", prices="close", on="date")
+assert adjusted.column("close").to_pylist() == [50.0, 50.0]                  # the stored rows do not change
+```
+
+## 13. Other programs: SQL, HTTP, metrics
+
+```python
+with (
+    lake.serve_sql(bind="127.0.0.1:0", token="secret") as sql,               # Arrow Flight SQL, for ADBC and JDBC
+    lake.serve_gateway("http", bind="127.0.0.1:0", namespace="market") as gateway,  # InfluxDB's line protocol
+):
+    print(sql.address, gateway.address)      # GET /metrics of the gateway is for Prometheus
+
+print(lake.metrics().splitlines()[0])
+```
+
+Any engine that reads Iceberg (DuckDB, Spark, ClickHouse, pyiceberg) reads the tables without Ticklake. It sees what was
+promoted: live rows get there every 10 minutes, or now with
+
+```python
+lake.promote("market.trades")
+```
+
+## 14. Run it on several machines
+
+Each machine runs one process. They only need the same URL, and to reach each other:
+
+```bash
+export AWS_REGION=us-east-2    # and credentials, or a role
+ticklake node --store s3://bucket/lake --name node-1 --bind 0.0.0.0:7420 --advertise 10.0.0.1:7420 --memory-mb 16000
+```
+
+`lake.serve(...)` with the same settings does the same from Python. Programs connect to the store and find the nodes there:
+
+```python no-run
+lake = ticklake.connect("s3://bucket/lake")
+```
+
+| Command | |
+|---|---|
+| `ticklake status --store URL` | nodes, memory, and who leads |
+| `ticklake promote`, `ticklake maintain` | publish, or compact, a table now |
+| `ticklake gateway` | the HTTP door as a process of its own |
+| `ticklake grant --name NAME --read 'market.*' --write ...` | rights for a name. The first one turns the check on for everybody |
+| `ticklake-sql --store URL` | the SQL server as a process of its own |
+
+Whoever can read the store can talk to the nodes, because their certificates and secrets are there. Once there are rights,
+each process also needs `TICKLAKE_IDENTITY=name:key`.
+
+Stop a node with `stop()` (Ctrl-C) if it comes back: it publishes its rows and keeps its keys. Use `leave()` (`--leave`) to
+take it out for good: its keys go to the others.
+
+```python
+taking.flush()
+node_2.leave()
+assert [node["name"] for node in lake.nodes()] == ["node-1"]
+node_1.stop()
+assert lake.read("market.trades").num_rows > 0       # history and all flushed rows need no node
+```
+
+## 15. Errors
+
+All of them are `ticklake.TicklakeError`.
+
+| Error | What it means | What to do |
+|---|---|---|
+| `InvalidRequest` | it can never work: a wrong column, type or setting | fix the call |
+| `NotFound`, `AlreadyExists` | a table | |
+| `Unavailable` | nodes are changing or do not answer, and the patience is over | try again. A producer still has its rows: **do not write them again** |
+| `Claimed` | another producer owns a key | find out why there are two, or use `take_over` |
+| `Forbidden` | this identity may not do that | `ticklake grant` |
+
+## 16. Which call do I need?
+
+| I want to | Call |
+|---|---|
+| load history, of any size | `write` |
+| load it from many processes | `stage`, then `publish` |
+| store a feed as it comes | `producer` |
+| get some keys or some hours | `read` |
+| query with other conditions, or more than fits in memory | `scan`, `sql_reader` |
+| know the last price, as fast as possible | `mirror` (in your process) or `recent` (one question) |
+| react to every row | `subscribe` |
+| get every row exactly once into another system | `subscribe(durable=True)` |
+| run a backtest over dates and series | `scan_window`, `read_matrix` |
+| read the same data several times | `pin` |
+| divide a read among machines | `pin(...).split`, `read_chunk` |

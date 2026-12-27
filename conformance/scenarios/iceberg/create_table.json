@@ -1,0 +1,77 @@
+{
+  "format": 1,
+  "name": "create_table",
+  "component": "iceberg",
+  "description": "A new table is v1 with its hint, registered in catalog.json.",
+  "steps": [
+    {
+      "op": "create_namespace",
+      "namespace": "lake"
+    },
+    {
+      "op": "create_table",
+      "table": "lake.ticks",
+      "schema": {
+        "type": "struct",
+        "schema-id": 0,
+        "fields": [
+          {
+            "id": 1,
+            "name": "key",
+            "type": "long",
+            "required": true
+          },
+          {
+            "id": 2,
+            "name": "date",
+            "type": "date",
+            "required": true
+          },
+          {
+            "id": 3,
+            "name": "price",
+            "type": "long",
+            "required": false
+          }
+        ]
+      },
+      "partition_spec": {
+        "spec-id": 0,
+        "fields": [
+          {
+            "source-id": 2,
+            "field-id": 1000,
+            "transform": "day",
+            "name": "date_day"
+          }
+        ]
+      }
+    },
+    {
+      "op": "check",
+      "table": "lake.ticks",
+      "expect": {
+        "version": 1,
+        "files": [],
+        "watermarks": {},
+        "golden": "create_table.golden.json"
+      }
+    },
+    {
+      "op": "read_object",
+      "key": "lake/ticks/metadata/version-hint.text",
+      "expect": {
+        "data": "1"
+      }
+    },
+    {
+      "op": "list_tables",
+      "namespace": "lake",
+      "expect": {
+        "tables": [
+          "lake.ticks"
+        ]
+      }
+    }
+  ]
+}

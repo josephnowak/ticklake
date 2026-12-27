@@ -1,0 +1,143 @@
+{
+  "format": 1,
+  "name": "acks_and_sequences",
+  "component": "writer",
+  "description": "Durable acks after the log sync; duplicates are acked again, gaps refused.",
+  "steps": [
+    {
+      "op": "create",
+      "spec": {
+        "table": "lake.ticks",
+        "fields": [
+          "px",
+          "qty"
+        ],
+        "derived": [
+          {
+            "table": "lake.bars",
+            "interval_us": 60000000,
+            "aggregates": [
+              {
+                "output": "open",
+                "kind": "first",
+                "column": "px"
+              },
+              {
+                "output": "close",
+                "kind": "last",
+                "column": "px"
+              },
+              {
+                "output": "vwap",
+                "kind": "vwap",
+                "column": "px",
+                "weight": "qty"
+              },
+              {
+                "output": "n",
+                "kind": "count",
+                "column": "px"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "op": "open",
+      "log": true
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 1,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:10",
+          10.0,
+          1.0
+        ],
+        [
+          1,
+          "2026-01-01T00:00:20",
+          12.0,
+          3.0
+        ]
+      ],
+      "expect": {
+        "ack": {
+          "durable": true
+        }
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 1,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:30",
+          99.0,
+          1.0
+        ]
+      ],
+      "expect": {
+        "ack": {
+          "durable": true,
+          "duplicate": true
+        }
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 3,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:30",
+          99.0,
+          1.0
+        ]
+      ],
+      "expect": {
+        "error": "SequenceGap",
+        "expected": 2
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "ticks": [
+          [
+            1,
+            "2026-01-01T00:00:10",
+            10.0,
+            1.0,
+            1
+          ],
+          [
+            1,
+            "2026-01-01T00:00:20",
+            12.0,
+            3.0,
+            2
+          ]
+        ],
+        "bars": [
+          [
+            1,
+            "2026-01-01T00:00:00",
+            10.0,
+            12.0,
+            11.5,
+            2.0,
+            2
+          ]
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,224 @@
+{
+  "format": 1,
+  "name": "scan_window_with_lives",
+  "component": "bulk",
+  "description": "Life masks hide values outside a key's life; future listings are never columns.",
+  "steps": [
+    {
+      "op": "create_namespace",
+      "namespace": "lake"
+    },
+    {
+      "op": "create_matrix_table",
+      "table": "lake.px",
+      "axis-layout": {},
+      "fields": [
+        {
+          "name": "px",
+          "type": "decimal",
+          "digits": 2
+        }
+      ]
+    },
+    {
+      "op": "write_matrix",
+      "table": "lake.px",
+      "matrix": {
+        "times": [
+          "2026-01-29",
+          "2026-01-30",
+          "2026-02-02"
+        ],
+        "keys": [
+          1,
+          2
+        ],
+        "fields": {
+          "px": [
+            [
+              1.0,
+              2.0
+            ],
+            [
+              null,
+              3.0
+            ],
+            [
+              4.5,
+              null
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "op": "scan_window",
+      "table": "lake.px",
+      "calendar": [
+        "2026-01-29",
+        "2026-01-30",
+        "2026-02-02"
+      ],
+      "size": 2,
+      "lives": [
+        [
+          1,
+          null,
+          null
+        ],
+        [
+          2,
+          null,
+          "2026-01-30"
+        ]
+      ],
+      "expect": {
+        "windows": [
+          {
+            "times": [
+              "2026-01-29",
+              "2026-01-30"
+            ],
+            "keys": [
+              1,
+              2
+            ],
+            "values": {
+              "px": [
+                [
+                  1.0,
+                  2.0
+                ],
+                [
+                  null,
+                  null
+                ]
+              ]
+            }
+          },
+          {
+            "times": [
+              "2026-01-30",
+              "2026-02-02"
+            ],
+            "keys": [
+              1
+            ],
+            "values": {
+              "px": [
+                [
+                  null
+                ],
+                [
+                  4.5
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "op": "scan_window",
+      "table": "lake.px",
+      "calendar": [
+        "2026-01-29",
+        "2026-01-31",
+        "2026-02-02"
+      ],
+      "size": 2,
+      "lives": [
+        [
+          1,
+          null,
+          null
+        ],
+        [
+          2,
+          null,
+          null
+        ],
+        [
+          3,
+          "2026-02-01",
+          null
+        ]
+      ],
+      "expect": {
+        "windows": [
+          {
+            "times": [
+              "2026-01-29",
+              "2026-01-31"
+            ],
+            "keys": [
+              1,
+              2
+            ],
+            "values": {
+              "px": [
+                [
+                  1.0,
+                  2.0
+                ],
+                [
+                  null,
+                  null
+                ]
+              ]
+            }
+          },
+          {
+            "times": [
+              "2026-01-31",
+              "2026-02-02"
+            ],
+            "keys": [
+              1,
+              2,
+              3
+            ],
+            "values": {
+              "px": [
+                [
+                  null,
+                  null,
+                  null
+                ],
+                [
+                  4.5,
+                  null,
+                  null
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "op": "scan_window",
+      "table": "lake.px",
+      "calendar": [
+        "2026-01-29",
+        "2026-01-30",
+        "2026-02-02"
+      ],
+      "size": 1,
+      "keys": [
+        1,
+        3
+      ],
+      "lives": [
+        [
+          1,
+          null,
+          null
+        ]
+      ],
+      "expect": {
+        "error": "InvalidRequest"
+      }
+    }
+  ]
+}

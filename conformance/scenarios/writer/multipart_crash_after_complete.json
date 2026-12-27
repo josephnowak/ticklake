@@ -1,0 +1,193 @@
+{
+  "format": 1,
+  "name": "multipart_crash_after_complete",
+  "component": "writer",
+  "description": "A crash after the upload completes but before the manifest update leaves an unlisted object (an orphan); the rows are written once, by the next flush.",
+  "requires": [
+    "faults"
+  ],
+  "steps": [
+    {
+      "op": "create",
+      "spec": {
+        "table": "lake.ticks",
+        "fields": [
+          "px",
+          "qty"
+        ],
+        "derived": [
+          {
+            "table": "lake.bars",
+            "interval_us": 60000000,
+            "aggregates": [
+              {
+                "output": "n",
+                "kind": "count",
+                "column": "px"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "op": "open",
+      "log": true,
+      "config": {
+        "part_bytes": 256,
+        "l1_min_objects": 100,
+        "seq_block": 10
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 1,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:10",
+          10.0,
+          1.0
+        ],
+        [
+          2,
+          "2026-01-01T00:00:20",
+          11.0,
+          2.0
+        ],
+        [
+          3,
+          "2026-01-01T00:00:30",
+          12.0,
+          1.0
+        ]
+      ],
+      "expect": {
+        "ack": {
+          "durable": true
+        }
+      }
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "crash_after",
+        "op": "complete_upload",
+        "key_prefix": "writers/w1/l0/"
+      }
+    },
+    {
+      "op": "flush",
+      "expect": {
+        "error": "SimulatedCrash"
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "uploads": 0
+      }
+    },
+    {
+      "op": "crash"
+    },
+    {
+      "op": "open",
+      "log": true,
+      "config": {
+        "part_bytes": 256,
+        "l1_min_objects": 100,
+        "seq_block": 10
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "ticks": [
+          [
+            1,
+            "2026-01-01T00:00:10",
+            10.0,
+            1.0,
+            1
+          ],
+          [
+            2,
+            "2026-01-01T00:00:20",
+            11.0,
+            2.0,
+            2
+          ],
+          [
+            3,
+            "2026-01-01T00:00:30",
+            12.0,
+            1.0,
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "manifest": {
+          "l0": 0
+        }
+      }
+    },
+    {
+      "op": "flush"
+    },
+    {
+      "op": "check",
+      "expect": {
+        "manifest": {
+          "l0": 1,
+          "producers": {
+            "p1": {
+              "epoch": 0,
+              "seq": 1
+            }
+          },
+          "next_seq": 11
+        }
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "ticks": [
+          [
+            1,
+            "2026-01-01T00:00:10",
+            10.0,
+            1.0,
+            1
+          ],
+          [
+            2,
+            "2026-01-01T00:00:20",
+            11.0,
+            2.0,
+            2
+          ],
+          [
+            3,
+            "2026-01-01T00:00:30",
+            12.0,
+            1.0,
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "uploads": 0
+      }
+    }
+  ]
+}

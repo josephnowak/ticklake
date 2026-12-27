@@ -1,0 +1,23 @@
+[package]
+name = "ticklake-store"
+description = "A part of Ticklake. The object-store contract, its emulator and the local directory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ticklake-core.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+getrandom.workspace = true
+md-5.workspace = true
+serde.workspace = true
+sha2.workspace = true
+tokio.workspace = true

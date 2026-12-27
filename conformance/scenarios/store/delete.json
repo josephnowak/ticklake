@@ -1,0 +1,60 @@
+{
+  "format": 1,
+  "name": "delete",
+  "component": "store",
+  "description": "Delete is idempotent and missing keys are fine.",
+  "steps": [
+    {
+      "op": "delete",
+      "key": "never"
+    },
+    {
+      "op": "put",
+      "key": "k",
+      "data": "x"
+    },
+    {
+      "op": "delete",
+      "key": "k"
+    },
+    {
+      "op": "delete",
+      "key": "k"
+    },
+    {
+      "op": "get",
+      "key": "k",
+      "expect": {
+        "error": "NotFound"
+      }
+    },
+    {
+      "op": "put",
+      "key": "deep/er/k",
+      "data": "x"
+    },
+    {
+      "op": "delete",
+      "key": "deep/er/k"
+    },
+    {
+      "op": "list",
+      "prefix": "",
+      "expect": {
+        "keys": []
+      }
+    },
+    {
+      "op": "put",
+      "key": "deep",
+      "data": "now a key"
+    },
+    {
+      "op": "get",
+      "key": "deep",
+      "expect": {
+        "data": "now a key"
+      }
+    }
+  ]
+}

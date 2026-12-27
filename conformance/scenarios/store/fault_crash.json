@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "name": "fault_crash",
+  "component": "store",
+  "description": "A crash before a write leaves nothing; a crash after it leaves the object.",
+  "requires": [
+    "faults"
+  ],
+  "steps": [
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "crash_before",
+        "op": "put_if_absent"
+      }
+    },
+    {
+      "op": "put_if_absent",
+      "key": "a",
+      "data": "x",
+      "expect": {
+        "error": "SimulatedCrash"
+      }
+    },
+    {
+      "op": "get",
+      "key": "a",
+      "expect": {
+        "error": "NotFound"
+      }
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "crash_after",
+        "op": "put_if_absent"
+      }
+    },
+    {
+      "op": "put_if_absent",
+      "key": "a",
+      "data": "x",
+      "expect": {
+        "error": "SimulatedCrash"
+      }
+    },
+    {
+      "op": "get",
+      "key": "a",
+      "expect": {
+        "data": "x"
+      }
+    }
+  ]
+}

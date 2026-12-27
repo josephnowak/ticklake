@@ -1,0 +1,26 @@
+# Benchmarks
+
+Every folder has a `RESULTS.md` with the date, the machines, the numbers and what was not measured. "S3" is S3 Express in the zone of
+the machines, unless a report says otherwise. Raw outputs and data are not kept.
+
+## Ticklake
+
+| What | Folder |
+|---|---|
+| Live rows, bulk writes and reads next to QuestDB, bars, and a cluster whose nodes die | [rust-questdb](rust-questdb/RESULTS.md) |
+| Matrices: write, read, windows | [rust-matrix](rust-matrix/RESULTS.md) |
+| Memory and time of queries | [rust-scan](rust-scan/RESULTS.md) |
+| TCP, ZeroMQ and QUIC between machines | [rust-transport](rust-transport/RESULTS.md) |
+| Live rows in one process, and memory of a node | [rust-ingest](rust-ingest/RESULTS.md) |
+| How long it compiles | [rust-build](rust-build/RESULTS.md) |
+
+## S3 and Parquet
+
+Measured with scripts in Python that are not kept.
+
+| What | Folder |
+|---|---|
+| Conditional writes and concurrent commits | [s3commits](s3commits/RESULTS.md) |
+| What reading and decoding costs in CPU | [s3decode](s3decode/RESULTS.md) |
+| Writing and reading matrices | [matrixwrite](matrixwrite/RESULTS.md) |
+| Files written twice against files written once | [bulkingest](bulkingest/RESULTS.md) |

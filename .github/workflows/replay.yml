@@ -1,0 +1,27 @@
+name: replay
+
+# Run histories of the simulator: many from a first one, or a few with all that happens in them.
+on:
+  workflow_dispatch:
+    inputs:
+      first: { description: "The first history", required: true, default: "1" }
+      count: { description: "How many. With 1, it says what happens", required: true, default: "1" }
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p ticklake-sim
+      - run: |
+          if [ "$COUNT" = 1 ]; then export TICKLAKE_EXPLAIN=1; fi
+          target/release/ticklake-sim cluster --first "$FIRST" --seeds "$COUNT"
+        env:
+          FIRST: ${{ inputs.first }}
+          COUNT: ${{ inputs.count }}

@@ -1,0 +1,44 @@
+[package]
+name = "ticklake"
+description = "Ticklake: live and historical time series on an object store, in Apache Iceberg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[[bin]]
+name = "ticklake"
+path = "src/main.rs"
+test = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ticklake-control.workspace = true
+ticklake-core.workspace = true
+ticklake-finance.workspace = true
+ticklake-gateway.workspace = true
+ticklake-iceberg.workspace = true
+ticklake-node.workspace = true
+ticklake-s3.workspace = true
+ticklake-store.workspace = true
+ticklake-table.workspace = true
+arrow-array.workspace = true
+arrow-schema.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+rcgen.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "signal"] }
+tokio-rustls.workspace = true
+
+[dev-dependencies]
+arrow-select.workspace = true
+futures-util.workspace = true

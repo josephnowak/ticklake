@@ -1,0 +1,30 @@
+[package]
+name = "ticklake-py"
+description = "The Python package"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "_core"
+crate-type = ["cdylib"]
+# Its tests are in Python (`tests/`), on the built package.
+test = false
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ticklake.workspace = true
+ticklake-control.workspace = true
+ticklake-gateway.workspace = true
+ticklake-sql.workspace = true
+arrow = { version = "58.4", default-features = false, features = ["ffi", "pyarrow"] }
+futures-util.workspace = true
+pyo3 = { version = "0.28", features = ["abi3-py311", "extension-module"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }

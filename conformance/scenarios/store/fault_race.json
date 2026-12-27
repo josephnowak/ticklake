@@ -1,0 +1,64 @@
+{
+  "format": 1,
+  "name": "fault_race",
+  "component": "store",
+  "description": "A competitor commits first: the conditional write fails and the competitor's bytes remain.",
+  "requires": [
+    "faults"
+  ],
+  "steps": [
+    {
+      "op": "put",
+      "key": "HEAD",
+      "data": "v1",
+      "save": "e1"
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "race",
+        "op": "put_if_match",
+        "race_data": "theirs"
+      }
+    },
+    {
+      "op": "put_if_match",
+      "key": "HEAD",
+      "data": "mine",
+      "etag_ref": "e1",
+      "expect": {
+        "error": "PreconditionFailed"
+      }
+    },
+    {
+      "op": "get",
+      "key": "HEAD",
+      "expect": {
+        "data": "theirs"
+      }
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "race",
+        "op": "put_if_absent",
+        "key_prefix": "metadata/"
+      }
+    },
+    {
+      "op": "put_if_absent",
+      "key": "metadata/v2.metadata.json",
+      "data": "mine",
+      "expect": {
+        "error": "PreconditionFailed"
+      }
+    },
+    {
+      "op": "get",
+      "key": "metadata/v2.metadata.json",
+      "expect": {
+        "data": "race"
+      }
+    }
+  ]
+}

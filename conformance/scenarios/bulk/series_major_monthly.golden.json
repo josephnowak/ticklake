@@ -1,0 +1,233 @@
+{
+  "lake.prices": {
+    "files": [
+      {
+        "columns": [
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 1,
+            "name": "key",
+            "physical-type": "INT64"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 2,
+            "name": "date",
+            "physical-type": "INT32"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": true,
+            "field-id": 3,
+            "name": "px",
+            "physical-type": "INT64"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 4,
+            "name": "vol",
+            "physical-type": "DOUBLE"
+          }
+        ],
+        "key-value": {
+          "ticklake.axis-hash": "a7d3ef4a278997321e6c94c050a51f27",
+          "ticklake.rows": "6"
+        },
+        "partition": 672,
+        "path": "data/date_month=2026-01/<write>-00000.parquet",
+        "record-count": 6,
+        "rows": [
+          [
+            10,
+            "2026-01-30",
+            "101.25",
+            1000.0
+          ],
+          [
+            10,
+            "2026-01-31",
+            "101.50",
+            null
+          ],
+          [
+            20,
+            "2026-01-30",
+            "99.50",
+            null
+          ],
+          [
+            20,
+            "2026-01-31",
+            null,
+            2000.0
+          ],
+          [
+            30,
+            "2026-01-30",
+            "7.01",
+            5.5
+          ],
+          [
+            30,
+            "2026-01-31",
+            "7.02",
+            -0.0
+          ]
+        ]
+      },
+      {
+        "columns": [
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 1,
+            "name": "key",
+            "physical-type": "INT64"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 2,
+            "name": "date",
+            "physical-type": "INT32"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": true,
+            "field-id": 3,
+            "name": "px",
+            "physical-type": "INT64"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 4,
+            "name": "vol",
+            "physical-type": "DOUBLE"
+          }
+        ],
+        "key-value": {
+          "ticklake.axis-hash": "ab621b6c9908e1d1ef082a88fb7cc785",
+          "ticklake.rows": "2"
+        },
+        "partition": 673,
+        "path": "data/date_month=2026-02/<write>-00001.parquet",
+        "record-count": 2,
+        "rows": [
+          [
+            10,
+            "2026-02-02",
+            "102.00",
+            1e-300
+          ],
+          [
+            20,
+            "2026-02-02",
+            "98.75",
+            3.0
+          ]
+        ]
+      }
+    ],
+    "layout": {
+      "axis-layout": {
+        "key-name": "key",
+        "key-type": "long",
+        "max-rows-per-file": 4000000,
+        "order": "series-major",
+        "partition": "month",
+        "time-name": "date",
+        "time-type": "date"
+      },
+      "fields": [
+        {
+          "digits": 2,
+          "name": "px",
+          "type": "decimal"
+        },
+        {
+          "name": "vol",
+          "type": "double"
+        }
+      ]
+    },
+    "partition-spec": {
+      "fields": [
+        {
+          "field-id": 1000,
+          "name": "date_month",
+          "source-id": 2,
+          "transform": "month"
+        }
+      ],
+      "spec-id": 0
+    },
+    "schema": {
+      "fields": [
+        {
+          "id": 1,
+          "name": "key",
+          "required": true,
+          "type": "long"
+        },
+        {
+          "id": 2,
+          "name": "date",
+          "required": true,
+          "type": "date"
+        },
+        {
+          "id": 3,
+          "name": "px",
+          "required": false,
+          "type": "decimal(18, 2)"
+        },
+        {
+          "id": 4,
+          "name": "vol",
+          "required": false,
+          "type": "double"
+        }
+      ],
+      "identifier-field-ids": [],
+      "schema-id": 0,
+      "type": "struct"
+    },
+    "sort-order": {
+      "fields": [
+        {
+          "direction": "asc",
+          "null-order": "nulls-first",
+          "source-id": 1,
+          "transform": "identity"
+        },
+        {
+          "direction": "asc",
+          "null-order": "nulls-first",
+          "source-id": 2,
+          "transform": "identity"
+        }
+      ],
+      "order-id": 1
+    }
+  }
+}

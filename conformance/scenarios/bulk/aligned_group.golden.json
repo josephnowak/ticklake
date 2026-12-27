@@ -1,0 +1,491 @@
+{
+  "lake.risk_beta": {
+    "files": [
+      {
+        "columns": [
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 1,
+            "name": "key",
+            "physical-type": "INT64"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 2,
+            "name": "date",
+            "physical-type": "INT32"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 3,
+            "name": "beta",
+            "physical-type": "DOUBLE"
+          }
+        ],
+        "key-value": {
+          "ticklake.axis-hash": "d64bfafd1c1a01d9db99f4b2645a7966",
+          "ticklake.rows": "5"
+        },
+        "partition": 672,
+        "path": "data/date_month=2026-01/<write>-00000.parquet",
+        "record-count": 5,
+        "rows": [
+          [
+            10,
+            "2026-01-30",
+            1.0
+          ],
+          [
+            10,
+            "2026-01-31",
+            null
+          ],
+          [
+            20,
+            "2026-01-30",
+            null
+          ],
+          [
+            30,
+            "2026-01-30",
+            0.5
+          ],
+          [
+            30,
+            "2026-01-31",
+            0.25
+          ]
+        ]
+      },
+      {
+        "columns": [
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 1,
+            "name": "key",
+            "physical-type": "INT64"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 2,
+            "name": "date",
+            "physical-type": "INT32"
+          },
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 3,
+            "name": "beta",
+            "physical-type": "DOUBLE"
+          }
+        ],
+        "key-value": {
+          "ticklake.axis-hash": "ab621b6c9908e1d1ef082a88fb7cc785",
+          "ticklake.rows": "2"
+        },
+        "partition": 673,
+        "path": "data/date_month=2026-02/<write>-00001.parquet",
+        "record-count": 2,
+        "rows": [
+          [
+            10,
+            "2026-02-02",
+            0.75
+          ],
+          [
+            20,
+            "2026-02-02",
+            2.0
+          ]
+        ]
+      }
+    ],
+    "layout": {
+      "axis-layout": {
+        "key-name": "key",
+        "key-type": "long",
+        "max-rows-per-file": 4000000,
+        "order": "series-major",
+        "partition": "month",
+        "time-name": "date",
+        "time-type": "date"
+      },
+      "fields": [
+        {
+          "name": "beta",
+          "type": "double"
+        }
+      ],
+      "group": {
+        "tables": [
+          "lake.risk_beta",
+          "lake.risk_size",
+          "lake.risk_px"
+        ]
+      }
+    },
+    "partition-spec": {
+      "fields": [
+        {
+          "field-id": 1000,
+          "name": "date_month",
+          "source-id": 2,
+          "transform": "month"
+        }
+      ],
+      "spec-id": 0
+    },
+    "schema": {
+      "fields": [
+        {
+          "id": 1,
+          "name": "key",
+          "required": true,
+          "type": "long"
+        },
+        {
+          "id": 2,
+          "name": "date",
+          "required": true,
+          "type": "date"
+        },
+        {
+          "id": 3,
+          "name": "beta",
+          "required": false,
+          "type": "double"
+        }
+      ],
+      "identifier-field-ids": [],
+      "schema-id": 0,
+      "type": "struct"
+    },
+    "sort-order": {
+      "fields": [
+        {
+          "direction": "asc",
+          "null-order": "nulls-first",
+          "source-id": 1,
+          "transform": "identity"
+        },
+        {
+          "direction": "asc",
+          "null-order": "nulls-first",
+          "source-id": 2,
+          "transform": "identity"
+        }
+      ],
+      "order-id": 1
+    }
+  },
+  "lake.risk_px": {
+    "files": [
+      {
+        "columns": [
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": true,
+            "field-id": 3,
+            "name": "px",
+            "physical-type": "INT64"
+          }
+        ],
+        "key-value": {
+          "ticklake.axis-hash": "d64bfafd1c1a01d9db99f4b2645a7966",
+          "ticklake.rows": "5"
+        },
+        "partition": 672,
+        "path": "data/date_month=2026-01/<write>-00000.parquet",
+        "record-count": 5,
+        "rows": [
+          [
+            "101.25"
+          ],
+          [
+            "101.50"
+          ],
+          [
+            "99.50"
+          ],
+          [
+            "7.01"
+          ],
+          [
+            "7.02"
+          ]
+        ]
+      },
+      {
+        "columns": [
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": true,
+            "field-id": 3,
+            "name": "px",
+            "physical-type": "INT64"
+          }
+        ],
+        "key-value": {
+          "ticklake.axis-hash": "ab621b6c9908e1d1ef082a88fb7cc785",
+          "ticklake.rows": "2"
+        },
+        "partition": 673,
+        "path": "data/date_month=2026-02/<write>-00001.parquet",
+        "record-count": 2,
+        "rows": [
+          [
+            "102.00"
+          ],
+          [
+            "98.75"
+          ]
+        ]
+      }
+    ],
+    "layout": {
+      "axis-layout": {
+        "key-name": "key",
+        "key-type": "long",
+        "max-rows-per-file": 4000000,
+        "order": "series-major",
+        "partition": "month",
+        "time-name": "date",
+        "time-type": "date"
+      },
+      "fields": [
+        {
+          "digits": 2,
+          "name": "px",
+          "type": "decimal"
+        }
+      ],
+      "group": {
+        "tables": [
+          "lake.risk_beta",
+          "lake.risk_size",
+          "lake.risk_px"
+        ]
+      }
+    },
+    "partition-spec": {
+      "fields": [
+        {
+          "field-id": 1000,
+          "name": "date_month",
+          "source-id": 2,
+          "transform": "month"
+        }
+      ],
+      "spec-id": 0
+    },
+    "schema": {
+      "fields": [
+        {
+          "id": 1,
+          "name": "key",
+          "required": true,
+          "type": "long"
+        },
+        {
+          "id": 2,
+          "name": "date",
+          "required": true,
+          "type": "date"
+        },
+        {
+          "id": 3,
+          "name": "px",
+          "required": false,
+          "type": "decimal(18, 2)"
+        }
+      ],
+      "identifier-field-ids": [],
+      "schema-id": 0,
+      "type": "struct"
+    },
+    "sort-order": {
+      "fields": [
+        {
+          "direction": "asc",
+          "null-order": "nulls-first",
+          "source-id": 1,
+          "transform": "identity"
+        },
+        {
+          "direction": "asc",
+          "null-order": "nulls-first",
+          "source-id": 2,
+          "transform": "identity"
+        }
+      ],
+      "order-id": 1
+    }
+  },
+  "lake.risk_size": {
+    "files": [
+      {
+        "columns": [
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 3,
+            "name": "size",
+            "physical-type": "DOUBLE"
+          }
+        ],
+        "key-value": {
+          "ticklake.axis-hash": "d64bfafd1c1a01d9db99f4b2645a7966",
+          "ticklake.rows": "5"
+        },
+        "partition": 672,
+        "path": "data/date_month=2026-01/<write>-00000.parquet",
+        "record-count": 5,
+        "rows": [
+          [
+            null
+          ],
+          [
+            4.0
+          ],
+          [
+            null
+          ],
+          [
+            3.0
+          ],
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "columns": [
+          {
+            "compression": [
+              "ZSTD"
+            ],
+            "delta-binary-packed": false,
+            "field-id": 3,
+            "name": "size",
+            "physical-type": "DOUBLE"
+          }
+        ],
+        "key-value": {
+          "ticklake.axis-hash": "ab621b6c9908e1d1ef082a88fb7cc785",
+          "ticklake.rows": "2"
+        },
+        "partition": 673,
+        "path": "data/date_month=2026-02/<write>-00001.parquet",
+        "record-count": 2,
+        "rows": [
+          [
+            null
+          ],
+          [
+            1.5
+          ]
+        ]
+      }
+    ],
+    "layout": {
+      "axis-layout": {
+        "key-name": "key",
+        "key-type": "long",
+        "max-rows-per-file": 4000000,
+        "order": "series-major",
+        "partition": "month",
+        "time-name": "date",
+        "time-type": "date"
+      },
+      "fields": [
+        {
+          "name": "size",
+          "type": "double"
+        }
+      ],
+      "group": {
+        "tables": [
+          "lake.risk_beta",
+          "lake.risk_size",
+          "lake.risk_px"
+        ]
+      }
+    },
+    "partition-spec": {
+      "fields": [
+        {
+          "field-id": 1000,
+          "name": "date_month",
+          "source-id": 2,
+          "transform": "month"
+        }
+      ],
+      "spec-id": 0
+    },
+    "schema": {
+      "fields": [
+        {
+          "id": 1,
+          "name": "key",
+          "required": true,
+          "type": "long"
+        },
+        {
+          "id": 2,
+          "name": "date",
+          "required": true,
+          "type": "date"
+        },
+        {
+          "id": 3,
+          "name": "size",
+          "required": false,
+          "type": "double"
+        }
+      ],
+      "identifier-field-ids": [],
+      "schema-id": 0,
+      "type": "struct"
+    },
+    "sort-order": {
+      "fields": [
+        {
+          "direction": "asc",
+          "null-order": "nulls-first",
+          "source-id": 1,
+          "transform": "identity"
+        },
+        {
+          "direction": "asc",
+          "null-order": "nulls-first",
+          "source-id": 2,
+          "transform": "identity"
+        }
+      ],
+      "order-id": 1
+    }
+  }
+}

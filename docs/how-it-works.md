@@ -1,0 +1,559 @@
+# How Ticklake works
+
+Every part of Ticklake, what it does, and what happens when something goes wrong. How to call it is in the
+[Python guide](guide-python.md).
+
+**Read sections 1 to 3 first.** They have what it promises, why it is made this way, and what is missing. The rest is for looking
+things up.
+
+1. [What it promises](#1-what-it-promises)
+2. [The main choices](#2-the-main-choices)
+3. [What is missing](#3-what-is-missing)
+4. [The parts](#4-the-parts)
+5. [What is on the store](#5-what-is-on-the-store)
+6. [Tables](#6-tables)
+7. [Commits](#7-commits)
+8. [Bulk writes](#8-bulk-writes)
+9. [Nodes](#9-nodes)
+10. [Producers](#10-producers)
+11. [From memory to Iceberg](#11-from-memory-to-iceberg)
+12. [The scheduler: who owns what](#12-the-scheduler-who-owns-what)
+13. [Reads](#13-reads)
+14. [Subscriptions, mirrors and replays](#14-subscriptions-mirrors-and-replays)
+15. [Matrices and windows](#15-matrices-and-windows)
+16. [Bars](#16-bars)
+17. [Order books](#17-order-books)
+18. [Finance functions](#18-finance-functions)
+19. [SQL, gateway, metrics and commands](#19-sql-gateway-metrics-and-commands)
+20. [Access and encryption](#20-access-and-encryption)
+21. [Maintenance](#21-maintenance)
+22. [What happens when…](#22-what-happens-when)
+23. [Limits and settings](#23-limits-and-settings)
+24. [How it is tested, and how fast it is](#24-how-it-is-tested-and-how-fast-it-is)
+
+## 1. What it promises
+
+1. **A confirmed row is not lost, as far as it was confirmed.** There are three levels:
+
+   | Level | How you know | What it survives |
+   |---|---|---|
+   | Queued | `write` returned, with `ahead` set | nothing: the process has the rows |
+   | Received | `write` without `ahead`, or `receive` | the loss of the node, as long as the producer lives, because it sends the rows again. With a log on the node's disk, also the loss of the producer, if that disk comes back |
+   | Durable | `flush` | the loss of every machine. The rows are on the store |
+
+2. **No live row is stored twice**, whatever is repeated, moved or restarted, as long as its producer process lives. A new
+   process that sends the same rows again stores them again, unless the table has unique rows.
+3. **A read has every row that was received before it began, each once.** If it cannot be sure, it fails with `Unavailable`. It
+   never gives an incomplete answer that looks complete.
+4. **A commit is atomic for one table.** Readers see all of a bulk load or nothing. There is no atomic commit over several
+   tables, and a batch of live rows whose keys are on several nodes becomes visible node by node.
+5. **A key has one producer** for live rows.
+6. **The store is the only shared state.** Without any node, all durable data can be read, and bulk writes work.
+
+It chooses correctness over availability: while it is not clear who owns a key, writes of that key wait.
+
+## 2. The main choices
+
+| | How | Why |
+|---|---|---|
+| Recent data | nodes write files that Iceberg takes as they are | fewer uploads, and no second format |
+| A row's identity | none. Batches have numbers, and each commit says how far it has each node's | tables hold only your columns |
+| Key | any columns, integers or text | each table has its own idea of a series |
+| Finding a key | a list of all series next to each table | a lookup by key alone is as fast as with its cluster |
+| Moving keys | publish what is in memory, then switch | simple to get right. **The new node's memory starts empty**, so its first reads of these keys use files. `recent` asks all nodes, so it still finds the rows in the old one, unless that has left or died |
+| When keys move | bytes that came in and that went to subscribers: 1.5 times the least busy node, for 30 s | published rows leave memory when room is needed, so memory needs no moves. |
+| A dead node | seal its files on the store, and take over | 6 s, and 14 to 15 s if it was the node that leads ([measured](../benchmarks/rust-questdb/RESULTS.md)). Still safe if the node was only slow |
+| Producer's buffer is full | wait, or with `overflow="drop"` never wait and drop the oldest | the safe way is the default, and each producer chooses |
+| Incomplete reads | an error | nothing incomplete can pass for complete |
+| Bars | computed and kept by the node that owns the key. Bars with a function of yours, and bars of tables with unique rows, are computed by the scheduler and by readers | `ticklake node` has no functions, and a new row can take the place of one that a bar has already |
+| Transport | own frames over TCP with TLS | as fast as ZeroMQ between machines, and it never drops silently ([measured](../benchmarks/rust-questdb/RESULTS.md)) |
+| Bulk writes by many processes | `stage` gives file descriptions, `publish` adds them all | no state to clean up |
+| Matrices | ordinary tables | the columns for the series and the date are 0.1% of the files |
+
+## 3. What is missing
+
+| | State |
+|---|---|
+| Forgetting series | a key becomes free (section 10), but the list of series only grows, and a node remembers each key that it saw until it starts again |
+| Atomic commits over several tables | not there. Iceberg has none either |
+| More than about 6 M rows/s for long | a node takes bursts of more than 20 M rows/s, but what lasts is limited by writing files (section 24) |
+| Compaction by several nodes | the scheduler's node does all maintenance, one table after another |
+| Query workers | none. `split` divides a read, and you run the parts on Dask, Ray or your own pool |
+| Detecting gaps in a feed | none, except in order books (`unknown`) |
+| Row ids of Iceberg v3 in compactions | not kept. Nothing here uses them |
+| GPU | nothing |
+| Measured on S3 Standard, with more than three nodes | not yet |
+| Bars on more than one core | a node folds bars with one core, about 13 M rows/s. Bursts of several producers wait for it |
+
+## 4. The parts
+
+```text
+        ticklake-py (Python)   ticklake (program, TCP)   ticklake-sql   ticklake-gateway
+                    └───────────────┬──────┴──────────────────┴───────────────┘
+                              ticklake-node      nodes, producers, reads, subscriptions, scheduler
+                    ┌───────────────┼───────────────┐
+              ticklake-table   ticklake-control   ticklake-finance
+              rows to files    leases, documents  joins, sessions, books
+                    │               │
+              ticklake-iceberg      │              catalog and commits, on iceberg-rust
+                    └───────┬───────┘
+                      ticklake-store ── ticklake-s3          one interface: S3, a directory, memory
+                      ticklake-core                          keys, intervals, clocks, errors
+```
+
+`ticklake-sim` runs whole clusters in simulated time, and `ticklake-conformance` runs scenarios that do not
+depend on a language.
+
+Queries run in the process that asks. SQL is a crate of its own because DataFusion is larger than everything else together.
+
+## 5. What is on the store
+
+A lake is one prefix. Everything a cluster knows is here:
+
+| Object | What it is | Who writes it |
+|---|---|---|
+| `catalog.json` | names of tables and where they are | whoever creates or drops a table |
+| `<namespace>/<table>/metadata/vN.metadata.json` | the versions of an Iceberg table | commits |
+| `<namespace>/<table>/data/…parquet` | data files | nodes, bulk writes, compaction |
+| `<namespace>/<table>__series/…` | the list of a table's series, itself an Iceberg table | whoever writes a new series |
+| `nodes/manifests/<table>/<life>.json` | the files that one life of a node has published | that node, and at the end whoever seals it |
+| `nodes/<node>/lease.json` | a node's sign of life | that node, every 4 s |
+| `scheduler/lease.json` | who leads, its address and term | nodes |
+| `scheduler/cluster.json` | the nodes and their addresses | the scheduler |
+| `scheduler/placement/v1/tables/<table>.json` | which node owns which keys | the scheduler |
+| `scheduler/orphans/<table>.json` | files that nothing names, and since when | the scheduler |
+| `access/rights.json` | names and rights, if there are any | `ticklake grant` |
+
+Names of tables and nodes in paths are hashed. **Every change is a conditional write**: create only if absent, or replace only
+if unchanged. When a lake is opened, Ticklake tests that the store really refuses such writes, and refuses to work if not.
+
+Leases compare clocks. The scheduler's lasts 12 s, and its holder stops 3 s before it ends. So clocks may differ by up to 3 s.
+
+## 6. Tables
+
+**Identity.** `cluster_by` and `key` together name a series. Both come with every row. If one key comes with two clusters, that
+is two series, and nothing warns of it. Keys are 32 or 64-bit integers or text, and never null.
+
+**Placement.** The identity is hashed to a position of 64 bits. The upper half comes from the cluster, and the lower one from
+the whole identity, so a cluster is one range. Nodes own ranges.
+
+**The list of series.** `<table>__series` has a row for each series and its producer. A series is listed before its first row
+can be seen, so a reader that knows only the key finds its cluster there. The list is never shortened.
+
+**Partitions** are Iceberg's: any of `identity`, `bucket`, `truncate`, `year`, `month`, `day`, `hour`, on any columns. By default
+the day of `time`.
+
+**Goals.** With `partition_bytes` or `partition_keys`, Ticklake chooses: the longest of year, month and day that fits, and then
+buckets of the key column with the most values (up to 4,096). It measures before the 1st, 2nd, 3rd, 5th, 9th … bulk write, and every
+64th. It changes only if half and twice the data would need something else too, and it becomes coarser only after 7 days of data.
+Existing files keep their partitions until a compaction. Live rows alone do not trigger a measurement: only bulk writes do.
+
+**Files.** Sorted by cluster, key and time, or by time first. By default they grow to 256 MB, and end between two series.
+Parquet with zstd level 1. Times and decimals are stored as differences, and columns of doubles that mostly differ get no
+dictionary. Row groups have about a million rows at most, so a read of one key needs few of them. Iceberg's own `write.parquet.*`
+properties of the table are respected.
+
+**Kinds of columns.** Integers, floats, decimals, text, dates, and timestamps in micro- or nanoseconds are tested. Tables are Iceberg format 2, and 3 if a column needs nanoseconds.
+
+| Option | Behaviour |
+|---|---|
+| `unique` | one row for each series and time. The newer one wins, also if a key has moved to another node in between. Such live rows go to Iceberg in one commit for each second, and not all together, because files of one commit have no order. Old copies stay in files until a compaction, and reads leave them out |
+| `known_at` | a timestamp that says when each row became known. Rows without it get the time of writing, once, so a repeated batch keeps it |
+| `keep_days` | files whose rows are all older are removed. Single rows are not |
+| `units` | an integer column counts parts of 1. Matrices show the real value, and other engines see the count |
+
+**Dropping a table** removes its name. The files stay.
+
+There is no command to add or rename columns yet. If another engine does it, reads handle it, but nodes and producers that have
+the table open go on with the old columns until they start again.
+
+## 7. Commits
+
+A commit builds a snapshot on the newest version N, and creates `v(N+1).metadata.json` **if it does not exist**. If another
+commit was faster, it starts again on that one: up to 100 times, waiting 5 to 250 ms.
+
+* **Once.** Each change has an id in its snapshot. If the answer to a commit is lost, the retry finds its id and does nothing.
+* **Watermarks.** Each snapshot says how far it has the rows of every life of every node. They never go back.
+* **Terms.** Commits of the scheduler carry its term. One that was replaced and wakes up is refused.
+* **Replace** removes the partitions that the new files are in. If somebody writes to them meanwhile, the replace fails and
+  changes nothing, so a new file is never dropped: call it again. It is refused while files of an older kind of partition may
+  have the same rows.
+
+One table takes about 13 commits a second from one process. More
+processes that commit to the same table at once make it slower, and not faster. That is why nodes never commit: the scheduler does it for all of them.
+
+## 8. Bulk writes
+
+`write` (Rust: `SeriesTable::load`) takes a stream of any size:
+
+1. A thread reads the source, a few batches ahead. Batches are checked, and small ones are joined to about 16 MB.
+2. Each is divided by partition, on several cores.
+3. Rows wait in memory by partition. About a third of `memory_bytes` (4 GB by default) is for waiting rows, and the rest for
+   writing them.
+4. A partition is written when it got no rows for a while, or when the memory is full: then one that got none lately, or else the
+   largest. It is sorted, cut into files, encoded on all cores and uploaded, while the next rows are read.
+5. At the end the new series are listed, and **one commit** adds all files.
+
+| Case | What happens |
+|---|---|
+| Rows in the order of time | each partition is written once, in well-filled files |
+| Rows in any other order | some partitions get several files, whose keys overlap. More memory makes fewer. Compaction joins them if there are many |
+| The source fails, a value does not fit, the store fails | nothing is visible. Files that were written are deleted |
+| The process dies | nothing is visible. Its files are deleted after a day |
+| The same `id` again | the files are written again, but the commit does nothing |
+| No rows | no commit |
+| `replace` | the partitions of the new rows are emptied in the same commit. A partition without new rows stays |
+| `unique`, and a partition does not fit in memory | the rows must come in the order of time. If not, it is refused, because nobody could say which copy is the newer one |
+| Another load, or live rows, at the same time | both are kept. Commits wait for each other |
+| Keys that a live producer owns | allowed. Bulk writes neither need nor change owners |
+
+`stage` does steps 1 to 4 and returns descriptions of the files. `publish` adds those of all workers in one commit. A load must
+be published within a day of its first file. If the partitions of the table changed meanwhile, `publish` refuses, and the files
+must be staged again.
+
+`write_matrix` is for dense data: section 15.
+
+## 9. Nodes
+
+A node keeps live rows in memory, answers for its keys, and writes files. Run it inside your program or as `ticklake node`.
+
+**Lives.** Each start is a new life with a higher number and a manifest of its own. A life can be *sealed* by a conditional
+write on the store. From then on that process can publish nothing, however late it wakes up. This, and not a clock, is what makes
+a takeover safe.
+
+**A batch of rows**, in this order: the node checks the schema, gives each series a number, checks that it owns the series and that
+the producer does, waits for room, waits up to a second for the batches before it, and then takes the whole batch or nothing. It
+also gives the rows to subscribers. With its log, it answers once the rows are on its disk, with one sync for all
+batches that wait.
+
+**Memory.** One limit for all tables of a node (1 GB by default). Published rows stay, because they make reads fast, and leave
+when room is needed: the oldest of any table first. If only unpublished rows are left, whoever writes waits until one file is
+published. **Accepted rows are never dropped.** The limit counts rows. Parsing, encoding and answers need more on top, so leave
+the machine some room.
+
+**The log** is on by default, on the disk of the node, in a directory for each lake and name of a node. A node that restarts
+publishes what its log has. If somebody took over meanwhile (after about 6 s), the log is thrown away, because the producers have
+sent those rows elsewhere. It limits what a node can take to what its disk can write: 3.2 M rows/s
+[on one disk](../benchmarks/rust-questdb/RESULTS.md). A damaged end of the log is where it ends.
+
+| Setting | Default |
+|---|---|
+| publish after | 30 s, or 64 MB |
+| memory for rows | 1 GB |
+| a subscriber may lag | 64 MB |
+
+## 10. Producers
+
+A producer belongs to one table and has a name. It sends each row to the node that owns its series, and numbers its batches for
+each node.
+
+* **It keeps every row until it is on the store.** If a node dies, it asks the store what that node had published, and sends the
+  rest to the new owners.
+* **`write` without `ahead`** returns when the nodes have the rows. With `ahead` it only checks the rows and queues them. A task
+  joins what waits to about 1 MB, sends up to 8 batches to each node at once, and repeats what gets lost.
+* **An error in the rows** (a missing column, a null key) shows at once, and those rows are not taken in. **Any other error** means
+  that they are kept, and the next call goes on with them. So never write them again.
+* **In doubt, it takes back.** If keys move while batches are on their way, it asks the node to void every batch that did not
+  count, in one step. Only then do the rows go elsewhere.
+
+**`flush`** asks the nodes to publish now, at most once a second, and waits for it. A producer also asks when the copies of what
+the nodes have fill half of its buffer. So a small buffer costs more requests, but never waits for the 30 s.
+
+**One producer for a key.** The first live row of a series claims it for that name, on the store. Another name gets `Claimed`: its
+rows of that key are gone, and all its others are stored. For 5 seconds it does not even ask a node again. With `take_over` the
+key changes hands, and the old producer is refused from then on.
+
+**A key becomes free** in two ways. `retire` frees keys at once, for options that have expired. And if a producer sends nothing for
+a key for `claim_idle` (8 hours, set for each table), the next one that writes it gets it. Nobody has to clean up: an idle key
+changes hands only when somebody wants it. The node that owns the key counts the time, and starts again when it restarts or keys
+move. The rows of a key stay in any case. If the old producer comes back while nobody has taken its key, it notices nothing.
+
+**The same name twice.** The newer process wins, and the older one is refused.
+
+**The buffer** (256 MB) is for rows that are not on the store yet. If it is full, `write` waits.
+
+**With `overflow="drop"`, `write` never waits**, whatever the nodes do. When the buffer is full the oldest rows go, the safest first:
+
+1. Copies of rows that a node has. They are lost only if that node dies before it publishes them.
+2. Rows that nobody has. These are lost.
+
+`lost` counts the rows that are really lost, also those of the first kind if their node did die. `ahead` means nothing here. Errors
+come with a later call.
+
+**When the producer dies**, rows that were only queued are lost. Rows that a node received are published by the node.
+
+## 11. From memory to Iceberg
+
+1. **Publish**, every 30 s or 64 MB of a table, by each node: its new rows become sorted Parquet files (lz4, because they will be joined
+   soon), and its manifest names them. **Now they are durable**, and every Ticklake reader sees them as files.
+2. **Promote**, every 10 minutes, by the scheduler: one commit adds the files of all nodes to the Iceberg table. Nothing is copied. **Now
+   any engine sees them.**
+3. **Compact**, every hour, if there is enough to join (section 21).
+
+A node also publishes when somebody calls `flush` or `promote`, when keys move, when it stops, and when the unpublished rows of all
+its tables fill half of its memory: then the table that has most of them.
+
+**What it costs.** Each time, a table needs one upload for each partition that got rows, one for each partition of its bars, and one
+for the manifest. For a table with one partition a day and rows at all hours that is about 170,000 uploads a month for each node.
+Every second it would be 5 million.
+
+If publishing fails, the node keeps the rows and tries again. If promotion stops, nothing is lost and Ticklake readers notice
+nothing. Other engines see older data, and the manifests grow.
+
+## 12. The scheduler: who owns what
+
+It is a role of the node that holds a lease. If that node dies, another one leads after about 12 s. **Writing, publishing and
+reading go on meanwhile.** What waits: new nodes, failover, moves, new live tables and promotion.
+
+The hash space of each table starts as 64 intervals, shared equally.
+
+| Event | What happens |
+|---|---|
+| A node joins | it takes its share from those with the most intervals. They publish what they have of it, and then it owns them |
+| A node leaves (`leave`) | the same towards the others, and then it is off the list |
+| A node stops (`stop`) and comes back | it keeps its keys. Writes of them wait. If it stays away for more than about 5 s, the others take over |
+| A node dies | it misses three questions over at least 5 s. Its manifests are sealed, and its keys go to the others |
+| A node cannot reach the store for 10 s | it cannot publish, so it counts as dead |
+| Nobody answers the scheduler | maybe the scheduler itself is cut off. Then a node is dead only if it also stopped renewing its sign on the store |
+| One node has 1.5 times the traffic of the least busy one, for 30 s, and more than 10 MB in 10 s. What its subscribers get counts, once for each of them | one interval moves. If one interval alone is the load, it is split first |
+| One key alone is too much for a node | nothing helps: a key is on one node |
+
+A move takes about as long as publishing. Writes of the moving keys wait for it, and others do not notice.
+
+## 13. Reads
+
+`read` does this, in the caller's process:
+
+1. If only the key is given, find its cluster in the list of series.
+2. Ask the nodes that own those series for what is not in Iceberg yet: rows for unpublished data, and names of files for the rest.
+3. Read the manifests of all other lives.
+4. Load the table. Leave out what its watermarks say it already has.
+5. Read the files, straight from the store, and add the rows.
+
+The order matters: nodes first, table last. So a row that is published or promoted meanwhile is seen in one place or the other,
+and only once.
+
+| Call | What it reads |
+|---|---|
+| `read` | by key, cluster and time |
+| `last` | the newest row of each series. Without a `start` it reads the whole history of those series, so prefer a mirror or `recent` for live prices |
+| `recent` | only the memory of the nodes. No store |
+| `scan` | a Polars `LazyFrame`. Conditions on identity and time choose files, and Polars does the rest |
+| `sql`, `sql_reader` | the same for DataFusion. Read-only |
+| `pin` | one moment, for several reads. With `as_of`, the Iceberg table at that time, without live rows |
+| `read_known` | what was known at a time, by the `known_at` column |
+| `split`, `read_chunk` | a read in parts, for many machines |
+
+**`scan` and `sql` do not load tables into memory.** Nodes give only their unpublished rows, at most 30 s of them. The files
+stream from the store. In a table with `unique` rows, files that may hold copies of the same row are merged first, and each such
+group is in memory. After a compaction few are left. In SQL each table of a statement is taken at its own moment, a fraction of a
+second apart.
+
+**If a node does not answer**, a read waits for up to 40 s, longer than a failover takes, and then fails.
+
+## 14. Subscriptions, mirrors and replays
+
+**A subscription** has a queue on every node, so keys can move without it noticing. It always has one question waiting at each
+node. The node answers as soon as there are rows, and the next question confirms them. This behaves like a push, and loses
+nothing if a message is lost. Subscribers that want the same rows share them on the node.
+
+| Mode | Delay | Each row |
+|---|---|---|
+| default | a fraction of a millisecond | at least once. Copies are possible only after a node dies |
+| `durable` | up to 30 s | exactly once |
+
+| Event | What happens |
+|---|---|
+| The subscriber is slow, by more than 64 MB | the node drops its queue and says so. The subscriber reads what it missed from the published files and goes on |
+| A node restarts, dies or joins | it takes a new place everywhere and catches up from the store |
+| It does not ask for more than 2 minutes | its place is given up. When it asks again it catches up from the files of the last 10 minutes |
+| It does not ask for longer than those | an error says that rows were missed: subscribe again with a `start` |
+| The program restarts | the position is not stored. Start again with `start=` |
+
+**A mirror** is a subscription with a memory: the newest rows of each series, by number or by age. With `start` it has the rows
+since then when the call returns. Without it, only what comes from now on.
+
+**A replay** gives stored rows in the order of time. It has one time partition in memory.
+
+## 15. Matrices and windows
+
+`write_matrix` stores a row for each cell that has a value in some field. Any table with a time will do. Values are exact or
+refused: a price that a decimal or a count of units cannot hold is an error.
+
+`read_matrix` puts decoded values straight into the result, on all cores. If a cell has several rows, the newest wins. On a
+calendar of days, a table with finer times gives the last value of each day.
+
+`scan_window` gives rolling windows as views, without copies. It reads the calendar in parts of about 1 GB, and reads the next
+part while you work, so two are in memory. The whole scan sees one moment of the table. Without a list of series it has a column
+for every series of the table: for options, give the list.
+
+A table with rows that another engine deleted one by one must be compacted before it can be read as a matrix.
+
+## 16. Bars
+
+A bar is one row for each series and time bucket. Buckets start at multiples of their length since 1970, in UTC. For buckets
+that start at the open of a session, see section 18.
+
+* **`sum`** computes bars now, from any rows.
+* **`create_bars`** makes a table of bars. The node that owns a key keeps its bars.
+* **`follow_bars`** computes any bars in the subscriber, without a table.
+
+**How a node keeps them.** A task folds each batch into the bars right after it was accepted, next to the write. A write does not
+wait for it, unless 256 MB of rows are waiting to be folded. A bar leaves the node only if somebody reads, follows or mirrors the
+table of bars: `subscribe` and `mirror` work on it as on any table, and give the newest state of each bar that changed, at most
+every 20 ms. Folding uses one core.
+
+**How they reach the store.** When the node publishes a file of ticks, it also writes the state of every bar that those ticks
+changed, and one manifest names both. So the ticks and their bars become durable in the same moment, and a crash leaves nothing
+to repair. The scheduler adds the bars to Iceberg after their ticks. A bar that was not finished is in several files, and only
+its last state goes into the table.
+
+**When a node lacks earlier rows of a bar**, because the key was somewhere else or the row is very late, it reads the rows of that
+bar once from the store and goes on from there. One such look serves everything that waits.
+
+**When the scheduler still computes bars**, from all their rows as before: after a bulk write or a write by another engine, which
+no node has seen; for rows that a node brought back from its log; and when bars of an older owner arrive after those of the
+newer one. A read that comes earlier computes them itself, so a read is always up to date.
+
+**Rows with the same time.** `Bars.order` names an integer column that orders them. Without it, which of them is the first or the
+last depends on who computed the bar: a node takes them as they came, and a computation from files as it finds them. So the open
+or the close of such a bar can change when it is computed again. All other measures are the same.
+
+If the source rows are removed (by a replace, or by `keep_days`), their bars stay. A follower hears of rows of a bulk write only
+when the bar changes again. A subscription to bars cannot be `durable`, because it gives states and not rows. A measure can be a
+function of yours. Each process that computes the bars must have registered it, so `ticklake node` cannot keep such a table up to
+date, but a node that you start from Python can.
+
+## 17. Order books
+
+`create_book` makes two tables: `<name>_deltas` for the changes, an ordinary live table, and `<name>_snapshots` for whole books.
+Level 2 has the size at each price, and level 3 every order.
+
+A book at a time is the last snapshot before it, and the changes since. The scheduler makes snapshots every hour, 5 minutes behind
+the present. **A change that is later than those 5 minutes is missing from later books until `rebuild_book`.** Changes with the
+same number of the feed count once. Changes of orders that the book does not know are counted in `unknown`: there is a gap in
+the feed.
+
+## 18. Finance functions
+
+Functions on Arrow data, with or without a lake:
+
+* **As-of join**: backward, forward or nearest, with a tolerance, and by what was known.
+* **Window join**: measures of the right rows around each left row.
+* **Sessions**: from your data or from rules in a time zone, with holidays, early closes and sessions over midnight. Labels, filters
+  and bars that start at the open.
+* **Splits and dividends**: factors that multiply prices when you read. Stored prices never change. `as_of` keeps a backtest from
+  knowing its future.
+
+## 19. SQL, gateway, metrics and commands
+
+* **SQL** is DataFusion. In your process (`lake.sql`), or as a server for ADBC and JDBC (Arrow Flight SQL). Statements can only read.
+  With a memory limit, sorts, groups and joins use temporary files.
+* **The gateway** takes InfluxDB's line protocol over HTTP. It checks all lines before it writes any, and says which line is
+  wrong. A client that repeats a request does not store points twice, for 10 minutes and as long as the gateway lives. A body with
+  several tables is not atomic. Two gateways need two names, and cannot share keys.
+* **Metrics** in the text format of Prometheus, for each node: whether it answers, whether it leads, its memory and limit, and how
+  long it has not reached the store. For each table: unpublished bytes and their age, batches, subscribers, and files that
+  Iceberg does not have yet.
+* **Commands**: `ticklake node`, `status`, `promote`, `maintain`, `gateway`, `grant`, and `ticklake-sql`.
+
+## 20. Access and encryption
+
+Each node makes a certificate and a secret when it starts, and puts them in its address on the store. So **whoever can read the
+store can talk to the nodes, and nobody else**. Traffic is TLS. `encrypt=False` turns both off: anybody who reaches the port can
+then read and write.
+
+`ticklake grant` gives a name a key, and patterns of tables that it may read or write. The first grant turns the check on for
+everybody, and somebody must be admin: the nodes are. Nodes learn changes within 5 s. They cannot check what is read from the
+store itself: use the policies of the bucket for that.
+
+The gateway and the SQL server need a token as soon as they listen beyond this machine.
+
+## 21. Maintenance
+
+By the scheduler's node, for each table every hour, or now with `maintain`:
+
+| Task | What it does |
+|---|---|
+| Retention | removes files that are older than `keep_days` |
+| Compaction | joins the small files of a partition when there are 8 or more and they are worth it, up to 256 MB at once. Small is less than half of the target size. Worth it: together they make a file of the target size, or there are 240 of them, or their partition has got nothing for 2 hours. Otherwise nothing is done until the next time, so that the same rows are not written every hour. `maintain` does not wait for that. Files of an old kind of partition are written again under the new one |
+| Snapshots | forgets those older than 7 days |
+| Orphans | deletes files that nothing has named for a day |
+| Old lives | deletes manifests of ended lives a day after Iceberg has all of them |
+
+Each step can stop anywhere and be done again. A compaction never loses a row that is written meanwhile: if its inputs change, it
+gives up and starts again later. Readers keep working, because old files stay as long as a snapshot names them. **A read that takes
+longer than 7 days can fail.**
+
+Another cache of files (`cache_bytes`, `cache_dir`) is safe, because data files never change. Blocks on disk have checksums.
+
+## 22. What happens when…
+
+| Event | Received rows | Durable rows | What you notice |
+|---|---|---|---|
+| A node crashes | the producers send them again | safe | writes of its keys wait for about 6 s, or 15 s if it led, reads too. Others go on |
+| A node crashes, and its producer too | safe if the node comes back within about 5 s and has its log. Otherwise up to 30 s of rows are lost | safe | |
+| A producer crashes | the node publishes them | safe | queued rows are lost |
+| Every machine is lost | lost | safe | start nodes again. Nothing to restore |
+| The scheduler crashes | safe | safe | promotion and changes of the cluster wait for about 12 s, and a failover of that node's keys follows |
+| A node hangs, is replaced, and wakes up | sent again elsewhere | safe | the old one can publish nothing, notices it, and joins as a new life |
+| The network splits | wait in the producers | safe | a node that others and the store cannot reach is replaced. Never two owners |
+| The store does not answer | stay in memory. New rows are accepted until it is full, and then writes wait | safe | `flush` waits, reads fail. When the store is back, everything goes on |
+| A message or an answer is lost | repeated, counted once | safe | a short delay |
+| An answer to a commit is lost | — | the retry finds that it worked | nothing |
+| Two bulk loads at once | — | both are there | the second waits |
+| A row comes late, by days | stored like any other, in its own partition | | bars are corrected. Order books are not, after 5 minutes |
+| Clocks differ by more than 3 s | safe | safe | two nodes may think that they lead. Terms and conditional writes still let only one of them change anything |
+| A disk of a node's log is damaged | what was before the damage is used | safe | |
+| Another engine writes to the table | — | both are kept | a compaction is refused while there are deletes of single rows from other engines |
+
+The simulator provokes crashes, pauses, cuts, clock errors and store faults of this list with the real code, and checks that no row
+is missing or doubled. Damaged disks, several bulk loads and other engines have tests of their own.
+
+## 23. Limits and settings
+
+| What | Value | Can be changed |
+|---|---|---|
+| Publish a segment | 30 s or 64 MB | `flush_every`, `--publish-every`; the size only in Rust |
+| Memory of a node | 1 GB | `memory_bytes` |
+| Promote, maintain | 10 min, 1 hour | `promote_every`, `maintain_every`, `--promote-every`, `--maintain-every`. `promote` and `maintain` do it now |
+| The log of a node | on | `log`, `--log`, `--no-log` |
+| A compaction waits for more | less than 256 MB, fewer than 240 files, and new rows in the last 2 hours | in Rust |
+| Keep snapshots, and orphans | 7 days, 1 day | in Rust |
+| Producer: buffer, patience | 256 MB, 60 s | yes |
+| A key without rows is free after | 8 hours | `claim_idle` |
+| Producer: on their way with `ahead` | 8 batches of about 1 MB to each node, 32 MB in the queue | no |
+| Subscriber: lag, absence | 64 MB, 2 min | the lag in Rust |
+| Scheduler lease | 12 s, with 3 s to spare | no |
+| A node is dead after | 3 missed questions and 5 s | no |
+| Intervals of a new table | 64, so 64 nodes at first. They are split under load | no |
+| A bulk write's memory | 4 GB | `memory_bytes` |
+| File size | 256 MB | `file_bytes` |
+| A message | 16 GB | no |
+
+## 24. How it is tested, and how fast it is
+
+**Tests.** The simulator (`ticklake-sim cluster`) runs four nodes, three producers, a reader and a subscriber with the production
+code in simulated time, while nodes crash, stop for a while, leave and lose the network, clocks are wrong, and the store fails. At
+the end each row must be there exactly once. CI runs 100 new histories for each change, and the
+workflow `replay` runs any others. Mistakes that were made on purpose, to see whether it
+notices, were all found. Joins, matrices and loads are compared with simple definitions on random data. DuckDB and pyiceberg read
+the files. The code of the Python guide runs as a test.
+
+**Speed.** All on machines with 8 vCPU, on 2026-12-26, with synthetic ticks of five columns, without a log on disk, and with files
+every second. The defaults of today were not measured. Details, and what was not measured:
+[rust-questdb](../benchmarks/rust-questdb/RESULTS.md), [rust-matrix](../benchmarks/rust-matrix/RESULTS.md).
+
+| | Ticklake | QuestDB 10.4 |
+|---|---:|---:|
+| Load 300 M rows in the order of time, S3 | 12.8 M rows/s | 6.1 (local disk) |
+| Load in no order | 9.2 M rows/s | 0.7 (100 M rows) |
+| Live, one producer, a burst | 9 to 10 M rows/s | 9 to 12 |
+| Live, four producers, a burst | 24 to 25 M rows/s | 5 to 7 readable |
+| Live, four producers, for 30 s | 8.1 M rows/s | 4.6 readable |
+| From a producer to a subscriber, 1 M rows/s, p50 | 2.2 ms | 3.3 ms |
+| Last row of a key, from the memory of a node, p50 (one machine) | 0.16 ms | 1.2 ms |
+| A key over an hour, from files, p50 (one machine) | **5.5 ms** | 2.5 ms |
+
+The last line is where QuestDB is faster. What limits live rows over time is making files: about 6 M rows/s for a node.
+

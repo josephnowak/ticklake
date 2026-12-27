@@ -1,0 +1,105 @@
+{
+  "format": 1,
+  "name": "deferred_durable_acks",
+  "component": "writer",
+  "description": "Without a local log, durable acks come once the L0 object is in the manifest.",
+  "steps": [
+    {
+      "op": "create",
+      "spec": {
+        "table": "lake.ticks",
+        "fields": [
+          "px",
+          "qty"
+        ],
+        "derived": [
+          {
+            "table": "lake.bars",
+            "interval_us": 60000000,
+            "aggregates": [
+              {
+                "output": "open",
+                "kind": "first",
+                "column": "px"
+              },
+              {
+                "output": "close",
+                "kind": "last",
+                "column": "px"
+              },
+              {
+                "output": "vwap",
+                "kind": "vwap",
+                "column": "px",
+                "weight": "qty"
+              },
+              {
+                "output": "n",
+                "kind": "count",
+                "column": "px"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "op": "open",
+      "log": false
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 1,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:10",
+          10.0,
+          1.0
+        ],
+        [
+          1,
+          "2026-01-01T00:00:20",
+          12.0,
+          3.0
+        ]
+      ],
+      "expect": {
+        "ack": {}
+      }
+    },
+    {
+      "op": "poll_acks",
+      "expect": {
+        "acks": []
+      }
+    },
+    {
+      "op": "flush"
+    },
+    {
+      "op": "poll_acks",
+      "expect": {
+        "acks": [
+          1
+        ]
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "manifest": {
+          "l0": 1,
+          "producers": {
+            "p1": {
+              "epoch": 0,
+              "seq": 1
+            }
+          },
+          "next_seq": 3
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,150 @@
+{
+  "format": 1,
+  "name": "crash_without_log",
+  "component": "writer",
+  "description": "Without a log, a crash loses only batches that were never durably acked; their writer sequences are never reused.",
+  "steps": [
+    {
+      "op": "create",
+      "spec": {
+        "table": "lake.ticks",
+        "fields": [
+          "px",
+          "qty"
+        ],
+        "derived": [
+          {
+            "table": "lake.bars",
+            "interval_us": 60000000,
+            "aggregates": [
+              {
+                "output": "open",
+                "kind": "first",
+                "column": "px"
+              },
+              {
+                "output": "close",
+                "kind": "last",
+                "column": "px"
+              },
+              {
+                "output": "vwap",
+                "kind": "vwap",
+                "column": "px",
+                "weight": "qty"
+              },
+              {
+                "output": "n",
+                "kind": "count",
+                "column": "px"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "op": "open",
+      "log": false,
+      "config": {
+        "seq_block": 10
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 1,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:10",
+          10.0,
+          1.0
+        ],
+        [
+          1,
+          "2026-01-01T00:00:20",
+          12.0,
+          3.0
+        ]
+      ],
+      "expect": {
+        "ack": {}
+      }
+    },
+    {
+      "op": "crash"
+    },
+    {
+      "op": "open",
+      "log": false,
+      "config": {
+        "seq_block": 10
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "ticks": [],
+        "manifest": {
+          "l0": 0,
+          "producers": {}
+        }
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 1,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:10",
+          10.0,
+          1.0
+        ],
+        [
+          1,
+          "2026-01-01T00:00:20",
+          12.0,
+          3.0
+        ]
+      ],
+      "expect": {
+        "ack": {}
+      }
+    },
+    {
+      "op": "flush"
+    },
+    {
+      "op": "poll_acks",
+      "expect": {
+        "acks": [
+          1
+        ]
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "ticks": [
+          [
+            1,
+            "2026-01-01T00:00:10",
+            10.0,
+            1.0,
+            11
+          ],
+          [
+            1,
+            "2026-01-01T00:00:20",
+            12.0,
+            3.0,
+            12
+          ]
+        ]
+      }
+    }
+  ]
+}

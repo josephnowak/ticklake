@@ -1,0 +1,118 @@
+{
+  "format": 1,
+  "name": "time_triggers",
+  "component": "writer",
+  "description": "Flushes run on the interval and compaction on age, driven by the clock.",
+  "steps": [
+    {
+      "op": "create",
+      "spec": {
+        "table": "lake.ticks",
+        "fields": [
+          "px",
+          "qty"
+        ],
+        "derived": [
+          {
+            "table": "lake.bars",
+            "interval_us": 60000000,
+            "aggregates": [
+              {
+                "output": "open",
+                "kind": "first",
+                "column": "px"
+              },
+              {
+                "output": "close",
+                "kind": "last",
+                "column": "px"
+              },
+              {
+                "output": "vwap",
+                "kind": "vwap",
+                "column": "px",
+                "weight": "qty"
+              },
+              {
+                "output": "n",
+                "kind": "count",
+                "column": "px"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "op": "open",
+      "log": true,
+      "config": {
+        "flush_interval_us": 2000000,
+        "l1_min_objects": 100,
+        "l1_max_age_us": 60000000
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 1,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:10",
+          10.0,
+          1.0
+        ],
+        [
+          1,
+          "2026-01-01T00:00:20",
+          12.0,
+          3.0
+        ]
+      ],
+      "expect": {
+        "ack": {
+          "durable": true
+        }
+      }
+    },
+    {
+      "op": "tick",
+      "advance_us": 1000000
+    },
+    {
+      "op": "check",
+      "expect": {
+        "manifest": {
+          "l0": 0
+        }
+      }
+    },
+    {
+      "op": "tick",
+      "advance_us": 1000000
+    },
+    {
+      "op": "check",
+      "expect": {
+        "manifest": {
+          "l0": 1,
+          "l1": 0
+        }
+      }
+    },
+    {
+      "op": "tick",
+      "advance_us": 60000000
+    },
+    {
+      "op": "check",
+      "expect": {
+        "manifest": {
+          "l0": 0,
+          "l1": 2
+        }
+      }
+    }
+  ]
+}

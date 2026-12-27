@@ -1,0 +1,69 @@
+{
+  "format": 1,
+  "name": "multipart_put_parts",
+  "component": "store",
+  "description": "put_parts writes one object from its parts; nothing is left incomplete.",
+  "requires": [
+    "uploads"
+  ],
+  "steps": [
+    {
+      "op": "put_parts",
+      "key": "w/a",
+      "parts": [
+        "ab",
+        "cd",
+        "e"
+      ],
+      "expect": {
+        "size": 5
+      }
+    },
+    {
+      "op": "get",
+      "key": "w/a",
+      "expect": {
+        "data": "abcde"
+      }
+    },
+    {
+      "op": "put_parts",
+      "key": "w/b",
+      "parts": [
+        "one part"
+      ]
+    },
+    {
+      "op": "get",
+      "key": "w/b",
+      "expect": {
+        "data": "one part"
+      }
+    },
+    {
+      "op": "put_parts",
+      "key": "w/c",
+      "parts": [],
+      "expect": {
+        "error": "InvalidRequest"
+      }
+    },
+    {
+      "op": "list_uploads",
+      "prefix": "w/",
+      "expect": {
+        "keys": []
+      }
+    },
+    {
+      "op": "list",
+      "prefix": "w/",
+      "expect": {
+        "keys": [
+          "w/a",
+          "w/b"
+        ]
+      }
+    }
+  ]
+}

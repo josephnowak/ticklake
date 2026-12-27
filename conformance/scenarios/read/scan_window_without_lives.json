@@ -1,0 +1,150 @@
+{
+  "format": 1,
+  "name": "scan_window_without_lives",
+  "component": "bulk",
+  "description": "Columns are the keys with data in each window; rows are the calendar.",
+  "steps": [
+    {
+      "op": "create_namespace",
+      "namespace": "lake"
+    },
+    {
+      "op": "create_matrix_table",
+      "table": "lake.px",
+      "axis-layout": {},
+      "fields": [
+        {
+          "name": "px",
+          "type": "decimal",
+          "digits": 2
+        }
+      ]
+    },
+    {
+      "op": "write_matrix",
+      "table": "lake.px",
+      "matrix": {
+        "times": [
+          "2026-01-29",
+          "2026-01-30",
+          "2026-02-02"
+        ],
+        "keys": [
+          1,
+          2
+        ],
+        "fields": {
+          "px": [
+            [
+              1.0,
+              2.0
+            ],
+            [
+              null,
+              3.0
+            ],
+            [
+              4.5,
+              null
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "op": "scan_window",
+      "table": "lake.px",
+      "calendar": [
+        "2026-01-29",
+        "2026-01-30",
+        "2026-02-02"
+      ],
+      "size": 2,
+      "expect": {
+        "windows": [
+          {
+            "times": [
+              "2026-01-29",
+              "2026-01-30"
+            ],
+            "keys": [
+              1,
+              2
+            ],
+            "values": {
+              "px": [
+                [
+                  1.0,
+                  2.0
+                ],
+                [
+                  null,
+                  3.0
+                ]
+              ]
+            }
+          },
+          {
+            "times": [
+              "2026-01-30",
+              "2026-02-02"
+            ],
+            "keys": [
+              1,
+              2
+            ],
+            "values": {
+              "px": [
+                [
+                  null,
+                  3.0
+                ],
+                [
+                  4.5,
+                  null
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "op": "scan_window",
+      "table": "lake.px",
+      "calendar": [
+        "2026-01-29",
+        "2026-01-30",
+        "2026-02-02"
+      ],
+      "size": 2,
+      "step": 2,
+      "expect": {
+        "windows": [
+          {
+            "times": [
+              "2026-01-29",
+              "2026-01-30"
+            ],
+            "keys": [
+              1,
+              2
+            ],
+            "values": {
+              "px": [
+                [
+                  1.0,
+                  2.0
+                ],
+                [
+                  null,
+                  3.0
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+[package]
+name = "ticklake-control"
+description = "A part of Ticklake. Leases and the scheduler's versioned documents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ticklake-core.workspace = true
+ticklake-store.workspace = true
+bytes.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true

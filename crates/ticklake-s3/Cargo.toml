@@ -1,0 +1,21 @@
+[package]
+name = "ticklake-s3"
+description = "A part of Ticklake. The S3 backend of the object-store contract"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ticklake-core.workspace = true
+ticklake-store.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+object_store.workspace = true

@@ -1,0 +1,252 @@
+{
+  "format": 1,
+  "name": "aligned_group",
+  "component": "bulk",
+  "description": "Three tables share one axis per partition; only the anchor stores key and date.",
+  "steps": [
+    {
+      "op": "create_namespace",
+      "namespace": "lake"
+    },
+    {
+      "op": "create_aligned_group",
+      "group": {
+        "lake.risk_beta": [
+          {
+            "name": "beta"
+          }
+        ],
+        "lake.risk_size": [
+          {
+            "name": "size"
+          }
+        ],
+        "lake.risk_px": [
+          {
+            "name": "px",
+            "type": "decimal",
+            "digits": 2
+          }
+        ]
+      },
+      "axis-layout": {}
+    },
+    {
+      "op": "write_matrix",
+      "tables": [
+        "lake.risk_beta",
+        "lake.risk_size",
+        "lake.risk_px"
+      ],
+      "matrix": {
+        "times": [
+          "2026-01-30",
+          "2026-01-31",
+          "2026-02-02"
+        ],
+        "keys": [
+          10,
+          20,
+          30
+        ],
+        "fields": {
+          "beta": [
+            [
+              1.0,
+              null,
+              0.5
+            ],
+            [
+              null,
+              null,
+              0.25
+            ],
+            [
+              0.75,
+              2.0,
+              null
+            ]
+          ],
+          "size": [
+            [
+              null,
+              null,
+              3.0
+            ],
+            [
+              4.0,
+              null,
+              null
+            ],
+            [
+              null,
+              1.5,
+              null
+            ]
+          ],
+          "px": [
+            [
+              101.25,
+              99.5,
+              7.01
+            ],
+            [
+              101.5,
+              null,
+              7.02
+            ],
+            [
+              102.0,
+              98.75,
+              null
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "op": "check",
+      "table": "lake.risk_size",
+      "expect": {
+        "matrix": {
+          "times": [
+            "2026-01-30",
+            "2026-01-31",
+            "2026-02-02"
+          ],
+          "keys": [
+            10,
+            20,
+            30
+          ],
+          "fields": {
+            "beta": [
+              [
+                1.0,
+                null,
+                0.5
+              ],
+              [
+                null,
+                null,
+                0.25
+              ],
+              [
+                0.75,
+                2.0,
+                null
+              ]
+            ],
+            "size": [
+              [
+                null,
+                null,
+                3.0
+              ],
+              [
+                4.0,
+                null,
+                null
+              ],
+              [
+                null,
+                1.5,
+                null
+              ]
+            ],
+            "px": [
+              [
+                101.25,
+                99.5,
+                7.01
+              ],
+              [
+                101.5,
+                null,
+                7.02
+              ],
+              [
+                102.0,
+                98.75,
+                null
+              ]
+            ]
+          }
+        },
+        "golden": "aligned_group.golden.json"
+      }
+    },
+    {
+      "op": "write_matrix",
+      "table": "lake.risk_beta",
+      "matrix": {
+        "times": [
+          "2026-01-30",
+          "2026-01-31",
+          "2026-02-02"
+        ],
+        "keys": [
+          10,
+          20,
+          30
+        ],
+        "fields": {
+          "beta": [
+            [
+              1.0,
+              null,
+              0.5
+            ],
+            [
+              null,
+              null,
+              0.25
+            ],
+            [
+              0.75,
+              2.0,
+              null
+            ]
+          ],
+          "size": [
+            [
+              null,
+              null,
+              3.0
+            ],
+            [
+              4.0,
+              null,
+              null
+            ],
+            [
+              null,
+              1.5,
+              null
+            ]
+          ],
+          "px": [
+            [
+              101.25,
+              99.5,
+              7.01
+            ],
+            [
+              101.5,
+              null,
+              7.02
+            ],
+            [
+              102.0,
+              98.75,
+              null
+            ]
+          ]
+        }
+      },
+      "expect": {
+        "error": "InvalidRequest"
+      }
+    }
+  ]
+}

@@ -1,0 +1,105 @@
+{
+  "format": 1,
+  "name": "list",
+  "component": "store",
+  "description": "Listing returns every key under a prefix, in key order; prefixes may end mid-segment.",
+  "steps": [
+    {
+      "op": "put",
+      "key": "t/data/b.parquet",
+      "data": "b"
+    },
+    {
+      "op": "put",
+      "key": "t/data/a.parquet",
+      "data": "a"
+    },
+    {
+      "op": "put",
+      "key": "t/metadata/v1.metadata.json",
+      "data": "m"
+    },
+    {
+      "op": "put",
+      "key": "t/data2/c.parquet",
+      "data": "c"
+    },
+    {
+      "op": "put",
+      "key": "u/x",
+      "data": "x"
+    },
+    {
+      "op": "list",
+      "prefix": "",
+      "expect": {
+        "keys": [
+          "t/data/a.parquet",
+          "t/data/b.parquet",
+          "t/data2/c.parquet",
+          "t/metadata/v1.metadata.json",
+          "u/x"
+        ]
+      }
+    },
+    {
+      "op": "list",
+      "prefix": "t/data/",
+      "expect": {
+        "keys": [
+          "t/data/a.parquet",
+          "t/data/b.parquet"
+        ]
+      }
+    },
+    {
+      "op": "list",
+      "prefix": "t/data",
+      "expect": {
+        "keys": [
+          "t/data/a.parquet",
+          "t/data/b.parquet",
+          "t/data2/c.parquet"
+        ]
+      }
+    },
+    {
+      "op": "list",
+      "prefix": "t/metadata/v",
+      "expect": {
+        "keys": [
+          "t/metadata/v1.metadata.json"
+        ]
+      }
+    },
+    {
+      "op": "list",
+      "prefix": "t/data/a.parquet",
+      "expect": {
+        "keys": [
+          "t/data/a.parquet"
+        ]
+      }
+    },
+    {
+      "op": "list",
+      "prefix": "nothing/",
+      "expect": {
+        "keys": []
+      }
+    },
+    {
+      "op": "delete",
+      "key": "t/data/a.parquet"
+    },
+    {
+      "op": "list",
+      "prefix": "t/data/",
+      "expect": {
+        "keys": [
+          "t/data/b.parquet"
+        ]
+      }
+    }
+  ]
+}

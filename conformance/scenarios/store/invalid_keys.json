@@ -1,0 +1,77 @@
+{
+  "format": 1,
+  "name": "invalid_keys",
+  "component": "store",
+  "description": "Keys are relative /-separated paths without empty, . or .. segments.",
+  "steps": [
+    {
+      "op": "put",
+      "key": "",
+      "data": "x",
+      "expect": {
+        "error": "InvalidRequest"
+      }
+    },
+    {
+      "op": "put",
+      "key": "/abs",
+      "data": "x",
+      "expect": {
+        "error": "InvalidRequest"
+      }
+    },
+    {
+      "op": "put",
+      "key": "a//b",
+      "data": "x",
+      "expect": {
+        "error": "InvalidRequest"
+      }
+    },
+    {
+      "op": "put",
+      "key": "a/../b",
+      "data": "x",
+      "expect": {
+        "error": "InvalidRequest"
+      }
+    },
+    {
+      "op": "put",
+      "key": "a/./b",
+      "data": "x",
+      "expect": {
+        "error": "InvalidRequest"
+      }
+    },
+    {
+      "op": "put",
+      "key": "trailing/",
+      "data": "x",
+      "expect": {
+        "error": "InvalidRequest"
+      }
+    },
+    {
+      "op": "get",
+      "key": "a\\b",
+      "expect": {
+        "error": "InvalidRequest"
+      }
+    },
+    {
+      "op": "list",
+      "prefix": "/x",
+      "expect": {
+        "error": "InvalidRequest"
+      }
+    },
+    {
+      "op": "list",
+      "prefix": "",
+      "expect": {
+        "keys": []
+      }
+    }
+  ]
+}

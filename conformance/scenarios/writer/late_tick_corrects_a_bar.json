@@ -1,0 +1,164 @@
+{
+  "format": 1,
+  "name": "late_tick_corrects_a_bar",
+  "component": "writer",
+  "description": "A tick for a bar already finalised in L1 gives a corrected bar with a higher sequence.",
+  "steps": [
+    {
+      "op": "create",
+      "spec": {
+        "table": "lake.ticks",
+        "fields": [
+          "px",
+          "qty"
+        ],
+        "derived": [
+          {
+            "table": "lake.bars",
+            "interval_us": 60000000,
+            "aggregates": [
+              {
+                "output": "open",
+                "kind": "first",
+                "column": "px"
+              },
+              {
+                "output": "close",
+                "kind": "last",
+                "column": "px"
+              },
+              {
+                "output": "vwap",
+                "kind": "vwap",
+                "column": "px",
+                "weight": "qty"
+              },
+              {
+                "output": "n",
+                "kind": "count",
+                "column": "px"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "op": "open",
+      "log": true,
+      "config": {
+        "l1_min_objects": 1,
+        "seq_block": 10
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 1,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:10",
+          10.0,
+          1.0
+        ]
+      ],
+      "expect": {
+        "ack": {
+          "durable": true
+        }
+      }
+    },
+    {
+      "op": "flush"
+    },
+    {
+      "op": "check",
+      "expect": {
+        "bars": [
+          [
+            1,
+            "2026-01-01T00:00:00",
+            10.0,
+            10.0,
+            10.0,
+            1.0,
+            1
+          ]
+        ],
+        "manifest": {
+          "l0": 0,
+          "l1": 2
+        }
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 2,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:05",
+          9.0,
+          1.0
+        ]
+      ],
+      "expect": {
+        "ack": {
+          "durable": true
+        }
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "bars": [
+          [
+            1,
+            "2026-01-01T00:00:00",
+            9.0,
+            10.0,
+            9.5,
+            2.0,
+            2
+          ]
+        ]
+      }
+    },
+    {
+      "op": "flush"
+    },
+    {
+      "op": "crash"
+    },
+    {
+      "op": "open",
+      "log": true,
+      "config": {
+        "l1_min_objects": 1,
+        "seq_block": 10
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "bars": [
+          [
+            1,
+            "2026-01-01T00:00:00",
+            9.0,
+            10.0,
+            9.5,
+            2.0,
+            2
+          ]
+        ],
+        "manifest": {
+          "l0": 0,
+          "l1": 4
+        }
+      }
+    }
+  ]
+}

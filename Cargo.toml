@@ -1,0 +1,81 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+repository = "https://github.com/josephnowak/ticklake"
+keywords = ["timeseries", "iceberg", "s3", "arrow", "finance"]
+categories = ["database-implementations", "finance"]
+
+# Keep this list short: every dependency costs build time in every clean build. The S3 client, the
+# heaviest one, is used by `ticklake-s3` alone, so that protocol crates and their tests never
+# compile or link it.
+[workspace.dependencies]
+# Ours have a version too, because that is what a published crate asks for. `ticklake-conformance` has none: it is only for
+# tests and is not published, and without a version cargo leaves it out.
+ticklake = { version = "0.1.0", path = "crates/ticklake" }
+ticklake-core = { version = "0.1.0", path = "crates/ticklake-core" }
+ticklake-store = { version = "0.1.0", path = "crates/ticklake-store" }
+ticklake-control = { version = "0.1.0", path = "crates/ticklake-control" }
+ticklake-conformance = { path = "crates/ticklake-conformance" }
+ticklake-finance = { version = "0.1.0", path = "crates/ticklake-finance" }
+ticklake-gateway = { version = "0.1.0", path = "crates/ticklake-gateway" }
+ticklake-iceberg = { version = "0.1.0", path = "crates/ticklake-iceberg" }
+ticklake-node = { version = "0.1.0", path = "crates/ticklake-node" }
+ticklake-s3 = { version = "0.1.0", path = "crates/ticklake-s3" }
+ticklake-sql = { version = "0.1.0", path = "crates/ticklake-sql" }
+ticklake-table = { version = "0.1.0", path = "crates/ticklake-table" }
+
+# Arrow and Parquet follow the versions of `iceberg`.
+arrow-array = "58.4"
+arrow-buffer = "58.4"
+arrow-ipc = "58.4"
+arrow-ord = "58.4"
+arrow-schema = "58.4"
+arrow-select = "58.4"
+async-trait = "0.1.92"
+blake2 = "0.11.0"
+bytes = "1.12.2"
+crc32fast = "1.5"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+getrandom = "0.4"
+hashbrown = "0.17"
+iceberg = "0.11.0"
+md-5 = "0.11.0"
+object_store = { version = "0.14.3", default-features = false, features = ["aws"] }
+parquet = "58.4"
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+typetag = "0.2"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
+tokio = { version = "1.55.0", default-features = false, features = ["rt", "sync", "time", "macros"] }
+uuid = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+# Line tables are enough for backtraces, and much cheaper to write and link than full debug info.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Benchmarks and what we ship.
+[profile.release]
+codegen-units = 16
+lto = "thin"
+debug = "line-tables-only"

@@ -1,0 +1,1084 @@
+"""Ticklake: live and historical time series on an object store, in Apache Iceberg.
+
+    import ticklake
+    lake = ticklake.connect("file:///data/lake")          # or s3://bucket/prefix
+    lake.create_table("market.trades", schema, key="option_id", cluster_by="underlying", time="time")
+    lake.write("market.trades", table)                    # history, straight into Iceberg
+    lake.read("market.trades", where={"option_id": 42}, start="2026-01-01")
+
+    node = lake.serve("node-1")                           # or `ticklake node` on each machine
+    with lake.producer("market.trades", "feed") as feed:  # live rows
+        feed.write(ticks)
+
+Tables go in and out as Arrow, and anything that gives Arrow is accepted: pyarrow, Polars, pandas, or a
+dictionary of columns. Matrices are NumPy arrays, with a row for each time and a column for each series.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from functools import partial
+from typing import Any, Self
+
+import numpy as np
+import pyarrow as pa
+
+from ticklake import _core
+from ticklake._core import (
+    AlreadyExists,
+    Claimed,
+    Forbidden,
+    InvalidRequest,
+    NotFound,
+    TicklakeError,
+    Unavailable,
+)
+from ticklake._core import Lake as _Lake
+
+__all__ = [
+    "AlreadyExists",
+    "Bars",
+    "Book",
+    "Claimed",
+    "Forbidden",
+    "InvalidRequest",
+    "Lake",
+    "Matrix",
+    "Mirror",
+    "NotFound",
+    "Snapshot",
+    "TicklakeError",
+    "Unavailable",
+    "Window",
+    "connect",
+    "ohlcv",
+    "register_function",
+]
+
+Key = int | str | tuple[int | str, ...]
+Time = str | date | datetime | np.datetime64 | int
+
+
+def connect(url: str, *, cache_bytes: int = 0, cache_dir: str | None = None, cache_dir_bytes: int = 50 << 30) -> Lake:
+    """Open a lake: `s3://bucket/prefix` or `file:///directory`. It is created by its first table.
+
+    `cache_bytes` of data files stay in memory, and up to `cache_dir_bytes` in a directory, which the processes of a machine
+    can share."""
+    return Lake(url, cache_bytes=cache_bytes, cache_dir=cache_dir, cache_dir_bytes=cache_dir_bytes)
+
+
+def _list(value: str | Iterable[str] | None) -> list[str]:
+    return [] if value is None else [value] if isinstance(value, str) else list(value)
+
+
+def _parts(key: Any) -> list[int | str]:
+    parts = key if isinstance(key, (tuple, list)) else (key,)
+    return [part if isinstance(part, str) else int(part) for part in parts]
+
+
+def _keys(keys: Iterable[Any] | None) -> list[list[int | str]] | None:
+    if keys is None:
+        return None
+    return [_parts(key) for key in (keys.tolist() if isinstance(keys, np.ndarray) else keys)]
+
+
+def _plain(key: tuple[int | str, ...]) -> Key:
+    return key[0] if len(key) == 1 else key
+
+
+def _arrow(data: Any) -> pa.Table:
+    """Anything that is a table, with plain text columns."""
+    if isinstance(data, pa.RecordBatch):
+        data = pa.Table.from_batches([data])
+    elif isinstance(data, Mapping):
+        data = pa.table(dict(data))
+    elif not isinstance(data, pa.Table):
+        arrow = hasattr(data, "__arrow_c_stream__") or hasattr(data, "__arrow_c_array__")
+        data = pa.table(data) if arrow else pa.Table.from_pandas(data, preserve_index=False)
+    for at, field in enumerate(data.schema):
+        kind = field.type.value_type if pa.types.is_dictionary(field.type) else field.type
+        if pa.types.is_string(kind) or pa.types.is_large_string(kind) or pa.types.is_string_view(kind):
+            kind = pa.string()
+        if pa.types.is_timestamp(kind) and kind.unit in ("s", "ms"):
+            kind = pa.timestamp("us", kind.tz)
+        if kind != field.type:
+            data = data.set_column(at, field.name, data.column(at).cast(kind))
+    return data
+
+
+def _unit(kind: pa.DataType) -> str:
+    """The unit of a time, as NumPy names it."""
+    if pa.types.is_date32(kind):
+        return "D"
+    if pa.types.is_timestamp(kind):
+        return kind.unit
+    raise InvalidRequest(f"{kind} is no time")
+
+
+def _unit_of(data: pa.Table, name: str) -> str:
+    if name not in data.column_names:
+        raise InvalidRequest(f"no column {name!r}")
+    return _unit(data.schema.field(name).type)
+
+
+def _span(value: timedelta | np.timedelta64 | int, unit: str) -> int:
+    """A duration in a unit. A number is taken as it is."""
+    if isinstance(value, (int, np.integer)) and not isinstance(value, np.timedelta64):
+        return int(value)
+    exact = np.timedelta64(value)
+    whole = exact.astype(f"timedelta64[{unit}]")
+    if whole != exact:
+        raise InvalidRequest(f"{value} is finer than {unit}")
+    return int(whole.astype(np.int64))
+
+
+def _whole_times(values: Any, unit: str) -> list[int]:
+    """Times as whole numbers. Numbers are taken as they are."""
+    array = np.asarray(values)
+    if array.dtype.kind in "iu":
+        return array.astype(np.int64).tolist()
+    exact = array.astype("datetime64")
+    whole = exact.astype(f"datetime64[{unit}]")
+    if np.any(whole != exact):
+        raise InvalidRequest(f"these times are finer than {unit}")
+    return whole.astype(np.int64).tolist()
+
+
+def _whole_time(value: Time, unit: str) -> int:
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        value = value.astimezone(UTC).replace(tzinfo=None)
+    return _whole_times([value], unit)[0]
+
+
+def _encode_measures(measures: Mapping[str, tuple[Any, ...]]) -> str:
+    return json.dumps(_measures(measures))
+
+
+def _measures(measures: Mapping[str, tuple[Any, ...]]) -> list[Any]:
+    found = []
+    for name, (kind, *columns) in measures.items():
+        if kind == "custom":
+            how: Any = {"function": columns[0], "columns": columns[1:]}
+        else:
+            how = columns if kind == "weighted" else columns[0]
+        found.append((name, {kind: how}))
+    return found
+
+
+def register_function(name: str, function: Callable[..., float]) -> None:
+    """Give a function a name for measures: `("custom", name, column, ...)`.
+
+    It is called with the rows of one bucket in the order of time, as NumPy arrays: the times as whole numbers, and each
+    column as doubles with NaN for null. It gives one number. Every process that computes such bars must register it, and
+    a table of bars that nodes keep up to date needs it in the nodes."""
+
+    def call(times: pa.Array, columns: list[pa.Array]) -> float:
+        return float(function(times.to_numpy(), *(column.to_numpy() for column in columns)))
+
+    _core.register(name, call)
+
+
+@dataclass(frozen=True)
+class _Table:
+    schema: pa.Schema
+    identity: list[str]
+    key: list[str]
+    time: str | None
+    known_at: str | None
+
+    @property
+    def unit(self) -> str:
+        """The unit of the time column, as NumPy names it."""
+        if self.time is None:
+            raise InvalidRequest("the table has no time")
+        return _unit(self.schema.field(self.time).type)
+
+    def times(self, values: Any, unit: str | None = None) -> list[int]:
+        return _whole_times(values, unit or self.unit)
+
+    def time_of(self, value: Time | None) -> int | None:
+        return None if value is None else _whole_time(value, self.unit)
+
+    def selection(self, where: Mapping[str, Any] | None, start: Time | None, end: Time | None) -> str:
+        values = {}
+        for name, wanted in (where or {}).items():
+            if isinstance(wanted, np.ndarray):
+                wanted = wanted.tolist()
+            many = wanted if isinstance(wanted, (list, tuple, set, frozenset)) else [wanted]
+            if name not in self.identity:
+                raise InvalidRequest(f"rows are found by {self.identity} and by time, and not by {name}")
+            values[name] = [part if isinstance(part, str) else int(part) for part in many]
+        return json.dumps({"values": values, "from": self.time_of(start), "until": self.time_of(end)})
+
+    def join(self, batches: list[pa.RecordBatch], columns: Sequence[str] | None) -> pa.Table:
+        fields = list(self.schema) if columns is None else [self.schema.field(name) for name in columns]
+        return _join(batches, pa.schema(fields))
+
+    def rows(self, data: Any) -> pa.RecordBatchReader:
+        """Any table as Arrow with the columns and types of this one. What comes in parts is read when it is needed."""
+        parts = _parts_of(data)
+        if parts is None:
+            return self._fit(data).to_reader(_BATCH_ROWS)
+        batches = (batch for part in parts for batch in self._fit(part).to_batches(_BATCH_ROWS))
+        return pa.RecordBatchReader.from_batches(self.schema, batches)
+
+    def _fit(self, data: Any) -> pa.Table:
+        if isinstance(data, pa.RecordBatch):
+            data = pa.Table.from_batches([data])
+        elif isinstance(data, Mapping):
+            data = pa.table({name: _column(data[name], self.schema, name) for name in data})
+        elif not isinstance(data, pa.Table):
+            arrow = hasattr(data, "__arrow_c_stream__") or hasattr(data, "__arrow_c_array__")
+            data = pa.table(data) if arrow else pa.Table.from_pandas(data, preserve_index=False)
+        names = self.schema.names
+        odd = [name for name in data.column_names if name not in names]
+        missing = [name for name in names if name not in data.column_names]
+        if odd or any(not self.schema.field(name).nullable for name in missing):
+            raise InvalidRequest(f"the table has the columns {names}, and not {odd or 'without ' + str(missing)}")
+        for name in missing:
+            data = data.append_column(name, pa.nulls(len(data), self.schema.field(name).type))
+        columns = [data.column(name).cast(self.schema.field(name).type) for name in names]
+        return pa.Table.from_arrays(columns, schema=self.schema)
+
+
+_BATCH_ROWS = 1 << 18
+
+
+def _parts_of(data: Any) -> Iterable[Any] | None:
+    """The parts of something that need not be in memory at once, or `None` for a table."""
+    if isinstance(data, (pa.Table, pa.RecordBatch, Mapping)):
+        return None
+    if isinstance(data, (pa.RecordBatchReader, Iterator)):
+        return data
+    if hasattr(data, "to_batches") and hasattr(data, "count_rows"):  # a dataset or a scanner of pyarrow
+        return data.to_batches()
+    if hasattr(data, "collect_batches"):  # a LazyFrame of Polars
+        return data.collect_batches()
+    return None
+
+
+def _column(values: Any, schema: pa.Schema, name: str) -> Any:
+    if isinstance(values, (pa.Array, pa.ChunkedArray)):
+        return values
+    if isinstance(values, np.ndarray):
+        return pa.array(values)
+    return pa.array(values, schema.field(name).type if name in schema.names else None)
+
+
+@dataclass(frozen=True)
+class Matrix:
+    """Numbers by time and series, with NaN where there is none."""
+
+    times: np.ndarray
+    series: list[Key]
+    fields: dict[str, np.ndarray]
+
+    def __getitem__(self, field: str) -> np.ndarray:
+        return self.fields[field]
+
+
+@dataclass(frozen=True)
+class Window:
+    """Some rows of a calendar. `grids` has a column for each series of the whole scan and no copy was made;
+    `columns` says which of them belong to this window."""
+
+    times: np.ndarray
+    columns: np.ndarray
+    grids: dict[str, np.ndarray]
+    all_series: list[Key]
+
+    @property
+    def series(self) -> list[Key]:
+        return [self.all_series[column] for column in self.columns]
+
+    def __getitem__(self, field: str) -> np.ndarray:
+        """A field with the columns of this window alone, as a copy."""
+        return self.grids[field][:, self.columns]
+
+
+@dataclass(frozen=True)
+class Bars:
+    """Rows summed up by series and time bucket. `every` is a duration or a number in the unit of the time.
+    Each measure is `(kind, column)`: first, last, min, max, sum or count, or `("weighted", price, size)`, or
+    `("custom", name, column, ...)` for a function of `register_function`."""
+
+    every: timedelta | np.timedelta64 | int
+    measures: Mapping[str, tuple[str, ...]]
+    order: str | None = None
+    """An integer column that orders rows of the same time."""
+
+    def _encode(self, table: _Table) -> str:
+        every = _span(self.every, table.unit)
+        return json.dumps({"every": every, "measures": _measures(self.measures), "order": self.order})
+
+
+@dataclass(frozen=True)
+class Book:
+    """An order book at a time. Each side has a row for each level, the best first: price, size, and the number of orders,
+    which is 0 in a book of level 2."""
+
+    time: np.datetime64
+    bids: np.ndarray
+    asks: np.ndarray
+    seq: int | None
+    """The number of the last change."""
+    unknown: int
+    """Changes of orders that the book did not have: there is a gap in the feed."""
+
+
+def ohlcv(
+    every: timedelta | np.timedelta64 | int, price: str = "price", size: str = "size", order: str | None = None
+) -> Bars:
+    """Open, high, low, close, volume, count and vwap."""
+    measures = {
+        "open": ("first", price),
+        "high": ("max", price),
+        "low": ("min", price),
+        "close": ("last", price),
+        "volume": ("sum", size),
+        "count": ("count", price),
+        "vwap": ("weighted", price, size),
+    }
+    return Bars(every, measures, order)
+
+
+class Lake:
+    """A lake. It can be used from several threads."""
+
+    def __init__(
+        self, url: str, *, cache_bytes: int = 0, cache_dir: str | None = None, cache_dir_bytes: int = 50 << 30
+    ) -> None:
+        self.url = url
+        self._cached = cache_bytes > 0 or cache_dir is not None
+        self._core = _Lake(url, cache_bytes, None if cache_dir is None else (cache_dir, cache_dir_bytes))
+        self._known: dict[str, _Table] = {}
+
+    def __repr__(self) -> str:
+        return f"Lake({self.url!r})"
+
+    def _table(self, name: str) -> _Table:
+        if name not in self._known:
+            self._known[name] = _Table(*self._core.describe(name))
+        return self._known[name]
+
+    # Tables.
+
+    def create_table(
+        self,
+        name: str,
+        schema: pa.Schema,
+        *,
+        key: str | Sequence[str],
+        cluster_by: str | Sequence[str] = (),
+        time: str | None = None,
+        partition: Sequence[tuple[str, str]] | None = None,
+        partition_bytes: int | None = None,
+        partition_keys: int | None = None,
+        file_bytes: int | None = None,
+        file_rows: int | None = None,
+        file_keys: int | None = None,
+        time_first: bool = False,
+        unique: bool = False,
+        known_at: str | None = None,
+        keep_days: int | None = None,
+        claim_idle: timedelta | None = timedelta(hours=8),
+        units: Mapping[str, int] | None = None,
+    ) -> None:
+        """Create `namespace.table`.
+
+        * `key` names a series, and `cluster_by` keeps related ones together: an option and its underlying.
+        * Partitions are by day if there is a `time`. `partition` takes any others, such as `[("time", "month"),
+          ("option_id", "bucket[16]")]`. Or give a size in bytes or a number of keys, and they are chosen and
+          changed as the table grows.
+        * `time_first` sorts files by time before the key, for reads of all series at some times.
+        * `unique` keeps one row for each series and time, the newest.
+        * `known_at` names a timestamp column that says when each row became known. Rows without it get the time of
+          their writing. See `read_known`.
+        * `claim_idle`: a key whose producer has sent nothing for so long is free for another one. `None` is never. See
+          `retire`.
+        * `units` names integer columns that count parts of 1, such as `{"price": 64}`.
+        """
+        definition = {
+            "key": _list(key),
+            "cluster_by": _list(cluster_by),
+            "time": time,
+            "partition": partition,
+            "partition_bytes": partition_bytes,
+            "partition_keys": partition_keys,
+            "file_bytes": file_bytes,
+            "file_rows": file_rows,
+            "file_keys": file_keys,
+            "time_first": time_first,
+            "unique": unique,
+            "known_at": known_at,
+            "keep_days": keep_days,
+            "claim_idle_s": None if claim_idle is None else max(1, int(claim_idle.total_seconds())),
+            "units": dict(units or {}),
+        }
+        self._core.create_table(name, schema, json.dumps(definition))
+
+    def tables(self) -> list[str]:
+        return self._core.tables()
+
+    def schema(self, table: str) -> pa.Schema:
+        return self._table(table).schema
+
+    def drop_table(self, name: str) -> None:
+        """Forget a table. Its files stay."""
+        self._core.drop_table(name)
+        self._known.pop(name, None)
+
+    # History.
+
+    def write(
+        self, table: str, data: Any, *, replace: bool = False, memory_bytes: int = 4 << 30, id: str | None = None
+    ) -> None:
+        """Write rows straight into Iceberg, in one commit: all of them appear at once, or after an error none.
+
+        `data` can be larger than memory if it comes in parts: a `RecordBatchReader`, a `pyarrow.dataset`, a Polars
+        `LazyFrame`, or an iterator of tables. About `memory_bytes` are used. Rows in the order of time make the fewest
+        files. `replace` first empties the partitions that they fall in, in the same commit. A load with an `id` is done
+        once, however often it is tried."""
+        self._core.write(table, self._table(table).rows(data), replace, memory_bytes, id)
+
+    def write_matrix(
+        self, table: str, times: Any, series: Iterable[Any], fields: Mapping[str, Any], *, replace: bool = False
+    ) -> None:
+        """Write the cells that are not NaN. Each field is an array of `[len(times), len(series)]`."""
+        known = self._table(table)
+        times, series = known.times(times), _keys(series) or []
+        grids = []
+        for name, values in fields.items():
+            grid = np.ascontiguousarray(values, dtype=np.float64)
+            if grid.shape != (len(times), len(series)):
+                raise InvalidRequest(f"{name} has the shape {grid.shape}, and not {(len(times), len(series))}")
+            grids.append((name, pa.array(grid.ravel(), from_pandas=False)))
+        self._core.write_matrix(table, times, series, grids, replace)
+
+    # Reads, with the live rows.
+
+    def read(
+        self,
+        table: str,
+        *,
+        where: Mapping[str, Any] | None = None,
+        start: Time | None = None,
+        end: Time | None = None,
+        columns: Sequence[str] | None = None,
+    ) -> pa.Table:
+        """Rows by the values of key and cluster columns, and by time from `start` up to `end`, without it. In a
+        table of bars, the bars with the newest rows of their source."""
+        return _read(partial(self._core.read, table), self._table(table), where, start, end, columns)
+
+    def read_matrix(
+        self, table: str, times: Any, series: Iterable[Any] | None = None, fields: Sequence[str] | None = None
+    ) -> Matrix:
+        """The values at some times. The series are given by their key, or are all of the table."""
+        return _read_matrix(partial(self._core.read_matrix, table), self._table(table), times, series, fields)
+
+    def scan_window(
+        self,
+        table: str,
+        calendar: Any,
+        size: int,
+        *,
+        step: int = 1,
+        fields: Sequence[str] | None = None,
+        series: Iterable[Any] | None = None,
+        lives: Mapping[Any, tuple[Time | None, Time | None]] | None = None,
+        by_day: bool = True,
+        chunk_bytes: int = 1 << 30,
+    ) -> Iterator[Window]:
+        """Dense windows of `size` rows that roll over a calendar of days. With `by_day=False` the calendar has exact times.
+
+        `lives` says when each series was listed and delisted: values outside are hidden, and a window only has the
+        series that live in it. The next part of the calendar is read while you work on this one.
+        """
+        known = self._table(table)
+        call = partial(self._core.scan_window, table)
+        yield from _scan_window(call, known, calendar, size, step, fields, series, lives, by_day, chunk_bytes)
+
+    def last(
+        self, table: str, *, where: Mapping[str, Any] | None = None, start: Time | None = None, end: Time | None = None
+    ) -> pa.Table:
+        """The newest row of each series."""
+        known = self._table(table)
+        return known.join([self._core.last(table, known.selection(where, start, end), None)], None)
+
+    def recent(
+        self,
+        table: str,
+        *,
+        where: Mapping[str, Any] | None = None,
+        start: Time | None = None,
+        end: Time | None = None,
+        last: bool = False,
+    ) -> pa.Table:
+        """The rows that the nodes have in memory: the last seconds or minutes, by how much memory they have. The store is not
+        read, so this takes a millisecond or less for a few keys. With `last` only the newest row of each series."""
+        known = self._table(table)
+        return known.join(self._core.recent(table, known.selection(where, start, end), last), None)
+
+    def read_known(
+        self,
+        table: str,
+        as_of: Time,
+        *,
+        where: Mapping[str, Any] | None = None,
+        start: Time | None = None,
+        end: Time | None = None,
+        columns: Sequence[str] | None = None,
+        revisions: str = "newest",
+    ) -> pa.Table:
+        """What was known at a time, in a table with `known_at`: of each series and time the newest revision of then, or with
+        `revisions="all"` every one."""
+        if revisions not in ("newest", "all"):
+            raise InvalidRequest("revisions are 'newest' or 'all'")
+        known = self._table(table)
+        if known.known_at is None:
+            raise InvalidRequest(f"{table} does not say when rows became known")
+        time = _whole_time(as_of, _unit(known.schema.field(known.known_at).type))
+        names = None if columns is None else list(columns)
+        found = self._core.read_known(table, known.selection(where, start, end), names, time, revisions == "all")
+        return known.join([found], columns)
+
+    def scan(self, table: str) -> Any:
+        """A Polars `LazyFrame` of the table with its live rows. Nothing is read before it is collected.
+
+        Polars then reads the files straight from the store, only those that conditions on the key, the cluster and the time
+        leave, and only the columns that it needs. The nodes are asked for nothing but the rows that they have not published
+        yet, at most half a minute of them. With `collect(engine="streaming")` or `sink_parquet` the data need not fit in memory."""
+        from ticklake._polars import scan
+
+        known = self._table(table)
+
+        def plan(bounds: Any, columns: list[str] | None) -> Any:
+            where = {name: list(values) for name, values in bounds.values.items()}
+            return self._core.plan(table, known.selection(where, bounds.start, bounds.end), columns)
+
+        direct = not self._cached and not self.url.startswith("memory://")
+        return scan(known, plan, self.url, direct)
+
+    def pin(self, table: str, *, as_of: Time | None = None) -> Snapshot:
+        """Hold a table as it is now, live rows included, so that several reads see the same. With `as_of`, as Iceberg had
+        it at that time (UTC), for as long as snapshots are kept: 7 days."""
+        moment = None if as_of is None else _whole_time(as_of, "us")
+        return Snapshot(self._core.pin(table, moment), self._table(table))
+
+    def read_chunk(self, chunk: bytes) -> pa.Table:
+        """Read a part that `Snapshot.split` made, maybe in another process."""
+        batches = self._core.read_chunk(chunk)
+        if not batches:
+            return pa.table({})
+        return _join(batches, batches[0].schema)
+
+    def replay(
+        self,
+        table: str,
+        *,
+        where: Mapping[str, Any] | None = None,
+        start: Time | None = None,
+        end: Time | None = None,
+        order: str | None = None,
+        batch_rows: int = 10_000,
+        speed: float | None = None,
+    ) -> Iterator[pa.RecordBatch]:
+        """Stored rows once more in the order of time: as fast as possible, or at `speed` times real time. `order` names a
+        column that orders the rows of one time, such as the feed's number, and then a repeated row comes once. One time
+        partition is in memory at a time."""
+        known = self._table(table)
+        replay = self._core.replay(table, known.selection(where, start, end), order, batch_rows, speed)
+        while (rows := replay.next()) is not None:
+            yield rows
+
+    def sql(self, statement: str) -> pa.Table:
+        """Run a statement of SQL (DataFusion) over the tables, live rows included. It can only read.
+
+        This process reads the files straight from the store, and the nodes only give what they have not published yet. The
+        rows stream through the statement, and the answer is a table in memory: for a large one see `sql_reader`."""
+        schema, batches = self._core.sql(statement)
+        return _join(batches, schema)
+
+    def sql_reader(self, statement: str, *, memory_bytes: int | None = None) -> pa.RecordBatchReader:
+        """Run a statement and give its rows as they come. With `memory_bytes`, sorts, groups and joins that need more go to
+        temporary files."""
+        schema, stream = self._core.sql_stream(statement, memory_bytes)
+        plain = pa.schema([pa.field(field.name, field.type) for field in schema])
+
+        def batches() -> Iterator[pa.RecordBatch]:
+            while (rows := stream.next()) is not None:
+                yield pa.RecordBatch.from_arrays(rows.columns, schema=plain)
+
+        return pa.RecordBatchReader.from_batches(plain, batches())
+
+    # Loads by many workers.
+
+    def stage(self, table: str, data: Any, *, memory_bytes: int = 4 << 30) -> list[str]:
+        """Write rows as files that nobody sees until `publish` gets what this returns. Any process can do it, with the same
+        `data` as in `write`."""
+        return self._core.stage(table, self._table(table).rows(data), memory_bytes)
+
+    def publish(self, table: str, files: Iterable[str], *, replace: bool = False, id: str | None = None) -> None:
+        """Add the files of all workers in one commit. `replace` first empties the partitions they fall in. A load with an
+        `id` is added once, however often this is called."""
+        self._core.publish(table, list(files), replace, id)
+
+    # Bars.
+
+    def sum(
+        self,
+        table: str,
+        bars: Bars,
+        *,
+        where: Mapping[str, Any] | None = None,
+        start: Time | None = None,
+        end: Time | None = None,
+    ) -> pa.Table:
+        """Bars of any rows, computed now."""
+        known = self._table(table)
+        batch = self._core.sum(table, known.selection(where, start, end), bars._encode(known))
+        return pa.Table.from_batches([batch])
+
+    def create_bars(self, table: str, name: str, bars: Bars) -> None:
+        """Create a table that keeps the bars of another. Nodes keep it up to date, or `update_bars` does."""
+        self._core.create_bars(table, name, bars._encode(self._table(table)))
+
+    def update_bars(self, name: str) -> bool:
+        """Bring a table of bars up to date with its source. Returns whether there was anything new."""
+        return self._core.update_bars(name)
+
+    def follow_bars(
+        self,
+        table: str,
+        bars: Bars,
+        *,
+        where: Mapping[str, Any] | None = None,
+        start: Time | None = None,
+        durable: bool = False,
+        keep: int = 10,
+    ) -> Subscription:
+        """Bars as their rows come in, computed here: each answer has the new state of every bar that changed. They start with
+        the bar of `start`. The newest `keep` buckets stay in memory; rows for older ones make them be read again."""
+        known = self._table(table)
+        selection = known.selection(where, start, None)
+        return Subscription(self._core.follow_bars(table, selection, bars._encode(known), durable, keep))
+
+    # Order books.
+
+    def create_book(
+        self,
+        name: str,
+        key: Mapping[str, type],
+        *,
+        cluster_by: str | Sequence[str] = (),
+        level: int = 2,
+        every: timedelta = timedelta(hours=1),
+        lateness: timedelta = timedelta(minutes=5),
+    ) -> None:
+        """Create the tables of an order book: `<name>_deltas` takes the changes of the feed, and `<name>_snapshots` the whole
+        book every so often, which nodes or `advance_book` make. `key` has the key and cluster columns, each `int` or `str`.
+
+        A change has the key, `time`, `seq` (the feed's number), `action`, `side` (`B` or `A`), `price`, `size` and
+        `order_id`. With level 2 the action is `set` (the size at a price, 0 takes it away). With level 3 it is `add`,
+        `modify`, `cancel` or `execute`. `clear` empties a book of any level."""
+        columns = [(column, kind is str) for column, kind in key.items()]
+        self._core.create_book(name, columns, _list(cluster_by), level, _span(every, "us"), _span(lateness, "us"))
+
+    def book(self, name: str, at: Time | Sequence[Time], *, where: Mapping[str, Any]) -> Any:
+        """The book of one series at a time, or at several, with all changes up to then, live ones included."""
+        many = isinstance(at, (list, tuple, np.ndarray))
+        times = [_whole_time(time, "us") for time in (at if many else [at])]
+        known = self._table(f"{name}_deltas")
+        found = self._core.books_at(name, known.selection(where, None, None), times)
+        levels = lambda side: np.array(side, dtype=np.float64).reshape(-1, 3)
+        books = [
+            Book(np.datetime64(time, "us"), levels(bids), levels(asks), seq, unknown)
+            for time, (seq, unknown, bids, asks) in zip(times, found, strict=True)
+        ]
+        return books if many else books[0]
+
+    def advance_book(self, name: str) -> bool:
+        """Make the snapshots of a book that are due. Returns whether there were any."""
+        return self._core.advance_book(name) is not None
+
+    def rebuild_book(self, name: str, start: Time) -> None:
+        """Make the snapshots again from the month of `start` on, after changes that came later than `lateness`."""
+        self._core.rebuild_book(name, _whole_time(start, "us"))
+
+    # Live rows.
+
+    def producer(
+        self,
+        table: str,
+        name: str,
+        *,
+        buffer_bytes: int = 256 << 20,
+        overflow: str = "wait",
+        patience: float = 60.0,
+        take_over: bool = False,
+        ahead: int = 0,
+    ) -> Producer:
+        """Send live rows. The name is that of a feed: a newer process with the same name ends the older one.
+
+        A key belongs to the first producer that writes it, and rows of another one are refused with `Claimed`, unless
+        it was made with `take_over`: then the key is its own from there on. Rows are kept here until they are in the
+        store. If they fill the buffer, `write` waits.
+
+        With `overflow="drop"`, `write` never waits, whatever the nodes do. If the buffer is full the oldest rows go: first
+        copies of those that a node has, and then those that nobody has. `Producer.lost` counts the rows that are lost.
+
+        With `ahead`, `write` only puts rows into a queue and returns while up to so many batches (and 32 MB) are not
+        confirmed, which is much faster with small batches. A task sends them, and again if they were lost. An error may
+        then be about rows of an earlier call. `receive` waits until the nodes have all rows."""
+        if overflow not in ("wait", "drop"):
+            raise InvalidRequest("overflow is 'wait' or 'drop'")
+        core = self._core.producer(table, name, buffer_bytes, overflow == "drop", patience, take_over, ahead)
+        return Producer(core, self._table(table))
+
+    def retire(self, table: str, keys: Iterable[Any]) -> int:
+        """Take keys from their producers, for options that have expired or a feed that is gone. Their rows stay, and the next
+        producer that writes one of them has it. Returns how many had a producer."""
+        return self._core.retire(table, _keys(keys) or [])
+
+    def subscribe(
+        self,
+        table: str,
+        *,
+        where: Mapping[str, Any] | None = None,
+        start: Time | None = None,
+        history: bool = False,
+        durable: bool = False,
+    ) -> Subscription:
+        """Follow the rows that come in. With `history` (or a `start`) first those that are there. With `durable` each row comes
+        exactly once, up to half a minute later, also when nodes die."""
+        known = self._table(table)
+        selection = known.selection(where, start, None)
+        return Subscription(self._core.subscribe(table, selection, history or start is not None, durable))
+
+    def mirror(
+        self,
+        table: str,
+        *,
+        where: Mapping[str, Any] | None = None,
+        start: Time | None = None,
+        rows: int | None = None,
+        span: timedelta | int | None = None,
+        durable: bool = False,
+    ) -> Mirror:
+        """Keep the newest rows of some series in this process: the last `rows` of each, or those of the last `span`. With
+        `start` it begins with the rows since then, and has them when this returns."""
+        known = self._table(table)
+        keep = None if span is None else _span(span, known.unit)
+        return Mirror(self._core.mirror(table, known.selection(where, start, None), rows, keep, durable), known)
+
+    # The cluster.
+
+    def metrics(self) -> str:
+        """The state of the nodes and the tables in the text format of Prometheus."""
+        return self._core.metrics()
+
+    def serve_gateway(
+        self, name: str, *, bind: str = "127.0.0.1:8086", token: str | None = None, namespace: str = "lake"
+    ) -> Server:
+        """Take rows in the line protocol of InfluxDB over HTTP (`/api/v2/write`), and show metrics at `/metrics`. `name` is that
+        of its producer. A measurement without a dot is a table in `namespace`."""
+        return Server(self._core.serve_gateway(name, bind, token, namespace))
+
+    def serve_sql(
+        self, *, bind: str = "127.0.0.1:32010", token: str | None = None, certificate: tuple[bytes, bytes] | None = None
+    ) -> Server:
+        """Serve SQL over Arrow Flight, for ADBC and JDBC. `certificate` has the certificate and its key as PEM."""
+        return Server(self._core.serve_sql(bind, token, certificate))
+
+    def serve(
+        self,
+        name: str,
+        *,
+        bind: str = "127.0.0.1:0",
+        advertise: str | None = None,
+        log: str | bool = True,
+        memory_bytes: int = 1 << 30,
+        flush_every: float = 30.0,
+        promote_every: float = 600.0,
+        maintain_every: float = 3600.0,
+        encrypt: bool = True,
+    ) -> Node:
+        """Run a node in this process. Other machines run `ticklake node`, or this.
+
+        `log` keeps rows on the disk of the node until they are on the store. It can be a directory, or `False` for none. The
+        times are in seconds: from memory to files on the store, from there to Iceberg, and between two compactions."""
+        every = (flush_every, promote_every, maintain_every)
+        directory = None if isinstance(log, bool) else log
+        return Node(self._core.serve(name, bind, advertise, directory, log is not False, memory_bytes, every, encrypt))
+
+    def nodes(self) -> list[dict[str, Any]]:
+        found = []
+        for name, address, state in self._core.nodes():
+            answers = state is not None
+            leads, memory = state or (False, None)
+            found.append(
+                {"name": name, "address": address, "answers": answers, "scheduler": leads, "memory_bytes": memory}
+            )
+        return found
+
+    def promote(self, table: str) -> None:
+        """Publish live rows to Iceberg now, where any engine sees them. The scheduler does it every 10 minutes."""
+        self._core.promote(table)
+
+    def maintain(self, table: str) -> None:
+        """Compact and clean a table now. The scheduler does it every hour, and leaves small files until they are worth it."""
+        self._core.maintain(table)
+
+
+def _read(
+    call: Callable[..., Any],
+    known: _Table,
+    where: Mapping[str, Any] | None,
+    start: Time | None,
+    end: Time | None,
+    columns: Sequence[str] | None,
+) -> pa.Table:
+    return known.join(call(known.selection(where, start, end), None if columns is None else list(columns)), columns)
+
+
+def _read_matrix(
+    call: Callable[..., Any], known: _Table, times: Any, series: Iterable[Any] | None, fields: Sequence[str] | None
+) -> Matrix:
+    rows = known.times(times)
+    names, grids = call(rows, _keys(series), None if fields is None else list(fields))
+    shape = (len(rows), len(names))
+    grids = {name: _grid(values, shape) for name, values in grids}
+    days = np.asarray(rows, dtype=np.int64).view(f"datetime64[{known.unit}]")
+    return Matrix(days, [_plain(name) for name in names], grids)
+
+
+def _scan_window(
+    call: Callable[..., Any],
+    known: _Table,
+    calendar: Any,
+    size: int,
+    step: int,
+    fields: Sequence[str] | None,
+    series: Iterable[Any] | None,
+    lives: Mapping[Any, tuple[Time | None, Time | None]] | None,
+    by_day: bool,
+    chunk_bytes: int,
+) -> Iterator[Window]:
+    unit = "D" if by_day else known.unit
+    life = None
+    if lives is not None:
+        bound = lambda time: None if time is None else known.times([time], unit)[0]
+        life = [(_parts(key), bound(first), bound(last)) for key, (first, last) in lives.items()]
+    rows, wanted = known.times(calendar, unit), None if fields is None else list(fields)
+    windows = call(rows, by_day, size, step, wanted, _keys(series), life, chunk_bytes)
+    names = [_plain(name) for name in windows.series()]
+    shape = (size, len(names))
+    while (window := windows.next()) is not None:
+        times, columns, grids = window
+        days = np.asarray(times, dtype=np.int64).view(f"datetime64[{unit}]")
+        arrays = {name: _grid(values, shape) for name, values in grids}
+        yield Window(days, np.asarray(columns, dtype=np.intp), arrays, names)
+
+
+class Snapshot:
+    """One moment of a table. It reads as a `Lake` does, and always the same rows."""
+
+    def __init__(self, core: Any, table: _Table) -> None:
+        self._core, self._table = core, table
+
+    def read(
+        self,
+        *,
+        where: Mapping[str, Any] | None = None,
+        start: Time | None = None,
+        end: Time | None = None,
+        columns: Sequence[str] | None = None,
+    ) -> pa.Table:
+        return _read(self._core.read, self._table, where, start, end, columns)
+
+    def read_matrix(
+        self, times: Any, series: Iterable[Any] | None = None, fields: Sequence[str] | None = None
+    ) -> Matrix:
+        return _read_matrix(self._core.read_matrix, self._table, times, series, fields)
+
+    def scan_window(
+        self,
+        calendar: Any,
+        size: int,
+        *,
+        step: int = 1,
+        fields: Sequence[str] | None = None,
+        series: Iterable[Any] | None = None,
+        lives: Mapping[Any, tuple[Time | None, Time | None]] | None = None,
+        by_day: bool = True,
+        chunk_bytes: int = 1 << 30,
+    ) -> Iterator[Window]:
+        call = self._core.scan_window
+        return _scan_window(call, self._table, calendar, size, step, fields, series, lives, by_day, chunk_bytes)
+
+    def split(
+        self,
+        *,
+        where: Mapping[str, Any] | None = None,
+        start: Time | None = None,
+        end: Time | None = None,
+        columns: Sequence[str] | None = None,
+        rows: int = 10_000_000,
+    ) -> list[bytes]:
+        """Divide a read into parts of about `rows` rows, for Dask, Ray or a pool of processes. `Lake.read_chunk` reads one."""
+        names = None if columns is None else list(columns)
+        return self._core.split(self._table.selection(where, start, end), names, rows)
+
+
+def _join(batches: list[pa.RecordBatch], schema: pa.Schema) -> pa.Table:
+    plain = pa.schema([pa.field(field.name, field.type) for field in schema])
+    return pa.Table.from_batches(
+        [pa.RecordBatch.from_arrays(batch.columns, schema=plain) for batch in batches], schema=plain
+    )
+
+
+def _grid(values: pa.Array, shape: tuple[int, int]) -> np.ndarray:
+    return values.to_numpy(zero_copy_only=True).reshape(shape)
+
+
+class Producer:
+    """Sends live rows. When `write` returns, a node has them, unless `ahead` is set. When `receive` returns, a node has them,
+    and when `flush` does, they are in the store."""
+
+    def __init__(self, core: Any, table: _Table) -> None:
+        self._core, self._table = core, table
+
+    def write(self, data: Any) -> None:
+        """After `Unavailable` the rows are kept, and the next call sends them: do not write them again. After `Claimed` only the
+        rows of the keys of another producer are gone."""
+        self._core.write(self._table.rows(data))
+
+    def receive(self) -> None:
+        """Wait until the nodes have all rows."""
+        self._core.receive()
+
+    def flush(self) -> None:
+        self._core.flush()
+
+    @property
+    def buffered_bytes(self) -> int:
+        return self._core.state()[0]
+
+    @property
+    def forgotten(self) -> int:
+        """Batches whose copy was given up here before they were published. They may be stored all the same."""
+        return self._core.state()[1]
+
+    @property
+    def lost(self) -> int:
+        """Rows that were given up and are not stored anywhere."""
+        return self._core.state()[2]
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, kind: type[BaseException] | None, *_: object) -> None:
+        if kind is None:
+            self.flush()
+
+
+class Subscription:
+    """Rows as they come in, as Arrow batches."""
+
+    def __init__(self, core: Any) -> None:
+        self._core = core
+
+    def next(self, timeout: float = 1.0) -> pa.RecordBatch | None:
+        """The next rows, or `None` if none came in time."""
+        return self._core.next(timeout)
+
+    def __iter__(self) -> Iterator[pa.RecordBatch]:
+        while True:
+            if (rows := self.next(5.0)) is not None:
+                yield rows
+
+    def close(self) -> None:
+        self._core.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
+class Mirror:
+    """The newest rows of some series in this process. A task keeps them up to date."""
+
+    def __init__(self, core: Any, table: _Table) -> None:
+        self._core, self._table = core, table
+
+    def last(self) -> pa.Table:
+        """The newest row of each series."""
+        return self._table.join([self._core.last()], None)
+
+    def rows(self, series: Iterable[Any] | None = None) -> pa.Table:
+        """The rows of some series by their whole identity (cluster columns first), or of all: each in the order of time."""
+        return self._table.join([self._core.rows(_keys(series))], None)
+
+    @property
+    def received(self) -> int:
+        """How many rows have come in."""
+        return self._core.received()
+
+    def close(self) -> None:
+        self._core.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
+class Server:
+    """A server in this process."""
+
+    def __init__(self, core: Any) -> None:
+        self._core = core
+
+    @property
+    def address(self) -> str:
+        return self._core.address
+
+    def stop(self) -> None:
+        self._core.stop()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.stop()
+
+
+class Node:
+    """A node in this process."""
+
+    def __init__(self, core: Any) -> None:
+        self._core = core
+
+    @property
+    def address(self) -> str | None:
+        return self._core.address()
+
+    def stop(self) -> None:
+        """Publish everything and stop. The node keeps its keys for its next start."""
+        self._core.stop(False)
+
+    def leave(self) -> None:
+        """Give the keys to the other nodes, and stop."""
+        self._core.stop(True)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.stop()

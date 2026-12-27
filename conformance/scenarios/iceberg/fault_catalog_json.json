@@ -1,0 +1,104 @@
+{
+  "format": 1,
+  "name": "fault_catalog_json",
+  "component": "iceberg",
+  "description": "Lost or duplicated catalog.json writes still create exactly one namespace and table.",
+  "requires": [
+    "faults"
+  ],
+  "steps": [
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "duplicate",
+        "op": "put_if_absent",
+        "key_prefix": "catalog.json"
+      }
+    },
+    {
+      "op": "create_namespace",
+      "namespace": "lake"
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "timeout_after_success",
+        "op": "put_if_match",
+        "key_prefix": "catalog.json"
+      }
+    },
+    {
+      "op": "create_table",
+      "table": "lake.ticks",
+      "schema": {
+        "type": "struct",
+        "schema-id": 0,
+        "fields": [
+          {
+            "id": 1,
+            "name": "key",
+            "type": "long",
+            "required": true
+          },
+          {
+            "id": 2,
+            "name": "date",
+            "type": "date",
+            "required": true
+          },
+          {
+            "id": 3,
+            "name": "price",
+            "type": "long",
+            "required": false
+          }
+        ]
+      },
+      "partition_spec": {
+        "spec-id": 0,
+        "fields": [
+          {
+            "source-id": 2,
+            "field-id": 1000,
+            "transform": "day",
+            "name": "date_day"
+          }
+        ]
+      }
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "race",
+        "op": "put_if_match",
+        "key_prefix": "catalog.json",
+        "race_data": "{\"format-version\": 1, \"namespaces\": {\"lake\": {}, \"other\": {}}, \"tables\": {}}"
+      }
+    },
+    {
+      "op": "create_namespace",
+      "namespace": "third"
+    },
+    {
+      "op": "list_tables",
+      "namespace": "other",
+      "expect": {
+        "tables": []
+      }
+    },
+    {
+      "op": "list_tables",
+      "namespace": "third",
+      "expect": {
+        "tables": []
+      }
+    },
+    {
+      "op": "list_tables",
+      "namespace": "lake",
+      "expect": {
+        "tables": []
+      }
+    }
+  ]
+}

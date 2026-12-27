@@ -1,0 +1,53 @@
+{
+  "format": 1,
+  "name": "fault_skip_and_prefix",
+  "component": "store",
+  "description": "A fault fires only on matching keys, after `skip` matches.",
+  "requires": [
+    "faults"
+  ],
+  "steps": [
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "error",
+        "op": "put",
+        "key_prefix": "data/",
+        "skip": 1
+      }
+    },
+    {
+      "op": "put",
+      "key": "other",
+      "data": "x"
+    },
+    {
+      "op": "put",
+      "key": "data/1",
+      "data": "x"
+    },
+    {
+      "op": "put",
+      "key": "data/2",
+      "data": "x",
+      "expect": {
+        "error": "StorageError"
+      }
+    },
+    {
+      "op": "put",
+      "key": "data/3",
+      "data": "x"
+    },
+    {
+      "op": "list",
+      "prefix": "data/",
+      "expect": {
+        "keys": [
+          "data/1",
+          "data/3"
+        ]
+      }
+    }
+  ]
+}

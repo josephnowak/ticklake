@@ -1,0 +1,147 @@
+{
+  "format": 1,
+  "name": "append_and_replace",
+  "component": "iceberg",
+  "description": "Fast appends add files with watermarks; replace_partitions swaps one partition.",
+  "steps": [
+    {
+      "op": "create_namespace",
+      "namespace": "lake"
+    },
+    {
+      "op": "create_table",
+      "table": "lake.ticks",
+      "schema": {
+        "type": "struct",
+        "schema-id": 0,
+        "fields": [
+          {
+            "id": 1,
+            "name": "key",
+            "type": "long",
+            "required": true
+          },
+          {
+            "id": 2,
+            "name": "date",
+            "type": "date",
+            "required": true
+          },
+          {
+            "id": 3,
+            "name": "price",
+            "type": "long",
+            "required": false
+          }
+        ]
+      },
+      "partition_spec": {
+        "spec-id": 0,
+        "fields": [
+          {
+            "source-id": 2,
+            "field-id": 1000,
+            "transform": "day",
+            "name": "date_day"
+          }
+        ]
+      }
+    },
+    {
+      "op": "fast_append",
+      "table": "lake.ticks",
+      "files": [
+        {
+          "path": "data/w1/a.parquet",
+          "record_count": 10,
+          "file_size_bytes": 1000,
+          "partition": {
+            "date_day": 20455
+          }
+        },
+        {
+          "path": "data/w1/b.parquet",
+          "record_count": 10,
+          "file_size_bytes": 1000,
+          "partition": {
+            "date_day": 20456
+          }
+        }
+      ],
+      "watermarks": {
+        "w1": 100
+      }
+    },
+    {
+      "op": "fast_append",
+      "table": "lake.ticks",
+      "files": [
+        {
+          "path": "data/w2/c.parquet",
+          "record_count": 5,
+          "file_size_bytes": 500,
+          "partition": {
+            "date_day": 20456
+          }
+        }
+      ],
+      "watermarks": {
+        "w2": 7
+      }
+    },
+    {
+      "op": "check",
+      "table": "lake.ticks",
+      "expect": {
+        "version": 3,
+        "watermarks": {
+          "w1": 100,
+          "w2": 7
+        },
+        "files": [
+          "data/w1/a.parquet",
+          "data/w1/b.parquet",
+          "data/w2/c.parquet"
+        ],
+        "golden": "append.golden.json"
+      }
+    },
+    {
+      "op": "replace_partitions",
+      "table": "lake.ticks",
+      "files": [
+        {
+          "path": "data/compacted/d.parquet",
+          "record_count": 15,
+          "file_size_bytes": 1200,
+          "partition": {
+            "date_day": 20456
+          }
+        }
+      ]
+    },
+    {
+      "op": "check",
+      "table": "lake.ticks",
+      "expect": {
+        "version": 4,
+        "watermarks": {
+          "w1": 100,
+          "w2": 7
+        },
+        "files": [
+          "data/compacted/d.parquet",
+          "data/w1/a.parquet"
+        ],
+        "golden": "replace.golden.json"
+      }
+    },
+    {
+      "op": "read_object",
+      "key": "lake/ticks/metadata/version-hint.text",
+      "expect": {
+        "data": "4"
+      }
+    }
+  ]
+}

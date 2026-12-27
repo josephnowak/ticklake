@@ -1,0 +1,44 @@
+{
+  "format": 1,
+  "name": "put_if_absent",
+  "component": "store",
+  "description": "If-None-Match: the first create wins; later creates fail and leave the object unchanged.",
+  "steps": [
+    {
+      "op": "put_if_absent",
+      "key": "metadata/v1.metadata.json",
+      "data": "first"
+    },
+    {
+      "op": "put_if_absent",
+      "key": "metadata/v1.metadata.json",
+      "data": "second",
+      "expect": {
+        "error": "PreconditionFailed"
+      }
+    },
+    {
+      "op": "get",
+      "key": "metadata/v1.metadata.json",
+      "expect": {
+        "data": "first"
+      }
+    },
+    {
+      "op": "delete",
+      "key": "metadata/v1.metadata.json"
+    },
+    {
+      "op": "put_if_absent",
+      "key": "metadata/v1.metadata.json",
+      "data": "after delete"
+    },
+    {
+      "op": "get",
+      "key": "metadata/v1.metadata.json",
+      "expect": {
+        "data": "after delete"
+      }
+    }
+  ]
+}

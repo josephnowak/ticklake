@@ -1,0 +1,242 @@
+{
+  "format": 1,
+  "name": "fault_abort_cleans_up",
+  "component": "bulk",
+  "description": "A failed data-file write aborts before any commit and deletes the files already written.",
+  "requires": [
+    "faults"
+  ],
+  "steps": [
+    {
+      "op": "create_namespace",
+      "namespace": "lake"
+    },
+    {
+      "op": "create_matrix_table",
+      "table": "lake.prices",
+      "axis-layout": {},
+      "fields": [
+        {
+          "name": "px",
+          "type": "decimal",
+          "digits": 2
+        },
+        {
+          "name": "vol"
+        }
+      ]
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "error",
+        "op": "put_if_absent",
+        "key_prefix": "lake/prices/data/",
+        "skip": 1
+      }
+    },
+    {
+      "op": "write_matrix",
+      "table": "lake.prices",
+      "matrix": {
+        "times": [
+          "2026-01-30",
+          "2026-01-31",
+          "2026-02-02"
+        ],
+        "keys": [
+          10,
+          20,
+          30
+        ],
+        "fields": {
+          "px": [
+            [
+              101.25,
+              99.5,
+              7.01
+            ],
+            [
+              101.5,
+              null,
+              7.02
+            ],
+            [
+              102.0,
+              98.75,
+              null
+            ]
+          ],
+          "vol": [
+            [
+              1000.0,
+              null,
+              5.5
+            ],
+            [
+              null,
+              2000.0,
+              -0.0
+            ],
+            [
+              1e-300,
+              3.0,
+              null
+            ]
+          ]
+        }
+      },
+      "expect": {
+        "error": "StorageError"
+      }
+    },
+    {
+      "op": "check",
+      "table": "lake.prices",
+      "expect": {
+        "data_objects": 0,
+        "matrix": {
+          "times": [
+            "2026-01-30",
+            "2026-01-31",
+            "2026-02-02"
+          ],
+          "keys": [
+            10
+          ],
+          "fields": {
+            "px": [
+              [
+                null
+              ],
+              [
+                null
+              ],
+              [
+                null
+              ]
+            ],
+            "vol": [
+              [
+                null
+              ],
+              [
+                null
+              ],
+              [
+                null
+              ]
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "write_matrix",
+      "table": "lake.prices",
+      "matrix": {
+        "times": [
+          "2026-01-30",
+          "2026-01-31",
+          "2026-02-02"
+        ],
+        "keys": [
+          10,
+          20,
+          30
+        ],
+        "fields": {
+          "px": [
+            [
+              101.25,
+              99.5,
+              7.01
+            ],
+            [
+              101.5,
+              null,
+              7.02
+            ],
+            [
+              102.0,
+              98.75,
+              null
+            ]
+          ],
+          "vol": [
+            [
+              1000.0,
+              null,
+              5.5
+            ],
+            [
+              null,
+              2000.0,
+              -0.0
+            ],
+            [
+              1e-300,
+              3.0,
+              null
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "op": "check",
+      "table": "lake.prices",
+      "expect": {
+        "matrix": {
+          "times": [
+            "2026-01-30",
+            "2026-01-31",
+            "2026-02-02"
+          ],
+          "keys": [
+            10,
+            20,
+            30
+          ],
+          "fields": {
+            "px": [
+              [
+                101.25,
+                99.5,
+                7.01
+              ],
+              [
+                101.5,
+                null,
+                7.02
+              ],
+              [
+                102.0,
+                98.75,
+                null
+              ]
+            ],
+            "vol": [
+              [
+                1000.0,
+                null,
+                5.5
+              ],
+              [
+                null,
+                2000.0,
+                -0.0
+              ],
+              [
+                1e-300,
+                3.0,
+                null
+              ]
+            ]
+          }
+        },
+        "data_objects": 2
+      }
+    }
+  ]
+}

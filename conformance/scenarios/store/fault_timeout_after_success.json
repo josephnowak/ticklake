@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "name": "fault_timeout_after_success",
+  "component": "store",
+  "description": "A create whose response is lost: the caller sees UnknownOutcome, but the object exists.",
+  "requires": [
+    "faults"
+  ],
+  "steps": [
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "timeout_after_success",
+        "op": "put_if_absent"
+      }
+    },
+    {
+      "op": "put_if_absent",
+      "key": "v1",
+      "data": "mine",
+      "expect": {
+        "error": "UnknownOutcome"
+      }
+    },
+    {
+      "op": "get",
+      "key": "v1",
+      "expect": {
+        "data": "mine"
+      }
+    },
+    {
+      "op": "put_if_absent",
+      "key": "v1",
+      "data": "retry",
+      "expect": {
+        "error": "PreconditionFailed"
+      }
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "timeout_after_success",
+        "op": "get"
+      }
+    },
+    {
+      "op": "get",
+      "key": "v1",
+      "expect": {
+        "error": "StorageError"
+      }
+    }
+  ]
+}

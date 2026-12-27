@@ -1,0 +1,175 @@
+{
+  "format": 1,
+  "name": "cluster_table_typed_fields",
+  "component": "writer",
+  "description": "A table with a cluster column and typed fields: rows sorted by (cluster, key, time), fixed-point aggregates in real values, a series' cluster fixed.",
+  "steps": [
+    {
+      "op": "create",
+      "spec": {
+        "table": "lake.opts",
+        "cluster_name": "cluster",
+        "fields": [
+          {
+            "name": "px",
+            "type": "fixed",
+            "scale": 64
+          },
+          {
+            "name": "size",
+            "type": "long"
+          },
+          {
+            "name": "side",
+            "type": "string"
+          }
+        ],
+        "derived": [
+          {
+            "table": "lake.opt_bars",
+            "interval_us": 60000000,
+            "aggregates": [
+              {
+                "output": "close",
+                "kind": "last",
+                "column": "px"
+              },
+              {
+                "output": "volume",
+                "kind": "sum",
+                "column": "size"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "op": "open",
+      "log": true
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 1,
+      "rows": [
+        [
+          9,
+          7,
+          "2026-01-01T00:00:10",
+          640,
+          5,
+          "buy"
+        ],
+        [
+          1,
+          8,
+          "2026-01-01T00:00:20",
+          64,
+          2,
+          "sell"
+        ],
+        [
+          1,
+          8,
+          "2026-01-01T00:00:30",
+          96,
+          3,
+          "buy"
+        ]
+      ],
+      "expect": {
+        "ack": {
+          "durable": true
+        }
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 2,
+      "rows": [
+        [
+          2,
+          7,
+          "2026-01-01T00:00:40",
+          1,
+          1,
+          "buy"
+        ]
+      ],
+      "expect": {
+        "error": "InvalidRequest"
+      }
+    },
+    {
+      "op": "flush"
+    },
+    {
+      "op": "compact"
+    },
+    {
+      "op": "check",
+      "expect": {
+        "ticks": [
+          [
+            1,
+            8,
+            "2026-01-01T00:00:20",
+            64,
+            2,
+            "sell",
+            2
+          ],
+          [
+            1,
+            8,
+            "2026-01-01T00:00:30",
+            96,
+            3,
+            "buy",
+            3
+          ],
+          [
+            9,
+            7,
+            "2026-01-01T00:00:10",
+            640,
+            5,
+            "buy",
+            1
+          ]
+        ],
+        "bars": [
+          [
+            1,
+            8,
+            "2026-01-01T00:00:00",
+            1.5,
+            5.0,
+            3
+          ],
+          [
+            9,
+            7,
+            "2026-01-01T00:00:00",
+            10.0,
+            5.0,
+            1
+          ]
+        ],
+        "manifest": {
+          "l0": 0,
+          "l1": 2,
+          "producers": {
+            "p1": {
+              "epoch": 0,
+              "seq": 1
+            }
+          },
+          "next_seq": 4
+        }
+      }
+    }
+  ]
+}

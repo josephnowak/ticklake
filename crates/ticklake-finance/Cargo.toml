@@ -1,0 +1,29 @@
+[package]
+name = "ticklake-finance"
+description = "A part of Ticklake. Joins by time, trading sessions, corporate actions and order books on Arrow data"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+# Its tests are in one binary under `tests/`.
+[lib]
+test = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ticklake-core.workspace = true
+ticklake-iceberg.workspace = true
+ticklake-table.workspace = true
+arrow-array.workspace = true
+arrow-schema.workspace = true
+arrow-select.workspace = true
+chrono = { version = "0.4", default-features = false }
+chrono-tz = { version = "0.10", default-features = false }
+iceberg.workspace = true
+serde.workspace = true

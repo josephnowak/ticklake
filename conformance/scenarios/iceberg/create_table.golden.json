@@ -1,0 +1,69 @@
+{
+  "current-entries": [],
+  "metadata": {
+    "current-schema-id": 0,
+    "default-sort-order-id": 0,
+    "default-spec-id": 0,
+    "format-version": 2,
+    "last-column-id": 3,
+    "last-partition-id": 1000,
+    "last-sequence-number": 0,
+    "last-updated-ms": "<time>",
+    "location": "<table>",
+    "metadata-log": [],
+    "partition-specs": [
+      {
+        "fields": [
+          {
+            "field-id": 1000,
+            "name": "date_day",
+            "source-id": 2,
+            "transform": "day"
+          }
+        ],
+        "spec-id": 0
+      }
+    ],
+    "partition-statistics": [],
+    "properties": {},
+    "refs": {},
+    "schemas": [
+      {
+        "fields": [
+          {
+            "id": 1,
+            "name": "key",
+            "required": true,
+            "type": "long"
+          },
+          {
+            "id": 2,
+            "name": "date",
+            "required": true,
+            "type": "date"
+          },
+          {
+            "id": 3,
+            "name": "price",
+            "required": false,
+            "type": "long"
+          }
+        ],
+        "identifier-field-ids": [],
+        "schema-id": 0,
+        "type": "struct"
+      }
+    ],
+    "snapshot-log": [],
+    "snapshots": [],
+    "sort-orders": [
+      {
+        "fields": [],
+        "order-id": 0
+      }
+    ],
+    "statistics": [],
+    "table-uuid": "<uuid>"
+  },
+  "version": 1
+}

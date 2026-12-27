@@ -1,0 +1,194 @@
+{
+  "format": 1,
+  "name": "multipart_crash_between_parts",
+  "component": "writer",
+  "description": "A crash between the parts of an L0 upload leaves an invisible incomplete upload; the log replays the rows and the next flush writes them once.",
+  "requires": [
+    "faults"
+  ],
+  "steps": [
+    {
+      "op": "create",
+      "spec": {
+        "table": "lake.ticks",
+        "fields": [
+          "px",
+          "qty"
+        ],
+        "derived": [
+          {
+            "table": "lake.bars",
+            "interval_us": 60000000,
+            "aggregates": [
+              {
+                "output": "n",
+                "kind": "count",
+                "column": "px"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "op": "open",
+      "log": true,
+      "config": {
+        "part_bytes": 256,
+        "l1_min_objects": 100,
+        "seq_block": 10
+      }
+    },
+    {
+      "op": "ingest",
+      "producer": "p1",
+      "sequence": 1,
+      "rows": [
+        [
+          1,
+          "2026-01-01T00:00:10",
+          10.0,
+          1.0
+        ],
+        [
+          2,
+          "2026-01-01T00:00:20",
+          11.0,
+          2.0
+        ],
+        [
+          3,
+          "2026-01-01T00:00:30",
+          12.0,
+          1.0
+        ]
+      ],
+      "expect": {
+        "ack": {
+          "durable": true
+        }
+      }
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "crash_before",
+        "op": "upload_part",
+        "skip": 1,
+        "key_prefix": "writers/w1/l0/"
+      }
+    },
+    {
+      "op": "flush",
+      "expect": {
+        "error": "SimulatedCrash"
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "uploads": 1
+      }
+    },
+    {
+      "op": "crash"
+    },
+    {
+      "op": "open",
+      "log": true,
+      "config": {
+        "part_bytes": 256,
+        "l1_min_objects": 100,
+        "seq_block": 10
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "ticks": [
+          [
+            1,
+            "2026-01-01T00:00:10",
+            10.0,
+            1.0,
+            1
+          ],
+          [
+            2,
+            "2026-01-01T00:00:20",
+            11.0,
+            2.0,
+            2
+          ],
+          [
+            3,
+            "2026-01-01T00:00:30",
+            12.0,
+            1.0,
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "manifest": {
+          "l0": 0
+        }
+      }
+    },
+    {
+      "op": "flush"
+    },
+    {
+      "op": "check",
+      "expect": {
+        "manifest": {
+          "l0": 1,
+          "producers": {
+            "p1": {
+              "epoch": 0,
+              "seq": 1
+            }
+          },
+          "next_seq": 11
+        }
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "ticks": [
+          [
+            1,
+            "2026-01-01T00:00:10",
+            10.0,
+            1.0,
+            1
+          ],
+          [
+            2,
+            "2026-01-01T00:00:20",
+            11.0,
+            2.0,
+            2
+          ],
+          [
+            3,
+            "2026-01-01T00:00:30",
+            12.0,
+            1.0,
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "op": "check",
+      "expect": {
+        "uploads": 1
+      }
+    }
+  ]
+}

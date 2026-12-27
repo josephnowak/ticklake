@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "name": "fault_duplicate",
+  "component": "store",
+  "description": "A transport retry of a create: the caller sees PreconditionFailed for its own write.",
+  "requires": [
+    "faults"
+  ],
+  "steps": [
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "duplicate",
+        "op": "put_if_absent"
+      }
+    },
+    {
+      "op": "put_if_absent",
+      "key": "v1",
+      "data": "mine",
+      "expect": {
+        "error": "PreconditionFailed"
+      }
+    },
+    {
+      "op": "get",
+      "key": "v1",
+      "expect": {
+        "data": "mine"
+      }
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "duplicate",
+        "op": "put"
+      }
+    },
+    {
+      "op": "put",
+      "key": "plain",
+      "data": "twice",
+      "expect": {
+        "size": 5
+      }
+    },
+    {
+      "op": "get",
+      "key": "plain",
+      "expect": {
+        "data": "twice"
+      }
+    }
+  ]
+}

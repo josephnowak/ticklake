@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "name": "put_if_match_missing",
+  "component": "store",
+  "description": "If-Match on a missing key fails, even after the key was deleted.",
+  "steps": [
+    {
+      "op": "put_if_match",
+      "key": "nothing",
+      "data": "x",
+      "etag": "\"00000000000000000000000000000000\"",
+      "expect": {
+        "error": "PreconditionFailed"
+      }
+    },
+    {
+      "op": "put",
+      "key": "gone",
+      "data": "x",
+      "save": "e1"
+    },
+    {
+      "op": "delete",
+      "key": "gone"
+    },
+    {
+      "op": "put_if_match",
+      "key": "gone",
+      "data": "y",
+      "etag_ref": "e1",
+      "expect": {
+        "error": "PreconditionFailed"
+      }
+    },
+    {
+      "op": "get",
+      "key": "gone",
+      "expect": {
+        "error": "NotFound"
+      }
+    }
+  ]
+}

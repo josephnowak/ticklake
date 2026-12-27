@@ -1,0 +1,18 @@
+# Tool configuration for the Python code of the repository.
+
+[tool.ruff]
+target-version = "py314"
+# The guide is laid out by hand, and its code runs as a test.
+extend-exclude = ["benchmarks", "docs/guide-python.md"]
+
+[tool.ruff.lint]
+select = ["B", "F", "E", "W", "TID", "I", "UP", "T20", "RUF", "SIM"]
+# E501: line length is left to the formatter; E731: lambda assignment is fine.
+ignore = ["E501", "E731", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tools/**" = ["T201"]
+"**/tests/**" = ["T201"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"

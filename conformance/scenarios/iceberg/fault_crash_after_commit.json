@@ -1,0 +1,133 @@
+{
+  "format": 1,
+  "name": "fault_crash_after_commit",
+  "component": "iceberg",
+  "description": "A crash right after the metadata write: the commit stands and the next one builds on it.",
+  "requires": [
+    "faults"
+  ],
+  "steps": [
+    {
+      "op": "create_namespace",
+      "namespace": "lake"
+    },
+    {
+      "op": "create_table",
+      "table": "lake.ticks",
+      "schema": {
+        "type": "struct",
+        "schema-id": 0,
+        "fields": [
+          {
+            "id": 1,
+            "name": "key",
+            "type": "long",
+            "required": true
+          },
+          {
+            "id": 2,
+            "name": "date",
+            "type": "date",
+            "required": true
+          },
+          {
+            "id": 3,
+            "name": "price",
+            "type": "long",
+            "required": false
+          }
+        ]
+      },
+      "partition_spec": {
+        "spec-id": 0,
+        "fields": [
+          {
+            "source-id": 2,
+            "field-id": 1000,
+            "transform": "day",
+            "name": "date_day"
+          }
+        ]
+      }
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "crash_after",
+        "op": "put_if_absent",
+        "key_prefix": "lake/ticks/metadata/v2.metadata.json"
+      }
+    },
+    {
+      "op": "fast_append",
+      "table": "lake.ticks",
+      "files": [
+        {
+          "path": "data/a.parquet",
+          "record_count": 10,
+          "file_size_bytes": 1000,
+          "partition": {
+            "date_day": 20455
+          }
+        }
+      ],
+      "watermarks": {
+        "w1": 1
+      },
+      "expect": {
+        "error": "SimulatedCrash"
+      }
+    },
+    {
+      "op": "read_object",
+      "key": "lake/ticks/metadata/version-hint.text",
+      "expect": {
+        "data": "1"
+      }
+    },
+    {
+      "op": "check",
+      "table": "lake.ticks",
+      "expect": {
+        "version": 2,
+        "files": [
+          "data/a.parquet"
+        ],
+        "watermarks": {
+          "w1": 1
+        }
+      }
+    },
+    {
+      "op": "fast_append",
+      "table": "lake.ticks",
+      "files": [
+        {
+          "path": "data/b.parquet",
+          "record_count": 10,
+          "file_size_bytes": 1000,
+          "partition": {
+            "date_day": 20455
+          }
+        }
+      ],
+      "watermarks": {
+        "w1": 2
+      }
+    },
+    {
+      "op": "check",
+      "table": "lake.ticks",
+      "expect": {
+        "version": 3,
+        "files": [
+          "data/a.parquet",
+          "data/b.parquet"
+        ],
+        "watermarks": {
+          "w1": 2
+        }
+      }
+    }
+  ]
+}

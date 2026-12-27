@@ -1,0 +1,141 @@
+{
+  "format": 1,
+  "name": "date_major_daily",
+  "component": "bulk",
+  "description": "Daily partitions, (date, key) order, only cells with data; string keys; two rows per file.",
+  "steps": [
+    {
+      "op": "create_namespace",
+      "namespace": "lake"
+    },
+    {
+      "op": "create_matrix_table",
+      "table": "lake.prices",
+      "axis-layout": {
+        "key-type": "string",
+        "key-name": "quote",
+        "partition": "day",
+        "order": "date-major",
+        "max-rows-per-file": 2
+      },
+      "fields": [
+        {
+          "name": "px",
+          "type": "decimal",
+          "digits": 2
+        },
+        {
+          "name": "vol"
+        }
+      ]
+    },
+    {
+      "op": "write_matrix",
+      "table": "lake.prices",
+      "matrix": {
+        "times": [
+          "2026-01-30",
+          "2026-01-31",
+          "2026-02-02"
+        ],
+        "keys": [
+          "c",
+          "a",
+          "b"
+        ],
+        "fields": {
+          "px": [
+            [
+              101.25,
+              99.5,
+              7.01
+            ],
+            [
+              101.5,
+              null,
+              7.02
+            ],
+            [
+              102.0,
+              98.75,
+              null
+            ]
+          ],
+          "vol": [
+            [
+              1000.0,
+              null,
+              5.5
+            ],
+            [
+              null,
+              2000.0,
+              -0.0
+            ],
+            [
+              1e-300,
+              3.0,
+              null
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "op": "check",
+      "table": "lake.prices",
+      "expect": {
+        "matrix": {
+          "times": [
+            "2026-01-30",
+            "2026-01-31",
+            "2026-02-02"
+          ],
+          "keys": [
+            "c",
+            "a",
+            "b"
+          ],
+          "fields": {
+            "px": [
+              [
+                101.25,
+                99.5,
+                7.01
+              ],
+              [
+                101.5,
+                null,
+                7.02
+              ],
+              [
+                102.0,
+                98.75,
+                null
+              ]
+            ],
+            "vol": [
+              [
+                1000.0,
+                null,
+                5.5
+              ],
+              [
+                null,
+                2000.0,
+                -0.0
+              ],
+              [
+                1e-300,
+                3.0,
+                null
+              ]
+            ]
+          }
+        },
+        "golden": "date_major_daily.golden.json",
+        "data_objects": 5
+      }
+    }
+  ]
+}

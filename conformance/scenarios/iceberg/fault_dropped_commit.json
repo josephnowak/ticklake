@@ -1,0 +1,90 @@
+{
+  "format": 1,
+  "name": "fault_dropped_commit",
+  "component": "iceberg",
+  "description": "A dropped commit did not apply; the retry commits once.",
+  "requires": [
+    "faults"
+  ],
+  "steps": [
+    {
+      "op": "create_namespace",
+      "namespace": "lake"
+    },
+    {
+      "op": "create_table",
+      "table": "lake.ticks",
+      "schema": {
+        "type": "struct",
+        "schema-id": 0,
+        "fields": [
+          {
+            "id": 1,
+            "name": "key",
+            "type": "long",
+            "required": true
+          },
+          {
+            "id": 2,
+            "name": "date",
+            "type": "date",
+            "required": true
+          },
+          {
+            "id": 3,
+            "name": "price",
+            "type": "long",
+            "required": false
+          }
+        ]
+      },
+      "partition_spec": {
+        "spec-id": 0,
+        "fields": [
+          {
+            "source-id": 2,
+            "field-id": 1000,
+            "transform": "day",
+            "name": "date_day"
+          }
+        ]
+      }
+    },
+    {
+      "op": "inject",
+      "fault": {
+        "kind": "drop",
+        "op": "put_if_absent",
+        "key_prefix": "lake/ticks/metadata/v2.metadata.json"
+      }
+    },
+    {
+      "op": "fast_append",
+      "table": "lake.ticks",
+      "files": [
+        {
+          "path": "data/a.parquet",
+          "record_count": 10,
+          "file_size_bytes": 1000,
+          "partition": {
+            "date_day": 20455
+          }
+        }
+      ],
+      "watermarks": {
+        "w1": 1
+      }
+    },
+    {
+      "op": "check",
+      "table": "lake.ticks",
+      "expect": {
+        "version": 2,
+        "files": [
+          "data/a.parquet"
+        ],
+        "golden": "single_append.golden.json"
+      }
+    }
+  ]
+}
