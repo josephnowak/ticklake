@@ -323,6 +323,26 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// The directory may be one that somebody uses for other things, too.
+    #[tokio::test]
+    async fn only_its_own_files_are_deleted() {
+        let memory = MemoryStore::new();
+        let root = std::env::temp_dir().join(crate::random_id().unwrap());
+        fs::create_dir_all(root.join("photos")).unwrap();
+        fs::create_dir_all(root.join("ab")).unwrap();
+        let others = [root.join("photos/cat.jpg"), root.join("ab/notes.txt")];
+        others.iter().for_each(|path| fs::write(path, vec![1; 3 * BLOCK as usize]).unwrap());
+        let disk = Some((root.clone(), 2 * BLOCK));
+        let store = CachedStore::new(Arc::new(memory.clone()), CacheLimits { memory_bytes: 0, disk });
+        for name in 0..6 {
+            let key = format!("t/data/{name}.parquet");
+            memory.put(&key, vec![name; BLOCK as usize].into(), Condition::Always).await.unwrap();
+            store.get_range(&key, 0..BLOCK).await.unwrap();
+        }
+        assert!(others.iter().all(|path| path.exists()), "files of somebody else are gone");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn what_changes_is_never_kept() {
         let memory = MemoryStore::new();

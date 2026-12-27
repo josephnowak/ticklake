@@ -316,6 +316,30 @@ async fn a_log_brings_back_what_was_received() {
     assert_eq!(numbers(&client.read(TABLE, &Lookup::default()).await.unwrap()), (0..1000).collect::<Vec<_>>());
 }
 
+/// If the disk of the log fails, a row that was confirmed is not lost all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_is_confirmed_that_the_log_does_not_have() {
+    let lake = Lake::new();
+    let client = lake.client(None).await;
+    lake.table(&client).await;
+    let node = lake.node("a", true, None).await;
+    let mut producer = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
+    producer.write(&rows(0..100)).await.unwrap();
+    // The next rows need a new file, and there is none to be had.
+    producer.flush().await.unwrap();
+    let own = std::fs::read_dir(lake.directory.join("a")).unwrap().next().unwrap().unwrap().path();
+    let life = std::fs::read_dir(own).unwrap().next().unwrap().unwrap().path();
+    std::fs::remove_dir_all(&life).unwrap();
+    std::fs::write(&life, "no directory").unwrap();
+    producer.write(&rows(100..200)).await.unwrap();
+    // The producer and the node die together, so nobody else has them.
+    drop(producer);
+    drop(node);
+    std::fs::remove_file(&life).unwrap();
+    let _again = lake.node("a", true, None).await;
+    assert_eq!(numbers(&client.read(TABLE, &Lookup::default()).await.unwrap()), (0..200).collect::<Vec<_>>());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn strangers_get_no_answer() {
     let lake = Lake::new();
