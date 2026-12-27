@@ -618,3 +618,49 @@ async fn the_last_revision_counts() {
     assert_eq!(stored.iter().flat_map(prices).collect::<Vec<_>>(), [revision; 20]);
     node.node.stop().await.unwrap();
 }
+
+/// What the first page of the documentation shows, with several keys, times of all kinds, and what cannot work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scan_is_narrowed_step_by_step() {
+    let own = lake().await;
+    let lake = ticklake::Lake::open(&own.url).await.unwrap();
+    let columns = ticklake::table::arrow_schema(&schema()).unwrap();
+    let spec = TableSpec::new(&["symbol"], &[], Some("time"));
+    let table = lake.create_table("market.ticks", &spec, &columns).await.unwrap();
+    let hour = 3_600_000_000;
+    let of = |hours: std::ops::Range<i64>| -> Vec<_> {
+        hours.flat_map(|at| (1..=3).map(move |symbol| (symbol, at * hour, (symbol * 100 + at) as f64, None))).collect()
+    };
+    table.write(&ticks(&of(0..24))).await.unwrap();
+    let node = lake.serve("a").await.unwrap();
+    let mut feed = table.producer("feed").await.unwrap();
+    feed.write(&ticks(&of(24..48))).await.unwrap();
+    feed.receive().await.unwrap();
+
+    let count = async |scan: ticklake::TableScan| {
+        scan.collect().await.unwrap().iter().map(RecordBatch::num_rows).sum::<usize>()
+    };
+    let scan = || table.scan();
+    assert_eq!(count(scan()).await, 3 * 48);
+    assert_eq!(count(scan().with("symbol", [1, 3])).await, 2 * 48);
+    assert_eq!(count(scan().with("symbol", [1, 3]).with("symbol", [3, 2])).await, 48, "both must hold");
+    assert_eq!(count(scan().with("symbol", Vec::<i64>::new())).await, 0, "none of them");
+    assert_eq!(count(scan().between("1970-01-01T23:00:00Z", "1970-01-02T01:00:00Z")).await, 3 * 2);
+    assert_eq!(count(scan().from(47 * hour)).await, 3);
+    let later = std::time::UNIX_EPOCH + Duration::from_secs(3600);
+    assert_eq!(count(scan().with("symbol", [2]).until(later)).await, 1);
+    let rows = scan().with("symbol", [2]).columns(["price"]).collect().await.unwrap();
+    assert!(rows.iter().all(|rows| rows.num_columns() == 1));
+    assert_eq!(scan().with("symbol", [1, 2]).last().await.unwrap().num_rows(), 2);
+    assert!(matches!(scan().with("price", [1]).collect().await, Err(Error::InvalidRequest(_))));
+    assert!(matches!(scan().from("soon").collect().await, Err(Error::InvalidRequest(_))));
+    assert!(matches!(scan().columns(["price"]).subscribe(Start::default()).await, Err(Error::InvalidRequest(_))));
+
+    let mut live = scan().with("symbol", [2]).subscribe(Start { history: true, ..Start::default() }).await.unwrap();
+    let mut found = 0;
+    while found < 48 {
+        found += live.next(Duration::from_secs(20)).await.unwrap().expect("the rows of now").num_rows();
+    }
+    assert_eq!(found, 48);
+    node.stop().await.unwrap();
+}

@@ -96,7 +96,8 @@ impl Drop for Running {
     }
 }
 
-pub async fn serve(client: Client, settings: Settings) -> Result<Running> {
+pub async fn serve(lake: impl Into<Client>, settings: Settings) -> Result<Running> {
+    let client = lake.into();
     let failed = |error: std::io::Error| Error::invalid(format!("{}: {error}", settings.bind));
     let listener = TcpListener::bind(&settings.bind).await.map_err(failed)?;
     let address = listener.local_addr().map_err(failed)?;

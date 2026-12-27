@@ -52,8 +52,9 @@ pub struct Sql {
 }
 
 impl Sql {
-    pub fn new(client: Client) -> Self {
-        Self { client, runtime: Arc::default() }
+    /// Of a `ticklake::Lake`, or a client of one.
+    pub fn new(lake: impl Into<Client>) -> Self {
+        Self { client: lake.into(), runtime: Arc::default() }
     }
 
     pub fn client(&self) -> &Client {

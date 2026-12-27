@@ -4411,6 +4411,7 @@ name = "ticklake"
 version = "0.1.0"
 dependencies = [
  "arrow-array",
+ "arrow-cast",
  "arrow-schema",
  "arrow-select",
  "async-trait",

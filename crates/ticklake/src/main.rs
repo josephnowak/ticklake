@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ticklake::core::{Error, Result};
-use ticklake::{Grant, Rights, Serve, connect, open_store, own_identity, serve, share, show_log, without_secret};
+use ticklake::{Grant, Lake, Serve, open_store, own_identity, serve, share, show_log, without_secret};
 
 const USAGE: &str = "usage:
   ticklake node --store URL --name NAME [--bind HOST:PORT] [--advertise HOST:PORT] [--log DIRECTORY | --no-log]
@@ -98,11 +98,11 @@ async fn run() -> Result<()> {
         "status" => status(&Options::parse(args, &[], &["store"])?).await,
         "promote" => {
             let options = Options::parse(args, &[], &["store", "table"])?;
-            connect(options.need("store")?).await?.promote(options.need("table")?).await
+            Lake::open(options.need("store")?).await?.client().promote(options.need("table")?).await
         }
         "maintain" => {
             let options = Options::parse(args, &[], &["store", "table"])?;
-            connect(options.need("store")?).await?.maintain(options.need("table")?).await
+            Lake::open(options.need("store")?).await?.client().maintain(options.need("table")?).await
         }
         "gateway" => gateway(&Options::parse(args, &[], &["store", "name", "bind", "namespace"])?).await,
         "grant" => {
@@ -113,8 +113,8 @@ async fn run() -> Result<()> {
                 admin: options.has("admin"),
                 ..Grant::default()
             };
-            let store = open_store(options.need("store")?).await?;
-            let identity = Rights::grant(&store, options.need("name")?, grant).await?;
+            let lake = Lake::open(options.need("store")?).await?;
+            let identity = lake.grant(options.need("name")?, grant).await?;
             println!("TICKLAKE_IDENTITY={}:{}", identity.name, identity.key);
             Ok(())
         }
@@ -172,14 +172,14 @@ async fn node(options: &Options) -> Result<()> {
 }
 
 async fn gateway(options: &Options) -> Result<()> {
-    let client = connect(options.need("store")?).await?;
+    let lake = Lake::open(options.need("store")?).await?;
     let mut settings = ticklake_gateway::Settings::new(options.get("bind").unwrap_or("127.0.0.1:8086"));
     settings.producer = options.need("name")?.into();
     settings.token = std::env::var("TICKLAKE_TOKEN").ok().filter(|token| !token.is_empty());
     if let Some(namespace) = options.get("namespace") {
         settings.namespace = namespace.into();
     }
-    let running = ticklake_gateway::serve(client, settings).await?;
+    let running = ticklake_gateway::serve(lake, settings).await?;
     println!("the gateway listens at http://{}", running.address);
     interrupted().await;
     Ok(())
@@ -201,7 +201,7 @@ async fn interrupted() {
 }
 
 async fn status(options: &Options) -> Result<()> {
-    let nodes = connect(options.need("store")?).await?.nodes().await?;
+    let nodes = Lake::open(options.need("store")?).await?.client().nodes().await?;
     if nodes.is_empty() {
         println!("no nodes");
     }

@@ -5,7 +5,7 @@ server for Arrow Flight SQL (ADBC and JDBC).
 
 ```rust,no_run
 # async fn example() -> ticklake::Result<()> {
-let lake = ticklake::connect("s3://bucket/lake").await?;
+let lake = ticklake::Lake::open("s3://bucket/lake").await?;
 let sql = ticklake_sql::Sql::new(lake);
 let (schema, rows) = sql.query("SELECT symbol, max(price) FROM market.trades GROUP BY symbol").await?;
 # Ok(())
