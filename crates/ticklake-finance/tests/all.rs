@@ -14,7 +14,7 @@ use ticklake_finance::{
     Adjust, Asof, Change, Direction, OrderBook, Rules, Sessions, Side, WindowJoin, adjust, asof_join, dividend_factors,
     split_factors, window_join,
 };
-use ticklake_table::Measure;
+use ticklake_table::col;
 
 type Row = (Option<i64>, i64, f64);
 
@@ -110,8 +110,9 @@ fn window_joins_agree_with_their_definition() {
             window: (low, low + rng.below(15) as i64),
             prevailing: rng.below(2) == 0,
         };
-        let name = |name: &str, measure: fn(String) -> Measure| (name.to_owned(), measure("quote".into()));
-        let measures = [name("n", Measure::Count), name("most", Measure::Max), name("last", Measure::Last)];
+        let quote = || col("quote");
+        let measures = [("n", quote().count()), ("most", quote().max()), ("last", quote().last())];
+        let measures = measures.map(|(name, measure)| (name.to_owned(), measure));
         let found = window_join(&frame(&left, "price"), &frame(&right, "quote"), &how, &measures).unwrap();
         for (at, &(symbol, time, _)) in left.iter().enumerate() {
             let mut own: Vec<&Row> = right.iter().filter(|row| symbol.is_some() && row.0 == symbol).collect();
@@ -199,8 +200,7 @@ fn bars_of_sessions_start_at_the_open() {
     .map(|(after, value)| (Some(1), session.open + after, value))
     .to_vec();
     let rows = frame(&rows, "price");
-    let measures =
-        [("sum".to_owned(), Measure::Sum("price".into())), ("open".to_owned(), Measure::First("price".into()))];
+    let measures = [("sum".to_owned(), col("price").sum()), ("open".to_owned(), col("price").first())];
     let by = ["symbol".to_owned()];
     let bars = |every, close| sessions.bars(&rows, &by, &measures, every, "time", close).unwrap();
     let starts = |bars: &RecordBatch| -> Vec<i64> {

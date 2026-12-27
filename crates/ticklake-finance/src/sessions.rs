@@ -181,7 +181,8 @@ impl Sessions {
         for group in groups.values_mut() {
             group.sort_by_key(|&row| (instants[row], row));
         }
-        let prepared = measures.iter().map(|(_, measure)| Prepared::new(rows, measure)).collect::<Result<Vec<_>>>()?;
+        let prepared = Prepared::new(rows, measures)?;
+        let values = groups.values().map(|group| prepared.over(group, &instants)).collect::<Result<Vec<_>>>()?;
         // The first row of each group has its key.
         let first = take_rows(rows, groups.values().map(|group| group[0]))?;
         let mut fields = Vec::new();
@@ -195,10 +196,9 @@ impl Sessions {
         let kind = get(rows, on)?.data_type().clone();
         columns.push(time_array(&kind, groups.keys().map(|(_, start, _)| start * per_micro).collect())?);
         fields.push(Field::new(on, kind, false));
-        for ((name, _), prepared) in measures.iter().zip(&prepared) {
-            let values = groups.values().map(|group| prepared.over(group, &instants)).collect::<Result<Vec<_>>>()?;
+        for (at, (name, _)) in measures.iter().enumerate() {
             fields.push(Field::new(name, DataType::Float64, true));
-            columns.push(Arc::new(Float64Array::from(values)));
+            columns.push(Arc::new(values.iter().map(|values| values[at]).collect::<Float64Array>()));
         }
         RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).map_err(arrow)
     }

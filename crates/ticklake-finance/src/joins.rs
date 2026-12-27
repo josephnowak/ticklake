@@ -175,7 +175,7 @@ pub fn window_join(
     }
     let (left_times, right_times) = (times(left, &how.on)?, times(right, time)?);
     let groups: HashMap<Key, Vec<usize>> = sorted_groups(right, &how.by, &right_times)?;
-    let prepared = measures.iter().map(|(_, measure)| Prepared::new(right, measure)).collect::<Result<Vec<_>>>()?;
+    let prepared = Prepared::new(right, measures)?;
     let mut found: Vec<Vec<Option<f64>>> = vec![Vec::with_capacity(left.num_rows()); measures.len()];
     let empty = Vec::new();
     for (row, key) in keys(left, &how.by)?.into_iter().enumerate() {
@@ -188,8 +188,8 @@ pub fn window_join(
             opening = opening.saturating_sub(1);
         }
         let inside = &group[opening.min(closing)..closing];
-        for (found, prepared) in found.iter_mut().zip(&prepared) {
-            found.push(prepared.over(inside, &right_times)?);
+        for (found, value) in found.iter_mut().zip(prepared.over(inside, &right_times)?) {
+            found.push(value);
         }
     }
     let mut fields: Vec<_> = left.schema().fields().iter().cloned().collect();

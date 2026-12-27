@@ -1,6 +1,6 @@
 //! Bars: rows of a table, summed up by series and time bucket.
 //!
-//! `Bars::sum` does it for any rows. A table of bars is kept up to date from the files that came to its source
+//! `SeriesTable::aggregate` does it for any rows. A table of bars is kept up to date from the files that came to its source
 //! since the last time (`SeriesTable::update_bars`): the buckets that they touch are computed again from all
 //! rows of the source, and take the place of the old ones. So late rows need nothing special, and no node keeps
 //! the state of a bar. A bucket whose rows were all taken out of the source by a replace keeps its bar.
@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use arrow_array::{Array, ArrayRef, Float64Array, Int64Array, RecordBatch, StringArray};
+use arrow_buffer::ScalarBuffer;
 use arrow_ord::partition::partition;
 use iceberg::spec::{NestedField, PrimitiveType, Schema, Transform, Type};
 use iceberg::table::Table;
@@ -17,54 +18,17 @@ use ticklake_core::{Component, Error, Result, SeriesKey};
 use ticklake_iceberg::{Change, Committed, Divide, LiveFile, foreign_commits, iceberg, ours, watermarks};
 
 use crate::encode::batch;
-use crate::functions::call_function;
 use crate::grid::time_at;
 use crate::matrix::{Codec, time_column};
+use crate::measure::{Kept, Measure, Program, State, col};
 use crate::series::{times_of, value};
 use crate::spec::{column, missing};
 use crate::tail::{Fresh, Tail, read_files};
 use crate::write::{arrow, newest};
 use crate::{Lookup, SeriesTable, TableSpec};
 
-/// What a field of a bar says of the rows in its bucket. Rows where the column is null do not count.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Measure {
-    First(String),
-    Last(String),
-    Min(String),
-    Max(String),
-    Sum(String),
-    /// The rows with a value.
-    Count(String),
-    /// The mean of the first column, weighed by the second: prices by sizes.
-    Weighted(String, String),
-    /// What a function of the user says: see `register_function`.
-    Custom {
-        function: String,
-        columns: Vec<String>,
-    },
-}
-
-impl Measure {
-    /// The columns that it looks at.
-    pub fn columns(&self) -> Vec<&str> {
-        match self {
-            Self::Custom { columns, .. } => columns.iter().map(String::as_str).collect(),
-            Self::First(name)
-            | Self::Last(name)
-            | Self::Min(name)
-            | Self::Max(name)
-            | Self::Sum(name)
-            | Self::Count(name) => {
-                vec![name]
-            }
-            Self::Weighted(name, by) => vec![name, by],
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A definition of bars. It is the same for bars that are computed now, kept by the nodes, or followed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bars {
     /// The length of a bucket in the unit of the time column. Buckets start at multiples of it since 1970.
@@ -83,46 +47,45 @@ pub const UPTO: &str = "source";
 /// The newest version of the map of nodes whose bars or rows are in.
 pub const MAP: &str = "map";
 
-/// What is known of one field in one bucket.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct State {
-    /// The time and order of the row that `value` is of, for the first and the last.
-    at: (i64, i64),
-    value: f64,
-    weight: f64,
-}
-
 type Bucket = (SeriesKey, i64);
 
-/// The rows of a bucket, for functions that need them all: the time and order, and the numbers.
-type Kept = Vec<((i64, i64), Vec<f64>)>;
-
 impl Bars {
-    /// Open, high, low and close of a price, the volume, and how many rows.
-    pub fn ohlcv(every: i64, price: &str, size: &str) -> Self {
-        let field = |name: &str, measure| (name.to_owned(), measure);
-        let price = || price.to_owned();
-        Self {
-            every,
-            measures: vec![
-                field("open", Measure::First(price())),
-                field("high", Measure::Max(price())),
-                field("low", Measure::Min(price())),
-                field("close", Measure::Last(price())),
-                field("volume", Measure::Sum(size.to_owned())),
-                field("count", Measure::Count(price())),
-            ],
-            order: None,
-        }
+    /// Bars without fields. `every` is in the unit of the time column.
+    pub fn new(every: i64) -> Self {
+        Self { every, measures: Vec::new(), order: None }
     }
 
-    pub(crate) fn check(&self, spec: &TableSpec, schema: &Schema) -> Result<()> {
-        let without = |(_, measure): &(String, Measure)| measure.columns().is_empty();
-        if self.every < 1 || self.measures.is_empty() || self.measures.iter().any(without) {
+    /// Add a field.
+    pub fn with(mut self, name: &str, measure: Measure) -> Self {
+        self.measures.push((name.into(), measure));
+        self
+    }
+
+    /// Order rows of the same time by an integer column.
+    pub fn order_by(mut self, column: &str) -> Self {
+        self.order = Some(column.into());
+        self
+    }
+
+    /// Open, high, low and close of a price, and the volume.
+    pub fn ohlcv(every: i64, price: &str, size: &str) -> Self {
+        Self::new(every)
+            .with("open", col(price).first())
+            .with("high", col(price).max())
+            .with("low", col(price).min())
+            .with("close", col(price).last())
+            .with("volume", col(size).sum())
+    }
+
+    /// What computes the fields.
+    pub(crate) fn program(&self, spec: &TableSpec, schema: &Schema) -> Result<Program> {
+        if self.every < 1 || self.measures.is_empty() {
             return Err(Error::invalid("bars need a length and a field"));
         }
-        if spec.time.is_none() {
-            return Err(Error::invalid("bars need a table with a time"));
+        let time = spec.time.as_deref().ok_or_else(|| Error::invalid("bars need a table with a time"))?;
+        let own = [spec.identity(), vec![time]].concat();
+        if let Some((name, _)) = self.measures.iter().find(|(name, _)| own.contains(&name.as_str())) {
+            return Err(Error::invalid(format!("a field cannot be {name:?}, which every bar has of its source")));
         }
         for name in self.measures.iter().flat_map(|(_, measure)| measure.columns()) {
             Codec::of(column(schema, name)?, name, spec)?;
@@ -132,7 +95,7 @@ impl Bars {
         {
             return Err(Error::invalid(format!("{order} orders rows, so it must be an integer")));
         }
-        Ok(())
+        Program::new(self.measures.iter().map(|(name, measure)| (name.as_str(), measure)))
     }
 
     /// The columns of the source that are needed.
@@ -172,6 +135,7 @@ impl Bars {
 
     pub(crate) fn rows(
         &self,
+        program: &Program,
         spec: &TableSpec,
         schema: &Schema,
         found: &BTreeMap<Bucket, Vec<Option<State>>>,
@@ -194,16 +158,11 @@ impl Bars {
         let kind = target.field_with_name(time).map_err(arrow)?.data_type();
         columns.push(time_column(kind, found.keys().map(|(_, bucket)| *bucket).collect())?);
         for (at, (_, measure)) in self.measures.iter().enumerate() {
-            let states = || found.values().map(|states| states[at]);
-            columns.push(match measure {
-                Measure::Count(_) => Arc::new(Int64Array::from_iter_values(
-                    states().map(|state| state.map_or(0, |state| state.value as i64)),
-                )),
-                Measure::Weighted(..) => {
-                    let mean = |state: State| (state.weight != 0.0).then_some(state.value / state.weight);
-                    Arc::new(states().map(|state| state.and_then(mean)).collect::<Float64Array>())
-                }
-                _ => Arc::new(states().map(|state| state.map(|state| state.value)).collect::<Float64Array>()),
+            let values = found.values().map(|states| program.value(at, states));
+            columns.push(if measure.is_count() {
+                Arc::new(Int64Array::from_iter_values(values.map(|value| value.unwrap_or(0.0) as i64)))
+            } else {
+                Arc::new(values.collect::<Float64Array>())
             });
         }
         batch(&Arc::new(target), columns)
@@ -221,9 +180,10 @@ impl Bars {
         }
         for (name, measure) in &self.measures {
             let id = fields.len() as i32 + 1;
-            fields.push(match measure {
-                Measure::Count(_) => NestedField::required(id, name, Type::Primitive(PrimitiveType::Long)),
-                _ => NestedField::optional(id, name, Type::Primitive(PrimitiveType::Double)),
+            fields.push(if measure.is_count() {
+                NestedField::required(id, name, Type::Primitive(PrimitiveType::Long))
+            } else {
+                NestedField::optional(id, name, Type::Primitive(PrimitiveType::Double))
             });
         }
         Schema::builder().with_fields(fields.into_iter().map(Arc::new)).build().map_err(ours)
@@ -234,32 +194,30 @@ impl Bars {
 pub(crate) struct Columns {
     pub(crate) times: Vec<i64>,
     pub(crate) order: Option<Vec<i64>>,
-    /// Of each measure, the numbers of its columns.
-    pub(crate) fields: Vec<Vec<Arc<Vec<f64>>>>,
+    /// The numbers of the inputs of the program.
+    pub(crate) inputs: Vec<ScalarBuffer<f64>>,
 }
 
 impl Columns {
-    pub(crate) fn of(bars: &Bars, spec: &TableSpec, schema: &Schema, rows: &RecordBatch) -> Result<Self> {
+    pub(crate) fn of(
+        bars: &Bars,
+        program: &Program,
+        spec: &TableSpec,
+        schema: &Schema,
+        rows: &RecordBatch,
+    ) -> Result<Self> {
         let get = |name: &str| rows.column_by_name(name).ok_or_else(|| missing(name));
-        // Most measures are of the same column.
-        let mut known = HashMap::<&str, Arc<Vec<f64>>>::new();
-        let mut fields = Vec::with_capacity(bars.measures.len());
-        for (_, measure) in &bars.measures {
-            let mut of = Vec::new();
-            for name in measure.columns() {
-                if !known.contains_key(name) {
-                    let codec = Codec::of(column(schema, name)?, name, spec)?;
-                    known.insert(name, Arc::new(numbers(get(name)?, codec)?));
-                }
-                of.push(known[name].clone());
-            }
-            fields.push(of);
-        }
         Ok(Self {
             times: bars.times(spec, rows)?,
             order: bars.order.as_deref().map(|name| integers(get(name)?)).transpose()?,
-            fields,
+            inputs: program.inputs(|name| numbers(get(name)?, Codec::of(column(schema, name)?, name, spec)?))?,
         })
+    }
+
+    /// The time and the order of a row.
+    #[inline(always)]
+    pub(crate) fn at(&self, row: usize) -> (i64, i64) {
+        (self.times[row], self.order.as_ref().map_or(0, |order| order[row]))
     }
 }
 
@@ -267,6 +225,7 @@ impl Columns {
 #[derive(Clone, Debug)]
 pub struct Fold {
     bars: Bars,
+    program: Program,
     spec: TableSpec,
     schema: Schema,
     found: BTreeMap<Bucket, Vec<Option<State>>>,
@@ -276,9 +235,9 @@ pub struct Fold {
 
 impl Fold {
     pub fn new(bars: &Bars, spec: &TableSpec, schema: &Schema) -> Result<Self> {
-        bars.check(spec, schema)?;
+        let program = bars.program(spec, schema)?;
         let (bars, spec, schema) = (bars.clone(), spec.clone(), schema.clone());
-        Ok(Self { bars, spec, schema, found: BTreeMap::new(), kept: BTreeMap::new() })
+        Ok(Self { bars, program, spec, schema, found: BTreeMap::new(), kept: BTreeMap::new() })
     }
 
     /// The start of the newest bucket.
@@ -310,7 +269,7 @@ impl Fold {
         let time = spec.time.as_deref().unwrap_or_default();
         let identity = spec.identity();
         let get = |name: &str| rows.column_by_name(name).ok_or_else(|| missing(name));
-        let Columns { order, fields, .. } = Columns::of(&self.bars, &spec, &schema, rows)?;
+        let columns = Columns::of(&self.bars, &self.program, &spec, &schema, rows)?;
         let times = get(time)?;
         let keys = identity.iter().map(|name| get(name).cloned()).collect::<Result<Vec<_>>>()?;
         for run in partition(&keys).map_err(arrow)?.ranges() {
@@ -326,19 +285,10 @@ impl Fold {
                 let key = (series.clone(), bucket);
                 if only.is_none_or(|only| only.contains(&key)) {
                     touched.insert(key.clone());
-                    let states = self.found.entry(key.clone()).or_insert_with(|| vec![None; self.bars.measures.len()]);
-                    for row in row..end {
-                        let at = (time_at(times, row).unwrap_or(0), order.as_ref().map_or(0, |order| order[row]));
-                        let measures = self.bars.measures.iter().zip(&fields).enumerate();
-                        for (state, (place, ((_, measure), columns))) in states.iter_mut().zip(measures) {
-                            if matches!(measure, Measure::Custom { .. }) {
-                                let numbers = columns.iter().map(|column| column[row]).collect();
-                                self.kept.entry((key.clone(), place)).or_default().push((at, numbers));
-                            } else {
-                                add(state, measure, at, columns[0][row], columns.get(1).map(|by| by[row]));
-                            }
-                        }
-                    }
+                    let states = self.found.entry(key.clone()).or_insert_with(|| vec![None; self.program.width()]);
+                    let kept = &mut self.kept;
+                    let keep = |place, at, numbers| kept.entry((key.clone(), place)).or_default().push((at, numbers));
+                    self.program.fold_one(&columns.inputs, row..end, |row| columns.at(row), states, keep);
                 }
                 row = end;
             }
@@ -356,53 +306,11 @@ impl Fold {
             .map(|(key, states)| (key.clone(), states.clone()))
             .collect();
         for ((key, place), mut rows) in self.kept.iter().map(|(key, rows)| (key.clone(), rows.clone())) {
-            let (Measure::Custom { function, columns }, Some(states)) =
-                (&self.bars.measures[place].1, found.get_mut(&key))
-            else {
-                continue;
-            };
-            rows.sort_by_key(|row| row.0);
-            let times: Vec<i64> = rows.iter().map(|row| row.0.0).collect();
-            let column = |at: usize| rows.iter().map(|row| row.1[at]).collect();
-            let value = call_function(function, &times, &(0..columns.len()).map(column).collect::<Vec<_>>())?;
-            states[place] = (!value.is_nan()).then_some(State { at: (0, 0), value, weight: 0.0 });
-        }
-        self.bars.rows(&self.spec, &self.schema, &found)
-    }
-}
-
-pub(crate) fn add(state: &mut Option<State>, measure: &Measure, at: (i64, i64), value: f64, by: Option<f64>) {
-    if value.is_nan() || by.is_some_and(f64::is_nan) {
-        return;
-    }
-    let weight = by.unwrap_or(0.0);
-    let new = match measure {
-        Measure::Count(_) => State { at, value: 1.0, weight },
-        Measure::Weighted(..) => State { at, value: value * weight, weight },
-        _ => State { at, value, weight },
-    };
-    let Some(old) = state else {
-        *state = Some(new);
-        return;
-    };
-    match measure {
-        Measure::First(_) => {
-            if at < old.at {
-                *old = new;
+            if let Some(states) = found.get_mut(&key) {
+                states[place] = self.program.call(place, &mut rows)?;
             }
         }
-        Measure::Last(_) => {
-            if at >= old.at {
-                *old = new;
-            }
-        }
-        Measure::Min(_) => old.value = old.value.min(value),
-        Measure::Max(_) => old.value = old.value.max(value),
-        Measure::Custom { .. } => {}
-        Measure::Sum(_) | Measure::Count(_) | Measure::Weighted(..) => {
-            old.value += new.value;
-            old.weight += weight;
-        }
+        self.bars.rows(&self.program, &self.spec, &self.schema, &found)
     }
 }
 
@@ -417,11 +325,14 @@ fn integers(column: &ArrayRef) -> Result<Vec<i64>> {
 }
 
 /// The numbers of a column, with NaN for null.
-fn numbers(column: &ArrayRef, codec: Codec) -> Result<Vec<f64>> {
+fn numbers(column: &ArrayRef, codec: Codec) -> Result<ScalarBuffer<f64>> {
     use arrow_array::cast::AsArray;
     use arrow_array::types::{Decimal128Type, Float32Type, Float64Type, Int32Type, Int64Type};
     let per_one = if let Codec::Units(per_one) = codec { per_one } else { 1.0 };
     let mut values: Vec<f64> = if let Some(values) = column.as_primitive_opt::<Float64Type>() {
+        if column.null_count() == 0 {
+            return Ok(values.values().clone());
+        }
         values.values().to_vec()
     } else if let Some(values) = column.as_primitive_opt::<Float32Type>() {
         values.values().iter().map(|&value| f64::from(value)).collect()
@@ -439,16 +350,16 @@ fn numbers(column: &ArrayRef, codec: Codec) -> Result<Vec<f64>> {
             *value = f64::NAN;
         }
     }
-    Ok(values)
+    Ok(values.into())
 }
 
 impl SeriesTable {
     /// Bars of rows that a lookup gives, computed now.
-    pub async fn sum(&self, lookup: &Lookup, bars: &Bars, tail: &Tail) -> Result<RecordBatch> {
+    pub async fn aggregate(&self, lookup: &Lookup, bars: &Bars, tail: &Tail) -> Result<RecordBatch> {
         let table = self.catalog().load(self.name()).await?;
         let spec = TableSpec::of(table.metadata())?;
         let schema = table.metadata().current_schema();
-        bars.check(&spec, schema)?;
+        bars.program(&spec, schema)?;
         let mut lookup = lookup.clone();
         lookup.columns = Some(bars.columns(&spec));
         bars.sum(&spec, schema, &self.read_with(&lookup, tail).await?, None)
@@ -459,7 +370,7 @@ impl SeriesTable {
         let source = self.catalog().load(self.name()).await?;
         let of = TableSpec::of(source.metadata())?;
         let schema = source.metadata().current_schema();
-        bars.check(&of, schema)?;
+        bars.program(&of, schema)?;
         let mut spec = of.clone();
         spec.unique = true;
         spec.goal = None;

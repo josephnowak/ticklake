@@ -367,12 +367,18 @@ impl Client {
     }
 
     /// Bars of any rows, computed now, live rows included.
-    pub async fn sum(&self, table: &str, lookup: &Lookup, bars: &Bars) -> Result<RecordBatch> {
+    pub async fn aggregate(&self, table: &str, lookup: &Lookup, bars: &Bars) -> Result<RecordBatch> {
         let table = self.table(table).await?;
         let spec = table.spec().await?;
         let spans = table.spans(lookup).await?;
         let capture = self.capture(&table, &spans, &Selection::of(lookup, &spec), None).await?;
-        table.sum(lookup, bars, &capture.tail).await
+        table.aggregate(lookup, bars, &capture.tail).await
+    }
+
+    /// Make a table that keeps the bars of another one, with those of the rows that it has now. The nodes keep it up to date.
+    pub async fn create_bars(&self, table: &str, name: &str, bars: &Bars) -> Result<()> {
+        let made = self.table(table).await?.create_bars(&self.shared.ids, name, bars).await?;
+        made.update_bars(None).await.map(|_| ())
     }
 
     /// Hold a table as it is now, live rows included, so that several reads see the same.

@@ -9,7 +9,7 @@ use ticklake_core::{Component, Error, Result, SeriesKey};
 use ticklake_iceberg::{Change, Committed};
 use ticklake_node::{Client, Producer, ProducerSettings, Shared, Start, Subscription};
 use ticklake_store::CacheLimits;
-use ticklake_table::{Batches, FileRef, Load, Lookup, Scan, Selection, SeriesTable, TableSpec};
+use ticklake_table::{Bars, Batches, FileRef, Load, Lookup, Scan, Selection, SeriesTable, TableSpec};
 
 use crate::{Grant, Identity, Rights, Running, Serve, cached, open_store, own_identity, serve, share};
 
@@ -150,7 +150,7 @@ impl Table {
         self.client.producer(self.name(), name, settings).await
     }
 
-    /// Prepare a read, of everything unless it is narrowed. Nothing is read before `collect`, `last` or `subscribe`.
+    /// Prepare a read, of everything unless it is narrowed. Nothing is read before `collect`, `last`, `aggregate` or `subscribe`.
     pub fn rows(&self) -> TableRows {
         TableRows { table: self.clone(), values: Vec::new(), from: None, until: None, columns: None }
     }
@@ -159,6 +159,12 @@ impl Table {
     /// them, and the whole scan sees one moment of the table.
     pub async fn scan(&self, scan: Scan) -> Result<Batches> {
         self.client.scan(self.name(), scan).await
+    }
+
+    /// Make a table `name` that keeps bars of this one, with those of the rows that it has now. The nodes keep it up to date.
+    pub async fn create_bars(&self, name: &str, bars: &Bars) -> Result<Self> {
+        self.client.create_bars(self.name(), name, bars).await?;
+        Ok(Self { client: self.client.clone(), series: self.client.table(name).await? })
     }
 
     /// Let other producers write these keys from now on. Returns how many there were.
@@ -228,7 +234,7 @@ impl Time {
 
 /// A read that is prepared. `Table::rows` makes one.
 #[derive(Clone, Debug)]
-#[must_use = "nothing is read before `collect`, `last` or `subscribe`"]
+#[must_use = "nothing is read before `collect`, `last`, `aggregate` or `subscribe`"]
 pub struct TableRows {
     table: Table,
     values: Vec<(String, Vec<Component>)>,
@@ -277,6 +283,15 @@ impl TableRows {
     pub async fn last(self) -> Result<RecordBatch> {
         let lookup = self.lookup().await?;
         self.table.client.last(self.table.name(), &lookup).await
+    }
+
+    /// Compute bars of these rows now, live ones included.
+    pub async fn aggregate(self, bars: &Bars) -> Result<RecordBatch> {
+        if self.columns.is_some() {
+            return Err(Error::invalid("bars say which columns they need: leave `columns` out"));
+        }
+        let lookup = self.lookup().await?;
+        self.table.client.aggregate(self.table.name(), &lookup, bars).await
     }
 
     /// Get these rows as they come in. `Start` says whether those of now come first.

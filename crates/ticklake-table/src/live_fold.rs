@@ -12,7 +12,8 @@ use ticklake_core::{Result, SeriesKey};
 use ticklake_iceberg::iceberg;
 
 use crate::TableSpec;
-use crate::bars::{Bars, Columns, Measure, State, add};
+use crate::bars::{Bars, Columns};
+use crate::measure::{Program, State};
 
 /// A series, by its number, and the start of a bucket.
 pub type Place = (u32, i64);
@@ -20,6 +21,7 @@ pub type Place = (u32, i64);
 #[derive(Debug)]
 pub struct LiveFold {
     bars: Bars,
+    program: Program,
     spec: TableSpec,
     schema: Schema,
     /// Where each bar is.
@@ -27,7 +29,7 @@ pub struct LiveFold {
     /// By slot, with gaps that `free` names: what it is, and the batch that changed it last.
     held: Vec<Option<(Place, u64)>>,
     free: Vec<u32>,
-    /// By slot, one for each measure.
+    /// By slot, those of the program.
     states: Vec<Option<State>>,
     /// The bar that each series had last.
     current: Vec<(i64, u32)>,
@@ -48,12 +50,13 @@ impl LiveFold {
     /// `None` if a node cannot keep such bars: a function of the user is not there, and in a table with unique rows a new row
     /// can take the place of one that is in a bar already.
     pub fn new(bars: &Bars, spec: &TableSpec, schema: &Schema) -> Result<Option<Self>> {
-        bars.check(spec, schema)?;
-        if spec.unique || bars.measures.iter().any(|(_, measure)| matches!(measure, Measure::Custom { .. })) {
+        let program = bars.program(spec, schema)?;
+        if spec.unique || program.needs_rows() {
             return Ok(None);
         }
         Ok(Some(Self {
             bars: bars.clone(),
+            program,
             spec: spec.clone(),
             schema: schema.clone(),
             slots: HashMap::new(),
@@ -120,7 +123,7 @@ impl LiveFold {
         }
         let slot = self.free.pop().unwrap_or_else(|| {
             self.held.push(None);
-            self.states.resize(self.held.len() * self.bars.measures.len(), None);
+            self.states.resize(self.held.len() * self.program.width(), None);
             self.held.len() as u32 - 1
         });
         self.held[slot as usize] = Some((place, seq));
@@ -172,16 +175,9 @@ impl LiveFold {
     }
 
     fn fold(&mut self, rows: &RecordBatch, slots: &[u32]) -> Result<()> {
-        let columns = Columns::of(&self.bars, &self.spec, &self.schema, rows)?;
-        let width = self.bars.measures.len();
-        // One measure after another, because each looks at one column.
-        for (at, ((_, measure), fields)) in self.bars.measures.iter().zip(&columns.fields).enumerate() {
-            for (row, &slot) in slots.iter().enumerate().filter(|(_, slot)| **slot != NONE) {
-                let when = (columns.times[row], columns.order.as_ref().map_or(0, |order| order[row]));
-                let state = &mut self.states[slot as usize * width + at];
-                add(state, measure, when, fields[0][row], fields.get(1).map(|by| by[row]));
-            }
-        }
+        let columns = Columns::of(&self.bars, &self.program, &self.spec, &self.schema, rows)?;
+        let slot = |row: usize| (slots[row] != NONE).then_some(slots[row] as usize);
+        self.program.fold(&columns.inputs, slots.len(), |row| columns.at(row), &mut self.states, slot);
         Ok(())
     }
 
@@ -197,7 +193,7 @@ impl LiveFold {
     pub fn forget(&mut self, floor: i64, seq: u64) -> Option<(u64, i64)> {
         let old = |bar: &&(Place, u64)| bar.0.1 < floor && bar.1 <= seq;
         let old: Vec<(Place, u64)> = self.held.iter().flatten().filter(old).copied().collect();
-        let width = self.bars.measures.len();
+        let width = self.program.width();
         for (place, _) in &old {
             let Some(slot) = self.slots.remove(place) else { continue };
             self.held[slot as usize] = None;
@@ -217,12 +213,12 @@ impl LiveFold {
         places: impl IntoIterator<Item = Place>,
         series: impl Fn(u32) -> SeriesKey,
     ) -> Result<RecordBatch> {
-        let width = self.bars.measures.len();
+        let width = self.program.width();
         let mut found = BTreeMap::new();
         for place in places {
             let Some(&slot) = self.slots.get(&place) else { continue };
             found.insert((series(place.0), place.1), self.states[slot as usize * width..][..width].to_vec());
         }
-        self.bars.rows(&self.spec, &self.schema, &found)
+        self.bars.rows(&self.program, &self.spec, &self.schema, &found)
     }
 }

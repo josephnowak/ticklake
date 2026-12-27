@@ -28,7 +28,7 @@ use ticklake_node::{
     Client, Limits, Maintenance, Network, Node, NodeConfig, Overflow, ProducerSettings, Reply, Request, Shared, Start,
 };
 use ticklake_store::{Ids, MemoryStore};
-use ticklake_table::{Bars, Compaction, Lookup, Measure, Selection, TableSpec};
+use ticklake_table::{Bars, Compaction, Lookup, Selection, TableSpec, col, count};
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::{Dice, SimClock, SimStore, Weather};
@@ -458,15 +458,9 @@ impl World {
             sleep(self.dice.millis(0..60_000)).await;
         }
         let calm = Client::new(self.machine("client", false));
-        let name = |measure: fn(String) -> Measure| measure("n".into());
-        let measures = [
-            ("first", name(Measure::First)),
-            ("last", name(Measure::Last)),
-            ("sum", name(Measure::Sum)),
-            ("count", name(Measure::Count)),
-        ];
-        let measures = measures.into_iter().map(|(name, measure)| (name.to_owned(), measure)).collect();
-        let bars = Bars { every: EVERY, measures, order: None };
+        let n = || col("n");
+        let bars = Bars::new(EVERY).with("first", n().first()).with("last", n().last());
+        let bars = bars.with("sum", (n() * 2.0).sum() - n().sum()).with("count", count());
         let source = calm.table(TABLE).await.expect("the table");
         let ids = Ids::seeded(self.dice.below(u64::MAX));
         source.create_bars(&ids, BARS, &bars).await.expect("a table of bars");

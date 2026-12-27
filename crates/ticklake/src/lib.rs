@@ -29,7 +29,8 @@ pub use ticklake_node::{
 };
 pub use ticklake_store::CacheLimits;
 pub use ticklake_table::{
-    Bars, Batch, BatchSize, Batches, Calendar, FileRef, Load, Lookup, Scan, Selection, SeriesTable, TableSpec,
+    Bars, Batch, BatchSize, Batches, Calendar, FileRef, Load, Lookup, Scan, Selection, SeriesTable, TableSpec, col,
+    count,
 };
 /// The versions of Arrow that rows and schemas must have.
 pub use {arrow_array, arrow_schema};

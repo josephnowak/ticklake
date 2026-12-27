@@ -21,6 +21,7 @@ ticklake-core.workspace = true
 ticklake-iceberg.workspace = true
 ticklake-table.workspace = true
 arrow-array.workspace = true
+arrow-buffer.workspace = true
 arrow-schema.workspace = true
 arrow-select.workspace = true
 chrono = { version = "0.4", default-features = false }

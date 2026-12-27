@@ -169,7 +169,8 @@ def test_matrices(lake):
 
 def test_live_rows_bars_and_subscriptions(lake, table):
     lake.write(table, trades(0, 600))
-    bars = ticklake.ohlcv(timedelta(minutes=1))
+    price = ticklake.col("price")
+    bars = ticklake.Bars.ohlcv("1m").with_columns(count=price.count(), vwap=price.weighted_mean("size"))
     lake.create_bars(table, "market.minutes", bars)
     with lake.serve("a") as node:
         assert node.address.startswith("127.0.0.1:")
@@ -187,7 +188,7 @@ def test_live_rows_bars_and_subscriptions(lake, table):
             assert sorted(seen) == sorted([*range(1, 1200, 30), *range(2, 1200, 30)])
         assert [node["name"] for node in lake.nodes()] == ["a"] and lake.nodes()[0]["scheduler"]
 
-        now = lake.sum(table, bars)
+        now = lake.aggregate(table, bars)
         kept = lake.read("market.minutes")
         assert now.sort_by([("option_id", "ascending"), ("time", "ascending")]).equals(
             kept.sort_by([("option_id", "ascending"), ("time", "ascending")]).cast(now.schema)
