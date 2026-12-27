@@ -6,6 +6,11 @@ updates:
     open-pull-requests-limit: 5
     labels: ["dependencies", "rust"]
     commit-message: { prefix: "deps", include: "scope" }
+    # The Iceberg library decides which versions of these fit, so they go up together with it, by hand.
+    ignore:
+      - { dependency-name: "arrow*", update-types: ["version-update:semver-major"] }
+      - { dependency-name: "parquet", update-types: ["version-update:semver-major"] }
+      - { dependency-name: "datafusion", update-types: ["version-update:semver-major"] }
     groups:
       rust-minor:
         update-types: ["minor", "patch"]
