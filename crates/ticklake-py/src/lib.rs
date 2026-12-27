@@ -364,21 +364,24 @@ impl Lake {
         .map(out)
     }
 
-    fn sum(&self, py: Python<'_>, table: &str, selection: &str, bars: &str) -> PyResult<PyArrowType<RecordBatch>> {
+    fn aggregate(
+        &self,
+        py: Python<'_>,
+        table: &str,
+        selection: &str,
+        bars: &str,
+    ) -> PyResult<PyArrowType<RecordBatch>> {
         let bars: Bars = serde_json::from_str(bars).map_err(wrong)?;
         wait(py, async {
             let lookup = lookup(&self.client, table, selection, None).await?;
-            self.client.sum(table, &lookup, &bars).await
+            self.client.aggregate(table, &lookup, &bars).await
         })
         .map(PyArrowType)
     }
 
     fn create_bars(&self, py: Python<'_>, table: &str, name: &str, bars: &str) -> PyResult<()> {
         let bars: Bars = serde_json::from_str(bars).map_err(wrong)?;
-        wait(py, async {
-            let created = self.client.table(table).await?.create_bars(&self.shared.ids, name, &bars).await?;
-            created.update_bars(None).await.map(|_| ())
-        })
+        wait(py, async { self.client.create_bars(table, name, &bars).await })
     }
 
     fn update_bars(&self, py: Python<'_>, name: &str) -> PyResult<bool> {

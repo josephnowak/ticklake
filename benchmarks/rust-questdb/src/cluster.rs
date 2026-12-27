@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 
 use arrow_array::types::Float64Type;
 use ticklake::iceberg::iceberg::spec::Datum;
-use ticklake::table::{Bars, Lookup, Measure};
+use ticklake::table::{Bars, Lookup, col, count};
 
 use super::*;
 
@@ -94,8 +94,7 @@ pub async fn run(url: &str, seconds: u64, rate: i64) {
     ];
     let schema = Schema::builder().with_fields(fields).build().unwrap();
     let table = client.create_table(TICKS, &TableSpec::new(&["key"], &[], Some("time")), schema).await.unwrap();
-    let mut bars = Bars::ohlcv(1_000_000, "price", "price");
-    bars.measures.push(("last_n".into(), Measure::Max("n".into())));
+    let bars = Bars::ohlcv(1_000_000, "price", "price").with("count", count()).with("last_n", col("n").max());
     table.create_bars(&shared(url).await.ids, BARS, &bars).await.unwrap();
 
     let ending = Arc::new(AtomicBool::new(false));

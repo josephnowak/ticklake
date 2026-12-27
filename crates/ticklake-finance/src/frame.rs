@@ -8,10 +8,11 @@ use arrow_array::types::{
     TimestampMicrosecondType, TimestampNanosecondType,
 };
 use arrow_array::{Array, ArrayRef, RecordBatch, UInt64Array};
+use arrow_buffer::ScalarBuffer;
 use arrow_schema::{ArrowError, DataType, TimeUnit};
 use arrow_select::take::take;
 use ticklake_core::{Component, Error, Result};
-use ticklake_table::Measure;
+use ticklake_table::{Measure, Program};
 
 pub(crate) fn arrow(error: ArrowError) -> Error {
     Error::invalid(format!("arrow: {error}"))
@@ -116,43 +117,21 @@ pub(crate) fn take_rows(rows: &RecordBatch, order: impl IntoIterator<Item = usiz
     RecordBatch::try_new(rows.schema(), columns.collect::<Result<_>>()?).map_err(arrow)
 }
 
-/// The columns that a measure looks at, as numbers.
+/// Measures, with the numbers that they look at.
 pub(crate) struct Prepared {
-    measure: Measure,
-    columns: Vec<Vec<f64>>,
+    program: Program,
+    inputs: Vec<ScalarBuffer<f64>>,
 }
 
 impl Prepared {
-    pub(crate) fn new(rows: &RecordBatch, measure: &Measure) -> Result<Self> {
-        let columns = measure.columns().into_iter().map(|name| numbers(rows, name)).collect::<Result<_>>()?;
-        Ok(Self { measure: measure.clone(), columns })
+    pub(crate) fn new(rows: &RecordBatch, measures: &[(String, Measure)]) -> Result<Self> {
+        let program = Program::new(measures.iter().map(|(name, measure)| (name.as_str(), measure)))?;
+        let inputs = program.inputs(|name| numbers(rows, name).map(Into::into))?;
+        Ok(Self { program, inputs })
     }
 
-    /// What the measure says of some rows, which are in the order of time.
-    pub(crate) fn over(&self, rows: &[usize], times: &[i64]) -> Result<Option<f64>> {
-        if let Measure::Custom { function, .. } = &self.measure {
-            let times: Vec<i64> = rows.iter().map(|&row| times[row]).collect();
-            let columns: Vec<Vec<f64>> =
-                self.columns.iter().map(|column| rows.iter().map(|&row| column[row]).collect()).collect();
-            return ticklake_table::call_function(function, &times, &columns)
-                .map(|value| (!value.is_nan()).then_some(value));
-        }
-        let first = &self.columns[0];
-        let mut values = rows.iter().map(|&row| first[row]).filter(|value| !value.is_nan());
-        Ok(match &self.measure {
-            Measure::First(_) => values.next(),
-            Measure::Last(_) => values.next_back(),
-            Measure::Min(_) => values.reduce(f64::min),
-            Measure::Max(_) => values.reduce(f64::max),
-            Measure::Sum(_) => values.reduce(|a, b| a + b),
-            Measure::Count(_) => Some(values.count() as f64),
-            _ => {
-                let by = &self.columns[1];
-                let pairs = rows.iter().map(|&row| (first[row], by[row]));
-                let pairs = pairs.filter(|(value, weight)| !value.is_nan() && !weight.is_nan());
-                let (sum, weight) = pairs.fold((0.0, 0.0), |all, (value, by)| (all.0 + value * by, all.1 + by));
-                (weight != 0.0).then_some(sum / weight)
-            }
-        })
+    /// What each measure says of some rows, which are in the order of time.
+    pub(crate) fn over(&self, rows: &[usize], times: &[i64]) -> Result<Vec<Option<f64>>> {
+        self.program.over(&self.inputs, rows, times)
     }
 }

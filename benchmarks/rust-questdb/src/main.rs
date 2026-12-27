@@ -221,7 +221,7 @@ async fn ticklake(url: &str, case: Case) {
     let ticks = client.create_table(&table, &spec, schema).await.unwrap();
     let bars = case.shape.ends_with("+bars").then(|| format!("{table}_bars"));
     if let Some(bars) = &bars {
-        let of = Bars::ohlcv(1_000_000, &names[0], &names[1]);
+        let of = Bars::ohlcv(1_000_000, &names[0], &names[1]).with("count", ticklake::count());
         ticks.create_bars(&shared(url).await.ids, bars, &of).await.unwrap();
     }
     let mut feeds = Vec::new();

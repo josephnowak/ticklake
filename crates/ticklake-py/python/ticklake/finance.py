@@ -17,7 +17,19 @@ from typing import Any
 import numpy as np
 import pyarrow as pa
 
-from ticklake import InvalidRequest, Time, _arrow, _core, _encode_measures, _list, _span, _unit_of, _whole_time
+from ticklake import (
+    Aggregate,
+    Duration,
+    InvalidRequest,
+    Time,
+    _arrow,
+    _core,
+    _encode_measures,
+    _list,
+    _span,
+    _unit_of,
+    _whole_time,
+)
 
 __all__ = [
     "SessionCalendar",
@@ -28,8 +40,7 @@ __all__ = [
     "window_join",
 ]
 
-Duration = timedelta | np.timedelta64 | int
-Measures = Mapping[str, tuple[Any, ...]]
+Measures = Mapping[str, Aggregate]
 
 
 def _table(batch: pa.RecordBatch) -> pa.Table:
@@ -84,7 +95,8 @@ def window_join(
     prevailing: bool = True,
 ) -> pa.Table:
     """Add measures of the right rows between `window[0]` and `window[1]` around each left row, both included. With
-    `prevailing` the row that is in force when the window opens counts too. Measures are those of `ticklake.Bars`."""
+    `prevailing` the row that is in force when the window opens counts too. Measures are as in `ticklake.Bars`:
+    `{"best": ticklake.col("bid").max()}`."""
     left, right = _arrow(left), _arrow(right)
     unit = _unit_of(left, on)
     bounds = (_span(window[0], unit), _span(window[1], unit))
@@ -182,7 +194,7 @@ class SessionCalendar:
         measures: Measures,
         *,
         by: str | Sequence[str],
-        every: timedelta | None = None,
+        every: Duration | None = None,
         on: str = "time",
         include_close: bool = True,
     ) -> pa.Table:

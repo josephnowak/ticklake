@@ -17,6 +17,8 @@ dictionary of columns. `scan` gives matrices as NumPy arrays, with a row for eac
 from __future__ import annotations
 
 import json
+import re
+import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -26,7 +28,6 @@ from typing import Any, Self
 import numpy as np
 import pyarrow as pa
 
-from ticklake import _core
 from ticklake._core import (
     AlreadyExists,
     Claimed,
@@ -37,13 +38,18 @@ from ticklake._core import (
     Unavailable,
 )
 from ticklake._core import Lake as _Lake
+from ticklake._expressions import Aggregate, Expr, aggregate, col, count
+from ticklake._expressions import encode as _measures
+from ticklake._expressions import functions as _functions
 
 __all__ = [
+    "Aggregate",
     "AlreadyExists",
     "Bars",
     "Batch",
     "Book",
     "Claimed",
+    "Expr",
     "Forbidden",
     "InvalidRequest",
     "Lake",
@@ -52,13 +58,16 @@ __all__ = [
     "Snapshot",
     "TicklakeError",
     "Unavailable",
+    "aggregate",
+    "col",
     "connect",
-    "ohlcv",
-    "register_function",
+    "count",
 ]
 
 Key = int | str | tuple[int | str, ...]
 Time = str | date | datetime | np.datetime64 | int
+Duration = str | timedelta | np.timedelta64 | int
+"""`"5m"`, `"1h30m"` or `"100ms"`, or a number in the unit of the table's time."""
 
 
 def connect(url: str, *, cache_bytes: int = 0, cache_dir: str | None = None, cache_dir_bytes: int = 50 << 30) -> Lake:
@@ -123,8 +132,24 @@ def _unit_of(data: pa.Table, name: str) -> str:
     return _unit(data.schema.field(name).type)
 
 
-def _span(value: timedelta | np.timedelta64 | int, unit: str) -> int:
+_UNITS = {"w": "W", "d": "D", "h": "h", "m": "m", "s": "s", "ms": "ms", "us": "us", "ns": "ns"}
+
+
+def _duration(text: str) -> np.timedelta64:
+    """From `1h30m`. Months and years have no fixed length, and `m` is a minute."""
+    parts = re.findall(r"(\d+)(ms|us|ns|[wdhms])", text)
+    if not parts or "".join(number + unit for number, unit in parts) != text:
+        raise InvalidRequest(f"{text!r} is no duration such as '5m', '1h30m' or '100ms'")
+    return sum(
+        (np.timedelta64(int(number), _UNITS[unit]) for number, unit in parts[1:]),
+        np.timedelta64(int(parts[0][0]), _UNITS[parts[0][1]]),
+    )
+
+
+def _span(value: Duration, unit: str) -> int:
     """A duration in a unit. A number is taken as it is."""
+    if isinstance(value, str):
+        value = _duration(value)
     if isinstance(value, (int, np.integer)) and not isinstance(value, np.timedelta64):
         return int(value)
     exact = np.timedelta64(value)
@@ -152,32 +177,8 @@ def _whole_time(value: Time, unit: str) -> int:
     return _whole_times([value], unit)[0]
 
 
-def _encode_measures(measures: Mapping[str, tuple[Any, ...]]) -> str:
+def _encode_measures(measures: Mapping[str, Aggregate]) -> str:
     return json.dumps(_measures(measures))
-
-
-def _measures(measures: Mapping[str, tuple[Any, ...]]) -> list[Any]:
-    found = []
-    for name, (kind, *columns) in measures.items():
-        if kind == "custom":
-            how: Any = {"function": columns[0], "columns": columns[1:]}
-        else:
-            how = columns if kind == "weighted" else columns[0]
-        found.append((name, {kind: how}))
-    return found
-
-
-def register_function(name: str, function: Callable[..., float]) -> None:
-    """Give a function a name for measures: `("custom", name, column, ...)`.
-
-    It is called with the rows of one bucket in the order of time, as NumPy arrays: the times as whole numbers, and each
-    column as doubles with NaN for null. It gives one number. Every process that computes such bars must register it, and
-    a table of bars that nodes keep up to date needs it in the nodes."""
-
-    def call(times: pa.Array, columns: list[pa.Array]) -> float:
-        return float(function(times.to_numpy(), *(column.to_numpy() for column in columns)))
-
-    _core.register(name, call)
 
 
 @dataclass(frozen=True)
@@ -299,20 +300,44 @@ class Batch:
         return sum(grid.nbytes for grid in self._grids.values())
 
 
-@dataclass(frozen=True)
 class Bars:
-    """Rows summed up by series and time bucket. `every` is a duration or a number in the unit of the time.
-    Each measure is `(kind, column)`: first, last, min, max, sum or count, or `("weighted", price, size)`, or
-    `("custom", name, column, ...)` for a function of `register_function`."""
+    """Rows summed up by series and time bucket: how long a bucket is, and what each field says.
 
-    every: timedelta | np.timedelta64 | int
-    measures: Mapping[str, tuple[str, ...]]
-    order: str | None = None
-    """An integer column that orders rows of the same time."""
+        ticklake.Bars("1m", close=ticklake.col("price").last(), volume=ticklake.col("size").sum(), trades=ticklake.count())
+
+    Buckets start at multiples of `every` since 1970 (UTC). `order` names an integer column that orders rows of the same time. The
+    same bars can be computed now (`Lake.aggregate`), kept by the nodes (`Lake.create_bars`) or followed (`Lake.follow_bars`)."""
+
+    __slots__ = ("every", "fields", "order")
+
+    def __init__(self, every: Duration, *, order: str | None = None, **fields: Aggregate) -> None:
+        _measures(fields)  # an error comes here, and not when somebody uses them
+        if isinstance(every, str):
+            _duration(every)
+        self.every, self.order, self.fields = every, order, fields
+
+    @classmethod
+    def ohlcv(cls, every: Duration, *, price: str = "price", volume: str = "size", order: str | None = None) -> Bars:
+        """Open, high, low, close and volume. `with_columns` adds others."""
+        of = col(price)
+        fields = {"open": of.first(), "high": of.max(), "low": of.min(), "close": of.last()}
+        return cls(every, order=order, **fields, volume=col(volume).sum())
+
+    def with_columns(self, **fields: Aggregate) -> Bars:
+        """These bars with more fields, or with others under a name that they have."""
+        bars = Bars(self.every, order=self.order)
+        _measures(fields)
+        bars.fields = {**self.fields, **fields}
+        return bars
+
+    def __repr__(self) -> str:
+        fields = "".join(f", {name}={measure!r}" for name, measure in self.fields.items())
+        order = "" if self.order is None else f", order={self.order!r}"
+        return f"Bars({self.every!r}{order}{fields})"
 
     def _encode(self, table: _Table) -> str:
         every = _span(self.every, table.unit)
-        return json.dumps({"every": every, "measures": _measures(self.measures), "order": self.order})
+        return json.dumps({"every": every, "measures": _measures(self.fields), "order": self.order})
 
 
 @dataclass(frozen=True)
@@ -327,22 +352,6 @@ class Book:
     """The number of the last change."""
     unknown: int
     """Changes of orders that the book did not have: there is a gap in the feed."""
-
-
-def ohlcv(
-    every: timedelta | np.timedelta64 | int, price: str = "price", size: str = "size", order: str | None = None
-) -> Bars:
-    """Open, high, low, close, volume, count and vwap."""
-    measures = {
-        "open": ("first", price),
-        "high": ("max", price),
-        "low": ("min", price),
-        "close": ("last", price),
-        "volume": ("sum", size),
-        "count": ("count", price),
-        "vwap": ("weighted", price, size),
-    }
-    return Bars(every, measures, order)
 
 
 class Lake:
@@ -641,7 +650,7 @@ class Lake:
 
     # Bars.
 
-    def sum(
+    def aggregate(
         self,
         table: str,
         bars: Bars,
@@ -650,13 +659,22 @@ class Lake:
         start: Time | None = None,
         end: Time | None = None,
     ) -> pa.Table:
-        """Bars of any rows, computed now."""
+        """Bars of any rows, computed now, live rows included."""
         known = self._table(table)
-        batch = self._core.sum(table, known.selection(where, start, end), bars._encode(known))
+        batch = self._core.aggregate(table, known.selection(where, start, end), bars._encode(known))
         return pa.Table.from_batches([batch])
 
     def create_bars(self, table: str, name: str, bars: Bars) -> None:
-        """Create a table that keeps the bars of another. Nodes keep it up to date, or `update_bars` does."""
+        """Create a table that keeps the bars of another. Nodes keep it up to date, or `update_bars` does.
+
+        Functions of `ticklake.aggregate` are in this process and not in the table. The nodes cannot fold such bars row by row: the
+        scheduler computes them from all their rows, and only if its process has the functions too. You get a warning."""
+        if own := _functions(bars.fields):
+            warnings.warn(
+                f"{name} needs {', '.join(own)}. Nodes keep it up to date only if each of them runs in a Python process that has "
+                "registered it, and `ticklake node` cannot. Otherwise call `update_bars` from a process that has",
+                stacklevel=2,
+            )
         self._core.create_bars(table, name, bars._encode(self._table(table)))
 
     def update_bars(self, name: str) -> bool:
@@ -688,8 +706,8 @@ class Lake:
         *,
         cluster_by: str | Sequence[str] = (),
         level: int = 2,
-        every: timedelta = timedelta(hours=1),
-        lateness: timedelta = timedelta(minutes=5),
+        every: Duration = "1h",
+        lateness: Duration = "5m",
     ) -> None:
         """Create the tables of an order book: `<name>_deltas` takes the changes of the feed, and `<name>_snapshots` the whole
         book every so often, which nodes or `advance_book` make. `key` has the key and cluster columns, each `int` or `str`.
@@ -778,7 +796,7 @@ class Lake:
         where: Mapping[str, Any] | None = None,
         start: Time | None = None,
         rows: int | None = None,
-        span: timedelta | int | None = None,
+        span: Duration | None = None,
         durable: bool = False,
     ) -> Mirror:
         """Keep the newest rows of some series in this process: the last `rows` of each, or those of the last `span`. With

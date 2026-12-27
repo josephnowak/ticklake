@@ -12,15 +12,14 @@ mod load;
 mod lookup;
 mod maintain;
 mod matrix;
+mod measure;
 mod scan;
 mod series;
 mod spec;
 mod tail;
 mod write;
 
-pub use bars::{
-    Bars, Cover, Fold, MAP as BARS_MAP, Measure, Part, UPTO as BARS_UPTO, bars_of, is_late, upto as bars_upto,
-};
+pub use bars::{Bars, Cover, Fold, MAP as BARS_MAP, Part, UPTO as BARS_UPTO, bars_of, is_late, upto as bars_upto};
 pub use chunks::{Chunk, Together};
 pub use encode::{cpu, run_inline};
 pub use functions::{Function, call_function, register_function};
@@ -30,6 +29,7 @@ pub use load::Load;
 pub use lookup::Lookup;
 pub use maintain::{Compaction, Orphans};
 pub use matrix::{Matrix, per_second, time_column as time_array};
+pub use measure::{Expr, Measure, Op, Pair, Program, col, count};
 pub use scan::{Batch, BatchSize, Batches, Calendar, Life, Scan};
 pub use series::{
     Claim, SeriesTable, newest_time, positions, rows_by_series, series_of, series_row, time_values, times_of,

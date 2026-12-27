@@ -14,7 +14,7 @@ use ticklake::core::{Clock, Error, SystemClock};
 use ticklake::finance::{BookSpec, Side};
 use ticklake::iceberg::iceberg::spec::{Datum, NestedField, PrimitiveType, Schema, Type};
 use ticklake::node::{Client, Keep, ProducerSettings, ReplaySettings, Start, decode_chunk, encode_chunk};
-use ticklake::table::{Bars, Lookup, Selection, TableSpec, Tail};
+use ticklake::table::{Bars, Lookup, Selection, TableSpec, Tail, count};
 use ticklake::{Serve, open_store, serve, share};
 
 struct Lake {
@@ -243,7 +243,7 @@ async fn bars_are_followed_live() {
     let node = serve(shared, settings).await.unwrap();
     node.ready(Duration::from_secs(30)).await.unwrap();
 
-    let bars = Bars::ohlcv(5 * MINUTE, "price", "price");
+    let bars = Bars::ohlcv(5 * MINUTE, "price", "price").with("count", count());
     let selection = Selection { from: Some(0), ..Selection::default() };
     let mut live = client.follow_bars("market.ticks", selection, bars.clone(), true, 3).await.unwrap();
     let mut feed = client.producer("market.ticks", "feed", ProducerSettings::default()).await.unwrap();
@@ -270,7 +270,7 @@ async fn bars_are_followed_live() {
         }
     };
     let mut wanted = BTreeMap::new();
-    state(&client.sum("market.ticks", &Lookup::default(), &bars).await.unwrap(), &mut wanted);
+    state(&client.aggregate("market.ticks", &Lookup::default(), &bars).await.unwrap(), &mut wanted);
     let mut found = BTreeMap::new();
     for _ in 0..50 {
         if found == wanted {
@@ -295,7 +295,7 @@ async fn a_node_keeps_the_bars_of_its_keys() {
     // Before the node starts: it has to read these for the bars that they are in.
     let first: Vec<Tick> = (0..200).map(|at| (at % 3, at * MINUTE / 7, at as f64, None)).collect();
     table.write(&ticks(&first), Default::default()).await.unwrap();
-    let bars = Bars::ohlcv(5 * MINUTE, "price", "price");
+    let bars = Bars::ohlcv(5 * MINUTE, "price", "price").with("count", count());
     table.create_bars(&ticklake_store::Ids::default(), "market.bars", &bars).await.unwrap();
     let mut settings = Serve::new("a");
     settings.limits.flush_every = Duration::from_millis(200);
@@ -323,7 +323,7 @@ async fn a_node_keeps_the_bars_of_its_keys() {
         let rows = ticklake::table::last_of(&rows, &["symbol", "time"], None).unwrap();
         (0..rows.num_columns()).map(|at| format!("{:?}", rows.column(at))).collect::<Vec<_>>()
     };
-    let wanted = sorted(&[client.sum("market.ticks", &everything, &bars).await.unwrap()]);
+    let wanted = sorted(&[client.aggregate("market.ticks", &everything, &bars).await.unwrap()]);
     assert_eq!(sorted(&client.read("market.bars", &everything).await.unwrap()), wanted);
     let mut same = false;
     for _ in 0..100 {

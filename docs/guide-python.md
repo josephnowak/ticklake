@@ -490,27 +490,58 @@ A value that a column cannot hold exactly, such as 0.125 in `decimal(18, 2)`, is
 ## 10. Bars
 
 ```python
-minutes = ticklake.ohlcv(timedelta(minutes=1))                  # open, high, low, close, volume, count, vwap
-now = lake.sum("market.trades", minutes, where={"option_id": 7})  # computed now, live rows included
+price, size = ticklake.col("price"), ticklake.col("size")
+minutes = ticklake.Bars(
+    "1m",
+    open=price.first(),
+    high=price.max(),
+    low=price.min(),
+    close=price.last(),
+    volume=size.sum(),
+    trades=ticklake.count(),
+    vwap=price.weighted_mean(size),
+)
+now = lake.aggregate("market.trades", minutes, where={"option_id": 7})  # computed now, live rows included
 
 lake.create_bars("market.trades", "market.minutes", minutes)    # or a table: the node that owns a key keeps its bars
 kept = lake.read("market.minutes", where={"option_id": 7})      # up to the last row, although it is stored later
 assert kept.num_rows == now.num_rows
 ```
 
-If ticks of a key can have the same time, name the column that says which one is first, such as the number that the feed gives
-them: `ticklake.ohlcv(timedelta(minutes=1), order="seq")`. Without it either one can be the open or the close.
+`ticklake.Bars.ohlcv("1m")` has the first five of these fields, and `.with_columns(trades=ticklake.count())` adds others.
 
-Any measures: `first`, `last`, `min`, `max`, `sum`, `count`, a weighted mean, or a function of yours.
+If ticks of a key can have the same time, name the column that says which one is first, such as the number that the feed gives
+them: `ticklake.Bars("1m", order="seq", ...)`. Without it either one can be the open or the close.
+
+**Any numbers, of any table.** Compute with columns before you sum them up, and with the sums:
 
 ```python
-ticklake.register_function("range", lambda times, price: price.max() - price.min())
-own = ticklake.Bars(
-    every=timedelta(minutes=5),
-    measures={"range": ("custom", "range", "price"), "vwap": ("weighted", "price", "size")},
+stats = ticklake.Bars(
+    "5m",
+    turnover=(price * size).sum(),
+    spread=price.max() - price.min(),
+    mean=price.mean(),
+    deviation=price.std(),
 )
-assert lake.sum("market.trades", own).num_rows > 0
+assert lake.aggregate("market.trades", stats).num_rows > 0
 ```
+
+There are `first`, `last`, `min`, `max`, `sum`, `count`, `mean`, `var`, `std` and `weighted_mean`. Rows where a number is null do not
+count, and `ticklake.count()` counts all. Rust computes them, so Python is not called for any row.
+
+**A function of yours** gets all rows of a bucket at once, as NumPy arrays:
+
+```python
+@ticklake.aggregate("volatility")
+def volatility(times, price):
+    return np.sqrt(np.sum(np.diff(np.log(price)) ** 2))
+
+
+own = ticklake.Bars("5m", close=price.last(), volatility=price.apply("volatility"))
+assert lake.aggregate("market.trades", own).num_rows > 0
+```
+
+Every process that computes such bars must register the function. `create_bars` warns you, because `ticklake node` cannot run it.
 
 A table of bars can be followed and mirrored like any other. The node sends the new state of each bar that changed:
 
@@ -556,13 +587,13 @@ joined = finance.asof_join(prints, book_top, by="symbol")                    # t
 assert joined.column("bid").to_pylist() == [10.0]
 
 around = (timedelta(seconds=-5), timedelta(seconds=5))
-finance.window_join(prints, book_top, around, {"best": ("max", "bid")}, by="symbol")
+finance.window_join(prints, book_top, around, {"best": ticklake.col("bid").max()}, by="symbol")
 
 nyse = finance.SessionCalendar.from_rules(
     "2026-01-01", "2026-12-31", zone="America/New_York", open=time(9, 30), close=time(16), holidays=["2026-01-01"]
 )
 regular = nyse.only(lake.read("market.trades"))                              # only rows inside a session
-hourly = nyse.bars(regular, {"close": ("last", "price")}, by="option_id", every=timedelta(hours=1))
+hourly = nyse.bars(regular, {"close": ticklake.col("price").last()}, by="option_id", every="1h")
 
 closes = pa.table({"symbol": ["A"] * 2, "date": [date(2026, 1, 5), date(2026, 1, 6)], "close": [100.0, 50.0]})
 splits = finance.split_factors({"symbol": ["A"], "ex": [date(2026, 1, 6)], "ratio": [2.0]}, by="symbol")

@@ -405,9 +405,14 @@ A table with rows that another engine deleted one by one must be compacted befor
 A bar is one row for each series and time bucket. Buckets start at multiples of their length since 1970, in UTC. For buckets
 that start at the open of a session, see section 18.
 
-* **`sum`** computes bars now, from any rows.
+* **`aggregate`** computes bars now, from any rows.
 * **`create_bars`** makes a table of bars. The node that owns a key keeps its bars.
 * **`follow_bars`** computes any bars in the subscriber, without a table.
+
+All three take the same definition, `Bars`. It is data: fields with an aggregation of a column or of arithmetic with columns
+(`(ask - bid).mean()`), and arithmetic with aggregations (`max - min`). It is checked when it is made, and becomes a program in
+which each column, expression and aggregation is there once, however many fields use it. `mean`, `var` and `std` need no
+earlier rows, so nodes keep them too. `std` is that of a sample, and null for a single row.
 
 **How a node keeps them.** A task folds each batch into the bars right after it was accepted, next to the write. A write does not
 wait for it, unless 256 MB of rows are waiting to be folded. A bar leaves the node only if somebody reads, follows or mirrors the

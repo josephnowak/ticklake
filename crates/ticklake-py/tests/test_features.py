@@ -57,7 +57,9 @@ def test_joins():
     ahead = finance.asof_join(trades, quotes, by="symbol", direction="forward", tolerance=timedelta(seconds=3))
     assert ahead.column("bid").to_pylist() == [None, 3.0, None]
     around = (timedelta(seconds=-2), timedelta(seconds=4))
-    found = finance.window_join(trades, quotes, around, {"n": ("count", "bid"), "top": ("max", "bid")}, by="symbol")
+    found = finance.window_join(
+        trades, quotes, around, {"n": ticklake.col("bid").count(), "top": ticklake.col("bid").max()}, by="symbol"
+    )
     assert found.column("n").to_pylist() == [2.0, 1.0, 2.0] and found.column("top").to_pylist() == [2.0, 3.0, 2.0]
     with pytest.raises(ticklake.InvalidRequest, match="direction"):
         finance.asof_join(trades, quotes, by="symbol", direction="sideways")
@@ -79,12 +81,12 @@ def test_sessions_and_functions():
     rows = ticks(-60, 7200)
     assert sessions.only(rows).num_rows == 7140
     assert pc.sum(pc.is_null(sessions.label(rows).column("session"))).as_py() == 60
-    ticklake.register_function("steps", lambda times, price: np.abs(np.diff(price)).sum())
-    bars = sessions.bars(rows, {"steps": ("custom", "steps", "price")}, by="symbol", every=timedelta(hours=1))
+    ticklake.aggregate("steps")(lambda times, price: np.abs(np.diff(price)).sum())
+    bars = sessions.bars(rows, {"steps": ticklake.col("price").apply("steps")}, by="symbol", every="1h")
     assert bars.num_rows == 6 and bars.column("steps").to_pylist()[0] == 3 * 1199
-    ticklake.register_function("bad", lambda times, price: 1 / 0)
+    ticklake.aggregate("bad")(lambda times, price: 1 / 0)
     with pytest.raises(ticklake.InvalidRequest, match="division"):
-        sessions.bars(rows, {"x": ("custom", "bad", "price")}, by="symbol")
+        sessions.bars(rows, {"x": ticklake.col("price").apply("bad")}, by="symbol")
 
 
 def test_adjusted_prices():
@@ -246,7 +248,7 @@ def test_polars_and_sql_see_what_a_read_sees(lake, unique):
         assert played.column("time").to_pylist() == sorted(whole["time"])
         # A table of bars has the live rows of its source, too.
         # Several rows have the same time, and only `order` says which of them opens a bar.
-        bars = ticklake.ohlcv(timedelta(minutes=1), size="price", order="seq")
+        bars = ticklake.Bars.ohlcv("1m", volume="price", order="seq").with_columns(count=ticklake.count())
         lake.create_bars("market.all", "market.bars", bars)
         feed.write(rows(520, 60, 0))
         minutes = pl.from_arrow(lake.read("market.bars")).sort("symbol", "time")
@@ -277,12 +279,104 @@ def test_a_producer_can_be_ahead(lake, table):
     assert prices(lake.read(table)) == list(range(300))
 
 
+def test_bars_of_expressions(lake):
+    """One definition for bars that are computed now, kept and followed, next to Polars."""
+    import polars as pl
+    from polars.testing import assert_frame_equal
+
+    table, count = "market.sized", 3000
+    rows = ticks(0, count).append_column("seq", pa.array(range(count), pa.int64()))
+    rows = rows.append_column(
+        "ask", pa.array([None if n % 7 == 0 else n + n % 5 / 4 for n in range(count)], pa.float64())
+    )
+    lake.create_table(table, rows.schema, key="symbol", time="time")
+    lake.write(table, rows)
+    price, ask, seq = ticklake.col("price"), ticklake.col("ask"), ticklake.col("seq")
+
+    @ticklake.aggregate("widest")
+    def widest(times, price, seq):
+        return (price - seq).max()
+
+    bars = ticklake.Bars(
+        "5m",
+        order="seq",
+        turnover=(price * seq).sum(),
+        mid=((price + ask) / 2).last(),
+        spread=(ask - price).mean(),
+        asks=ask.count(),
+        mean=(2 - -price).mean(),
+        std=price.std(),
+        span=(price.max() - price.min()) / 2,
+        half=1 - ticklake.count() / 2,
+        rows=ticklake.count(),
+        vwap=price.weighted_mean("seq"),
+    )
+    p, q = pl.col("price"), pl.col("seq").cast(pl.Float64)
+    frame = pl.from_arrow(rows).sort("time", "seq")
+    wanted = (
+        frame.group_by("symbol", pl.col("time").dt.truncate("5m"))
+        .agg(
+            turnover=(p * q).sum(),
+            mid=((p + pl.col("ask")) / 2).drop_nulls().last(),
+            spread=(pl.col("ask") - p).mean(),
+            asks=pl.col("ask").count().cast(pl.Int64),
+            mean=(2 + p).mean(),
+            std=p.std(),
+            span=(p.max() - p.min()) / 2,
+            half=1 - pl.len() / 2,
+            rows=pl.len().cast(pl.Int64),
+            vwap=(p * q).sum() / q.sum(),
+        )
+        .sort("symbol", "time")
+    )
+    check = lambda found: assert_frame_equal(pl.from_arrow(found).sort("symbol", "time").select(wanted.columns), wanted)
+    check(lake.aggregate(table, bars))
+    lake.create_bars(table, "market.wide", bars)
+    check(lake.read("market.wide"))
+    with pytest.warns(UserWarning, match="widest"):
+        lake.create_bars(table, "market.own", ticklake.Bars("5m", own=price.apply("widest", seq)))
+    assert lake.read("market.own").num_rows == wanted.height
+
+    assert repr(bars.with_columns(half=price.max())) == repr(bars).replace(
+        "half=(1.0 - (count() / 2.0))", "half=col('price').max()"
+    )
+    assert list(ticklake.Bars.ohlcv("1m").fields) == ["open", "high", "low", "close", "volume"]
+    nothing = {"x": price, "y": 3, "z": ("last", "price")}
+    for name, odd in nothing.items():
+        with pytest.raises(ticklake.InvalidRequest, match=name):
+            ticklake.Bars("1m", **{name: odd})
+    with pytest.raises(ticklake.InvalidRequest, match="both"):
+        price.max() - price
+    with pytest.raises(TypeError):
+        price + "seq"
+    for odd in ("", "5", "m", "1 h", "5m3", "1y", "1.5h"):
+        with pytest.raises(ticklake.InvalidRequest, match="duration"):
+            ticklake.Bars(odd, n=ticklake.count())
+    for text, same in (
+        ("1h30m", timedelta(minutes=90)),
+        ("1500ms", timedelta(milliseconds=1500)),
+        ("1d", 86_400_000_000),
+    ):
+        n = [lake.aggregate(table, ticklake.Bars(every, n=ticklake.count())) for every in (text, same)]
+        assert n[0].equals(n[1]) and n[0].num_rows > 0
+    for odd in (
+        ticklake.Bars("1m", price=ticklake.col("nothing").sum()),
+        ticklake.Bars("1m", symbol=ticklake.count()),
+        ticklake.Bars("1ns", n=ticklake.count()),
+        ticklake.Bars("1m"),
+    ):
+        with pytest.raises(ticklake.TicklakeError):
+            lake.aggregate(table, odd)
+
+
 def test_mirror_replay_and_live_bars(lake, table):
     lake.write(table, ticks(0, 300))
     with (
         lake.serve("a"),
         lake.mirror(table, start=START, rows=20) as mirror,
-        lake.follow_bars(table, ticklake.ohlcv(timedelta(minutes=1), size="price"), start=START) as bars,
+        lake.follow_bars(
+            table, ticklake.Bars.ohlcv("1m", volume="price").with_columns(count=ticklake.count()), start=START
+        ) as bars,
         lake.producer(table, "feed") as feed,
     ):
         feed.write(ticks(300, 60))
