@@ -8,6 +8,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray};
+use ticklake_core::Error;
 use ticklake_iceberg::{Catalog, Retry};
 use ticklake_node::{Client, Node, NodeConfig, Overflow, ProducerSettings, Shared};
 use ticklake_store::{Ids, MemoryStore};
@@ -54,9 +55,13 @@ impl Small {
     }
 
     async fn client(&self) -> (Client, Arc<SeriesTable>) {
+        self.client_with(|spec| spec.split.keys = Some(20)).await
+    }
+
+    async fn client_with(&self, change: impl FnOnce(&mut TableSpec)) -> (Client, Arc<SeriesTable>) {
         let client = Client::new(self.machine("client"));
         let mut spec = TableSpec::new(&["option"], &["underlying"], Some("time"));
-        spec.split.keys = Some(20);
+        change(&mut spec);
         let table = client.create_table(TABLE, &spec, schema()).await.unwrap();
         (client, table)
     }
@@ -98,6 +103,42 @@ fn sorted(batches: &[RecordBatch]) -> Vec<i64> {
     let mut found = numbers(batches);
     found.sort_unstable();
     found
+}
+
+/// Another producer's key is refused alone, also if its rows went together with others. Once it is free, it can be written.
+#[test]
+fn a_key_is_refused_alone_until_it_is_free() {
+    Small::run(async |world| {
+        let (client, _) = world.client_with(|spec| spec.claim_idle_s = Some(60)).await;
+        world.start("a").await;
+        let producer = async |name: &str, ahead| {
+            client.producer(TABLE, name, ProducerSettings { ahead, ..ProducerSettings::default() }).await.unwrap()
+        };
+        let count = async || client.read(TABLE, &Lookup::default()).await.map(|rows| numbers(&rows).len()).unwrap();
+        let mut first = producer("first", 0).await;
+        first.write(&rows(0..3)).await.unwrap();
+        let mut waiting = 3;
+        for ahead in [0, 100] {
+            let mut second = producer("second", ahead).await;
+            // Options 0 to 39, three of which belong to the first one.
+            let mut told = 0;
+            for part in 0..10 {
+                let done = second.write(&rows(40..80).slice(part * 4, 4)).await;
+                told += usize::from(matches!(done, Err(Error::Claimed(_))));
+            }
+            told += usize::from(matches!(second.receive().await, Err(Error::Claimed(_))));
+            assert!(told > 0);
+            waiting += 37;
+            assert_eq!(count().await, waiting, "all but three rows, with {ahead} ahead");
+        }
+        assert_eq!(client.retire(TABLE, &[0.into()]).await.unwrap(), 1);
+        producer("second", 0).await.write(&rows(80..81)).await.unwrap();
+        assert!(matches!(first.write(&rows(0..1)).await, Err(Error::Claimed(_))), "it has the key no more");
+        // Nothing comes of option 1 for more than a minute.
+        sleep(Duration::from_secs(90)).await;
+        producer("third", 0).await.write(&rows(81..82)).await.unwrap();
+        assert_eq!(count().await, waiting + 2);
+    });
 }
 
 /// Nodes publish seldom, but at once if somebody waits for it or if a producer has no room left.

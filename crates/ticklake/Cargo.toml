@@ -29,9 +29,11 @@ ticklake-s3.workspace = true
 ticklake-store.workspace = true
 ticklake-table.workspace = true
 arrow-array.workspace = true
+arrow-cast.workspace = true
 arrow-schema.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
+futures-util.workspace = true
 rcgen.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -42,4 +44,3 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 arrow-select.workspace = true
-futures-util.workspace = true

@@ -184,7 +184,7 @@ processes that commit to the same table at once make it slower, and not faster. 
 
 ## 8. Bulk writes
 
-`write` (Rust: `SeriesTable::load`) takes a stream of any size:
+`write` (Rust: `Table::load`) takes a stream of any size:
 
 1. A thread reads the source, a few batches ahead. Batches are checked, and small ones are joined to about 16 MB.
 2. Each is divided by partition, on several cores.

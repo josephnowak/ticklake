@@ -147,44 +147,6 @@ async fn rows_travel_through_a_cluster_that_changes() {
     lake.clean().await;
 }
 
-/// Another producer's key is refused alone, also if its rows went together with others. Once it is free, it can be written.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_key_is_refused_alone_until_it_is_free() {
-    let lake = Lake::new();
-    let client = lake.client(None).await;
-    let mut spec = TableSpec::new(&["option"], &["underlying"], Some("time"));
-    spec.claim_idle_s = Some(1);
-    client.create_table(TABLE, &spec, schema()).await.unwrap();
-    let node = lake.node("a", false, None).await;
-    let producer = async |name: &str, ahead| {
-        client.producer(TABLE, name, ProducerSettings { ahead, ..ProducerSettings::default() }).await.unwrap()
-    };
-    let count = async || client.read(TABLE, &Lookup::default()).await.map(|rows| numbers(&rows).len()).unwrap();
-    let mut first = producer("first", 0).await;
-    first.write(&rows(0..3)).await.unwrap();
-    let mut waiting = 3;
-    for ahead in [0, 100] {
-        let mut second = producer("second", ahead).await;
-        // Options 0 to 39, three of which belong to the first one.
-        let mut told = 0;
-        for part in 0..10 {
-            told += usize::from(matches!(second.write(&rows(40..80).slice(part * 4, 4)).await, Err(Error::Claimed(_))));
-        }
-        told += usize::from(matches!(second.receive().await, Err(Error::Claimed(_))));
-        assert!(told > 0);
-        waiting += 37;
-        assert_eq!(count().await, waiting, "all but three rows, with {ahead} ahead");
-    }
-    assert_eq!(client.retire(TABLE, &[0.into()]).await.unwrap(), 1);
-    producer("second", 0).await.write(&rows(80..81)).await.unwrap();
-    assert!(matches!(first.write(&rows(0..1)).await, Err(Error::Claimed(_))), "it has the key no more");
-    // Nothing comes of option 1 for more than a second.
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
-    producer("third", 0).await.write(&rows(81..82)).await.unwrap();
-    assert_eq!(count().await, waiting + 2);
-    node.node.stop().await.unwrap();
-}
-
 /// How fast rows come in and are found, over TCP and TLS with everything in one process.
 #[test]
 #[ignore = "a benchmark"]

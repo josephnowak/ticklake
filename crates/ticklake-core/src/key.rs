@@ -18,6 +18,18 @@ impl From<i64> for Component {
     }
 }
 
+impl From<i32> for Component {
+    fn from(value: i32) -> Self {
+        Self::Int(value.into())
+    }
+}
+
+impl From<String> for Component {
+    fn from(value: String) -> Self {
+        Self::Str(value.into())
+    }
+}
+
 impl From<&str> for Component {
     fn from(value: &str) -> Self {
         Self::Str(value.into())

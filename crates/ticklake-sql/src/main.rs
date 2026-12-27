@@ -49,7 +49,7 @@ async fn run() -> Result<()> {
         _ => return Err(Error::invalid("--certificate and --key go together")),
     };
     let token = std::env::var("TICKLAKE_TOKEN").ok().filter(|token| !token.is_empty());
-    let mut sql = Sql::new(ticklake::connect(&store).await?);
+    let mut sql = Sql::new(ticklake::Lake::open(&store).await?);
     if let Some(memory) = memory {
         let memory: usize = memory.parse().map_err(|_| Error::invalid("--memory-mb needs a number"))?;
         sql = sql.with_memory(memory << 20)?;

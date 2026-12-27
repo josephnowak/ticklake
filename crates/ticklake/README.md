@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use ticklake::arrow_array::{ArrayRef, Float64Array, RecordBatch, StringArray, TimestampMicrosecondArray};
 use ticklake::arrow_schema::{ArrowError, DataType, Field, Schema, TimeUnit};
-use ticklake::{Client, Datum, Lookup, ProducerSettings, Selection, Serve, Start, TableSpec};
+use ticklake::{Lake, Start, TableSpec};
 
 fn trades(second: i64) -> Result<RecordBatch, ArrowError> {
     let time = second * 1_000_000;
@@ -36,9 +36,7 @@ fn trades(second: i64) -> Result<RecordBatch, ArrowError> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Or s3://bucket/lake, with the usual AWS_* variables, or file:///data/lake.
-    let url = "memory://lake";
-    let shared = ticklake::share(ticklake::open_store(url).await?, url, None);
-    let lake = Client::new(shared.clone());
+    let lake = Lake::open("memory://lake").await?;
 
     let columns = Schema::new(vec![
         Field::new("symbol", DataType::Utf8, false),
@@ -46,25 +44,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Field::new("price", DataType::Float64, true),
     ]);
     let spec = TableSpec::new(&["symbol"], &[], Some("time"));
-    let table = lake.create_table("market.trades", &spec, ticklake::schema(&columns)?).await?;
+    let table = lake.create_table("market.trades", &spec, &columns).await?; // later: lake.table("market.trades")
 
     // History, straight into Iceberg.
-    table.write(&trades(1)?, Default::default()).await?;
+    table.write(&trades(1)?).await?;
 
     // Live rows, through a node in this process.
-    let node = ticklake::serve(shared, Serve::new("node-1")).await?;
-    node.ready(Duration::from_secs(60)).await?;
-    let mut feed = lake.producer("market.trades", "my-feed", ProducerSettings::default()).await?;
-    let mut live = lake.subscribe("market.trades", Selection::default(), Start::default()).await?;
+    let node = lake.serve("node-1").await?;
+    let mut feed = table.producer("my-feed").await?;
+    let mut live = table.scan().subscribe(Start::default()).await?;
     live.next(Duration::from_millis(1)).await?; // from here on it hears of every row
     feed.write(&trades(2)?).await?;
     let new = live.next(Duration::from_secs(10)).await?.ok_or("no rows came")?;
     assert_eq!(new.num_rows(), 2);
 
-    // A read has both.
-    let apple = Lookup::default().with("symbol", [Datum::string("AAPL")]);
-    let rows = lake.read("market.trades", &apple).await?;
+    // A read has both. `scan` prepares it, and `collect` reads. Without `with` it has all keys.
+    let rows = table
+        .scan()
+        .with("symbol", ["AAPL"])
+        .between("1970-01-01", "1970-01-02")
+        .columns(["time", "price"])
+        .collect()
+        .await?;
     assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 2);
+    assert_eq!(table.scan().last().await?.num_rows(), 2); // the newest row of each key
 
     feed.flush().await?; // now all of it is on the store
     node.stop().await?;
@@ -72,7 +75,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-A program that only uses a lake that others serve needs one line: `let lake = ticklake::connect("s3://bucket/lake").await?;`.
+A program that only uses a lake that others serve does the same without `serve`. Matrices, bars, books and older versions of a table
+are in `lake.client()`.
 
 ## A cluster
 

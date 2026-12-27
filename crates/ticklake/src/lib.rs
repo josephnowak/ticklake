@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 mod access;
+mod lake;
 mod net;
 #[doc(hidden)]
 pub mod wire;
@@ -18,14 +19,16 @@ use ticklake_store::{CachedStore, Ids, LocalStore, MemoryStore, SharedStore, pro
 use tokio::task::JoinHandle;
 
 pub use access::{Grant, Identity, Rights};
+pub use lake::{Lake, Options, Table, TableScan, Time};
 pub use net::{Listener, TcpNetwork, without_secret};
+pub use ticklake_core::{Component, SeriesKey};
 pub use ticklake_core::{Error, Result};
 pub use ticklake_iceberg::iceberg::spec::Datum;
 pub use ticklake_node::{
     Client, Limits, Maintenance, Overflow, Producer, ProducerSettings, Shared, Start, Subscription,
 };
 pub use ticklake_store::CacheLimits;
-pub use ticklake_table::{Bars, Load, Lookup, Selection, SeriesTable, TableSpec};
+pub use ticklake_table::{Bars, FileRef, Load, Lookup, Selection, SeriesTable, TableSpec};
 /// The versions of Arrow that rows and schemas must have.
 pub use {arrow_array, arrow_schema};
 pub use {
@@ -35,6 +38,7 @@ pub use {
 
 /// Open the store of a lake: `s3://bucket/prefix`, `file:///directory`, or `memory://name` for tests in one
 /// process. It must refuse conditional writes that should fail, or commits would be lost.
+#[doc(hidden)]
 pub async fn open_store(url: &str) -> Result<SharedStore> {
     let store: SharedStore = if url.starts_with("s3://") {
         Arc::new(S3Store::open(url, &S3Settings::default())?)
@@ -50,11 +54,13 @@ pub async fn open_store(url: &str) -> Result<SharedStore> {
 }
 
 /// The same store with a cache of data files and manifests, which never change.
+#[doc(hidden)]
 pub fn cached(store: SharedStore, url: &str, limits: CacheLimits) -> SharedStore {
     Arc::new(CachedStore::new(store, url, limits))
 }
 
 /// What a client and a node of this process share.
+#[doc(hidden)]
 pub fn share(store: SharedStore, url: &str, identity: Option<Identity>) -> Shared {
     let clock = Arc::new(SystemClock);
     let ids = Ids::default();
@@ -77,11 +83,7 @@ pub fn schema(columns: &arrow_schema::Schema) -> Result<ticklake_iceberg::iceber
     ticklake_iceberg::iceberg::arrow::arrow_schema_to_schema_auto_assign_ids(columns).map_err(ticklake_iceberg::ours)
 }
 
-/// Open a lake.
-pub async fn connect(url: &str) -> Result<Client> {
-    Ok(Client::new(share(open_store(url).await?, url, own_identity()?)))
-}
-
+/// How to run a node: `Lake::serve` takes it. `Serve::new` has the usual settings.
 #[derive(Clone, Debug)]
 pub struct Serve {
     pub name: String,
@@ -175,7 +177,8 @@ impl Running {
     }
 }
 
-/// Start a node in this process.
+/// Start a node in this process, and do not wait for it: `Lake::serve` does.
+#[doc(hidden)]
 pub async fn serve(shared: Shared, settings: Serve) -> Result<Running> {
     // A node deletes the logs of its earlier lives, so no other one may have the same directory.
     let root = shared.catalog.root();
