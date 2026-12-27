@@ -30,7 +30,7 @@ ticklake-node.workspace = true
 ticklake-store.workspace = true
 ticklake-table.workspace = true
 arrow-array.workspace = true
-arrow-flight = { version = "58.4", features = ["flight-sql"] }
+arrow-flight = { version = "60.2", features = ["flight-sql"] }
 arrow-ipc.workspace = true
 arrow-schema.workspace = true
 async-trait.workspace = true
