@@ -374,7 +374,9 @@ def test_mirror_replay_and_live_bars(lake, table):
     with (
         lake.serve("a"),
         lake.mirror(table, start=START, rows=20) as mirror,
-        lake.follow_bars(table, ticklake.Bars.ohlcv("1m", volume="price").with_columns(count=ticklake.count()), start=START) as bars,
+        lake.follow_bars(
+            table, ticklake.Bars.ohlcv("1m", volume="price").with_columns(count=ticklake.count()), start=START
+        ) as bars,
         lake.producer(table, "feed") as feed,
     ):
         feed.write(ticks(300, 60))

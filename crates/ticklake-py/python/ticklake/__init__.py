@@ -28,7 +28,6 @@ from typing import Any, Self
 import numpy as np
 import pyarrow as pa
 
-
 from ticklake._core import (
     AlreadyExists,
     Claimed,
