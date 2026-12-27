@@ -47,7 +47,11 @@ something fails, is in [how it works](how-it-works.md).
 
 ## 2. Install
 
-There is no package on PyPI yet. Build it from the repository, with Rust installed:
+```bash
+pip install ticklake
+```
+
+There are ready packages for Linux and macOS (x86-64 and ARM) and for Windows (x86-64). Elsewhere, or to change it, build it from the repository, with Rust installed:
 
 ```bash
 pip install maturin

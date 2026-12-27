@@ -7,7 +7,13 @@ Live and historical time series on an object store, in Apache Iceberg tables.
 * **S3 is all that machines share**: no broker, no database and no catalog service.
 * **For market data**: bars, order books, as-of joins, dense matrices for backtests, SQL.
 
-It is written in Rust, with a Python package on top. This is an early version, and nothing is published yet.
+It is written in Rust, with a Python package on top. This is an early version: the API and what is stored can still
+change.
+
+```bash
+pip install ticklake      # Python
+cargo add ticklake        # Rust
+```
 
 | Start here | |
 |---|---|

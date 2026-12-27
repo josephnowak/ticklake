@@ -4,15 +4,40 @@ build-backend = "maturin"
 
 [project]
 name = "ticklake"
-version = "0.1.0"
+# The version is that of the Rust crates, in `Cargo.toml`.
+dynamic = ["version"]
 description = "Live and historical time series on an object store, in Apache Iceberg"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = ["numpy>=2", "pyarrow>=18"]
+keywords = ["time series", "market data", "iceberg", "s3", "arrow"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Database",
+    "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+polars = ["polars>=1.30"]
+
+[project.urls]
+Repository = "https://github.com/josephnowak/ticklake"
+Documentation = "https://github.com/josephnowak/ticklake/blob/main/docs/guide-python.md"
 
 [tool.maturin]
 module-name = "ticklake._core"
 python-source = "python"
 features = ["pyo3/extension-module"]
+strip = true
 
 [tool.ruff]
 line-length = 120
