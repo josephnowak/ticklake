@@ -624,7 +624,7 @@ impl Shard {
                     let seq = chunk.seq;
                     state.pending.push(chunk);
                     self.memory.used.fetch_add(bytes, Relaxed);
-                    break Some((logged, seq));
+                    break Some((logged, seq, position));
                 }
             }
             // One before it is still on its way, or was lost.
@@ -633,7 +633,8 @@ impl Shard {
             }
         };
         self.changed.notify_waiters();
-        let Some((logged, seq)) = taken else { return self.confirm(producer, position).await };
+        // With what it takes back, if it does.
+        let Some((logged, seq, position)) = taken else { return self.confirm(producer, position).await };
         // On disk before anybody hears of it.
         let done = match logged {
             None => Ok(()),
