@@ -32,6 +32,8 @@ pub struct Outcome {
     pub crashes: u64,
     /// How long nobody led, in milliseconds.
     pub idle_ms: u64,
+    /// A digest of all that happened, and when.
+    pub history: u64,
 }
 
 #[derive(Default)]
@@ -214,7 +216,13 @@ impl World {
         if stored.map_or(0, |stored| stored.version) < last {
             return Err(format!("the confirmed version {last} is gone"));
         }
-        Ok(Outcome { terms: ledger.holders.len(), commits: ledger.commits.len(), crashes: ledger.crashes, idle_ms })
+        Ok(Outcome {
+            terms: ledger.holders.len(),
+            commits: ledger.commits.len(),
+            crashes: ledger.crashes,
+            idle_ms,
+            history: self.dice.history(),
+        })
     }
 }
 

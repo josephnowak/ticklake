@@ -8,10 +8,13 @@
 pub mod cluster;
 pub mod commits;
 pub mod leases;
+mod scenarios;
 
+use std::fmt::Debug;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -26,21 +29,47 @@ pub fn run<T>(simulation: impl Future<Output = T>) -> T {
     runtime.expect("a runtime without I/O").block_on(simulation)
 }
 
-/// The seed's decisions, shared by everything in one world.
+/// The seed's decisions, shared by everything in one world, and a digest of all that happened there.
 #[derive(Clone, Debug)]
-pub struct Dice(Arc<Mutex<Rng>>);
+pub struct Dice(Arc<Mutex<(Rng, DefaultHasher)>>, Instant);
 
 impl Dice {
     pub fn new(seed: u64) -> Self {
-        Self(Arc::new(Mutex::new(Rng::new(seed))))
+        Self(Arc::new(Mutex::new((Rng::new(seed), DefaultHasher::new()))), Instant::now())
+    }
+
+    fn both(&self) -> MutexGuard<'_, (Rng, DefaultHasher)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn below(&self, limit: u64) -> u64 {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).below(limit)
+        let found = self.both().0.below(limit);
+        self.note(&found);
+        found
     }
 
     pub fn chance(&self, probability: f64) -> bool {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).chance(probability)
+        let found = self.both().0.chance(probability);
+        self.note(&found);
+        found
+    }
+
+    /// Something happens now. Two runs of a seed must have the same things at the same times in the same order. With the
+    /// variable `TICKLAKE_TRACE` they are printed, to compare two runs that differ.
+    pub fn note(&self, what: &(impl Hash + Debug)) {
+        static TRACE: LazyLock<bool> = LazyLock::new(|| std::env::var_os("TICKLAKE_TRACE").is_some());
+        let at = self.1.elapsed();
+        if *TRACE {
+            println!("{at:?} {what:?}");
+        }
+        let history = &mut self.both().1;
+        at.hash(history);
+        what.hash(history);
+    }
+
+    /// All that happened so far, as a number.
+    pub fn history(&self) -> u64 {
+        self.both().1.finish()
     }
 
     pub fn millis(&self, range: Range<u64>) -> Duration {
@@ -138,35 +167,52 @@ impl SimStore {
     }
 }
 
+/// What counts of an object. The properties in metadata of Iceberg are in any order, so only its length does.
+fn contents(key: &str, data: &Bytes) -> (usize, Option<u64>) {
+    let digest = || {
+        let mut digest = DefaultHasher::new();
+        data.hash(&mut digest);
+        digest.finish()
+    };
+    (data.len(), key.ends_with(".parquet").then(digest))
+}
+
 #[async_trait]
 impl ObjectStore for SimStore {
     async fn get(&self, key: &str) -> Result<Object> {
+        self.dice.note(&("get", key));
         self.read(self.inner.get(key)).await
     }
 
     async fn get_range(&self, key: &str, range: Range<u64>) -> Result<Bytes> {
+        self.dice.note(&("get_range", key, &range));
         self.read(self.inner.get_range(key, range)).await
     }
 
     async fn head(&self, key: &str) -> Result<ObjectMeta> {
+        self.dice.note(&("head", key));
         self.read(self.inner.head(key)).await
     }
 
     async fn put(&self, key: &str, data: Bytes, condition: Condition) -> Result<ObjectMeta> {
+        self.dice.note(&("put", key, contents(key, &data)));
         let (inner, key) = (self.inner.clone(), key.to_owned());
         self.write(async move { inner.put(&key, data, condition).await }).await
     }
 
     async fn put_parts(&self, key: &str, parts: Vec<Bytes>) -> Result<ObjectMeta> {
+        self.dice.note(&("put_parts", key, parts.iter().map(|part| contents(key, part)).collect::<Vec<_>>()));
         let (inner, key) = (self.inner.clone(), key.to_owned());
         self.write(async move { inner.put_parts(&key, parts).await }).await
     }
 
     async fn list(&self, prefix: &str) -> Result<Vec<ObjectMeta>> {
+        self.dice.note(&("list", prefix));
         self.read(self.inner.list(prefix)).await
     }
 
     async fn delete(&self, key: &str) -> Result<()> {
+        self.dice.note(&("delete", key));
         let (inner, key) = (self.inner.clone(), key.to_owned());
         self.write(async move { inner.delete(&key).await }).await
     }

@@ -550,8 +550,8 @@ is missing or doubled. Damaged disks, several bulk loads and other engines have 
 
 **Tests.** The simulator (`ticklake-sim cluster`) runs four nodes, three producers, a reader and a subscriber with the production
 code in simulated time, while nodes crash, stop for a while, leave and lose the network, clocks are wrong, and the store fails. At
-the end each row must be there exactly once. CI runs 100 new histories for each change, and the
-workflow `replay` runs any others. Mistakes that were made on purpose, to see whether it
+the end each row must be there exactly once. A seed gives the same history on every machine, up to each request and the content of
+each data file. CI runs the same 100 for each change, the workflow `nightly` 1000 new ones, and `replay` any others. Mistakes that were made on purpose, to see whether it
 notices, were all found. Joins, matrices and loads are compared with simple definitions on random data. DuckDB and pyiceberg read
 the files. The code of the Python guide runs as a test.
 

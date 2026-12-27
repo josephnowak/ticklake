@@ -1,7 +1,7 @@
 name: release
 
 # A tag `v1.2.3` publishes that version to crates.io. The secret CARGO_REGISTRY_TOKEN must be set. What is published stays public
-# for ever, so do it only from a commit whose checks have passed.
+# for ever, so it stops unless all checks of that commit have passed, also those of the wheels for Python.
 on:
   push:
     tags: ["v*"]
@@ -10,6 +10,7 @@ concurrency:
   group: release
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -18,6 +19,10 @@ jobs:
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v7
+      - name: the checks of this commit passed
+        run: bash tools/rust/passed.sh "$GITHUB_SHA" ci rust package python-package
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - name: the tag is the version

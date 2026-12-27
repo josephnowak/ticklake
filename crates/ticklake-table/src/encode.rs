@@ -36,7 +36,11 @@ pub(crate) fn parquet_error(error: ParquetError) -> Error {
     Error::invalid(format!("parquet: {error}"))
 }
 
+/// How many things to do at once. A simulation is the same on every machine, whatever that has.
 pub(crate) fn cores() -> usize {
+    if INLINE.load(Relaxed) {
+        return 4;
+    }
     std::thread::available_parallelism().map_or(4, usize::from)
 }
 

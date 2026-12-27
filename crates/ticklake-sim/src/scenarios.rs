@@ -1,0 +1,180 @@
+//! Small clusters in which one thing happens, and what must come of it, in simulated time. So a slow machine changes nothing,
+//! and a limit of 200 ms is about how the code waits, and not about who else works on the machine.
+
+#![cfg(test)]
+#![allow(clippy::unwrap_used)]
+
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
+
+use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray};
+use ticklake_iceberg::{Catalog, Retry};
+use ticklake_node::{Client, Node, NodeConfig, Overflow, ProducerSettings, Shared};
+use ticklake_store::{Ids, MemoryStore};
+use ticklake_table::{Age, Data, Lookup, Piece, Selection, SeriesTable, TableSpec};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep};
+
+use crate::cluster::{SimNetwork, TABLE, Wires, numbers, schema};
+use crate::{Dice, SimClock, SimStore, Weather};
+
+/// The store has no faults. Calls take as long as in the other simulations.
+struct Small {
+    dice: Dice,
+    began: Instant,
+    memory: MemoryStore,
+    wires: Arc<Wires>,
+}
+
+impl Small {
+    fn run(play: impl AsyncFnOnce(Self)) {
+        ticklake_table::run_inline();
+        crate::run(async {
+            let (memory, wires) = (MemoryStore::new(), Arc::default());
+            play(Self { dice: Dice::new(1), began: Instant::now(), memory, wires }).await;
+        });
+    }
+
+    fn machine(&self, name: &str) -> Shared {
+        let store = Arc::new(SimStore {
+            inner: self.memory.clone(),
+            dice: self.dice.clone(),
+            weather: Weather { error: 0.0, lost: 0.0, unanswered: 0.0, slow: 0.0 },
+            calm: Arc::default(),
+        });
+        let clock = Arc::new(SimClock::new(self.began, 0));
+        let ids = Ids::seeded(self.dice.below(u64::MAX));
+        Shared {
+            catalog: Catalog::new(store.clone(), "sim://lake", clock.clone(), ids.clone(), Retry::default()),
+            store,
+            clock,
+            ids,
+            network: Arc::new(SimNetwork { wires: self.wires.clone(), dice: self.dice.clone(), own: name.into() }),
+        }
+    }
+
+    async fn client(&self) -> (Client, Arc<SeriesTable>) {
+        let client = Client::new(self.machine("client"));
+        let mut spec = TableSpec::new(&["option"], &["underlying"], Some("time"));
+        spec.split.keys = Some(20);
+        let table = client.create_table(TABLE, &spec, schema()).await.unwrap();
+        (client, table)
+    }
+
+    async fn start(&self, name: &str) -> JoinHandle<()> {
+        let node = Node::new(NodeConfig::new(name, name), self.machine(name)).unwrap();
+        self.wires.nodes.lock().unwrap_or_else(PoisonError::into_inner).insert(name.into(), node.clone());
+        let work = tokio::spawn({
+            let node = node.clone();
+            async move { node.run().await }
+        });
+        for _ in 0..600 {
+            if node.is_active() {
+                return work;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{name} does not come up");
+    }
+
+    fn crash(&self, name: &str, work: &JoinHandle<()>) {
+        self.wires.nodes.lock().unwrap_or_else(PoisonError::into_inner).remove(name);
+        work.abort();
+    }
+}
+
+fn rows(range: std::ops::Range<i64>) -> RecordBatch {
+    let names = ["SPX", "NDX", "VIX"];
+    let columns: [(&str, ArrayRef); 4] = [
+        ("underlying", Arc::new(StringArray::from_iter_values(range.clone().map(|n| names[(n % 40 % 3) as usize])))),
+        ("option", Arc::new(Int64Array::from_iter_values(range.clone().map(|n| n % 40)))),
+        ("time", Arc::new(TimestampMicrosecondArray::from_iter_values(range.clone().map(|n| n * 1000)))),
+        ("n", Arc::new(Int64Array::from_iter_values(range))),
+    ];
+    RecordBatch::try_from_iter(columns).unwrap()
+}
+
+fn sorted(batches: &[RecordBatch]) -> Vec<i64> {
+    let mut found = numbers(batches);
+    found.sort_unstable();
+    found
+}
+
+/// Nodes publish seldom, but at once if somebody waits for it or if a producer has no room left.
+#[test]
+fn nodes_publish_when_somebody_needs_it() {
+    Small::run(async |world| {
+        let (client, _) = world.client().await;
+        world.start("a").await;
+        let settings = ProducerSettings { buffer_bytes: 200_000, ..ProducerSettings::default() };
+        let mut feed = client.producer(TABLE, "feed", settings).await.unwrap();
+        let began = Instant::now();
+        for part in 0..20 {
+            feed.write(&rows(part * 1000..(part + 1) * 1000)).await.unwrap();
+        }
+        feed.flush().await.unwrap();
+        assert_eq!(feed.buffered(), 0);
+        // By itself it would publish after 30 s.
+        assert!(began.elapsed() < Duration::from_secs(25), "{:?}", began.elapsed());
+    });
+}
+
+/// With nobody there, a producer that must not wait goes on, and counts what it gave up.
+#[test]
+fn a_producer_that_drops_never_waits() {
+    Small::run(async |world| {
+        let (client, _) = world.client().await;
+        let work = world.start("a").await;
+        let settings =
+            ProducerSettings { overflow: Overflow::Drop, buffer_bytes: 3_000_000, ..ProducerSettings::default() };
+        let mut feed = client.producer(TABLE, "feed", settings).await.unwrap();
+        feed.write(&rows(0..1000)).await.unwrap();
+        feed.receive().await.unwrap();
+        world.crash("a", &work);
+        let mut slowest = Duration::ZERO;
+        for part in 1..200 {
+            let one = Instant::now();
+            let _ = feed.write(&rows(part * 1000..(part + 1) * 1000)).await;
+            slowest = slowest.max(one.elapsed());
+            sleep(Duration::from_millis(5)).await;
+        }
+        assert!(slowest < Duration::from_millis(200), "{slowest:?}");
+        assert!(feed.buffered() <= 3_100_000 && feed.lost() > 50_000, "{} {}", feed.buffered(), feed.lost());
+        // What it still has comes to the next node, the newest rows among it.
+        world.start("a").await;
+        let mut last = feed.flush().await;
+        for _ in 0..20 {
+            if last.is_ok() {
+                break;
+            }
+            last = feed.flush().await;
+        }
+        last.unwrap();
+        let found = sorted(&client.read(TABLE, &Lookup::default()).await.unwrap());
+        assert_eq!(found.len() as u64 + feed.lost(), 200_000);
+        assert_eq!(found.last(), Some(&199_999));
+    });
+}
+
+/// Whoever comes back after a while reads many missed pieces at the same time, and gets them in their order.
+#[test]
+fn many_pieces_are_read_together() {
+    Small::run(async |world| {
+        let (_, table) = world.client().await;
+        let mut pieces = Vec::new();
+        for part in 0..100 {
+            let files = table.prepare(&rows(part * 40..(part + 1) * 40), true).await.unwrap();
+            let data = Data::Files(files);
+            pieces.push(Piece { writer: "a".into(), last: part as u64, age: Age::default(), data });
+        }
+        let began = Instant::now();
+        table.read_each(&Selection::default(), &pieces[..1]).await.unwrap();
+        let one = began.elapsed();
+        let began = Instant::now();
+        let found = table.read_each(&Selection::default(), &pieces).await.unwrap();
+        assert!(began.elapsed() < one * 10, "{:?} for 100 pieces, and {one:?} for one", began.elapsed());
+        for (part, rows) in (0..).zip(&found) {
+            assert_eq!(sorted(rows), (part * 40..(part + 1) * 40).collect::<Vec<_>>());
+        }
+    });
+}

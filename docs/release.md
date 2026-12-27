@@ -29,7 +29,8 @@ One tag publishes everything, with one version: the Rust crates to crates.io and
 
 1. Set the version in `Cargo.toml`, in `[workspace.package]` and for each `ticklake…` in `[workspace.dependencies]`, and merge it.
    Before 1.0, a change that breaks programs raises the second number. The Python package takes it from there.
-2. The checks on `main` must have passed. Run the workflow `python-package` by hand to build and test the wheels.
+2. Wait for the checks on `main`, and run the workflow `python-package` by hand to build and test the wheels. Without both, for
+   this very commit, the tag publishes nothing.
 3. `git tag v0.1.0 && git push origin v0.1.0`. The workflows `release` and `python-package` do the rest. If one stops, run it again.
 
 crates.io takes only a few new names at once, so the first release waits in between and can take more than an hour.

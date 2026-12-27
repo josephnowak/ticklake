@@ -207,7 +207,10 @@ impl Catalog {
         let metadata = table.metadata();
         let mut named = BTreeSet::new();
         let mut manifests = BTreeMap::new();
-        for snapshot in metadata.snapshots() {
+        // They come in any order, and a simulation must do the same each time.
+        let mut snapshots: Vec<_> = metadata.snapshots().collect();
+        snapshots.sort_by_key(|snapshot| snapshot.sequence_number());
+        for snapshot in snapshots {
             named.insert(self.key_of(snapshot.manifest_list())?);
             for manifest in self.manifests_of(&table, snapshot).await? {
                 manifests.insert(manifest.manifest_path.clone(), manifest);

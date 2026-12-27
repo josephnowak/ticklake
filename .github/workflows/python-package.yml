@@ -77,8 +77,15 @@ jobs:
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
+      actions: read
+      contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@v7
+      - name: the checks of this commit passed
+        run: bash tools/rust/passed.sh "$GITHUB_SHA" ci rust package
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/download-artifact@v8
         with:
           path: dist
