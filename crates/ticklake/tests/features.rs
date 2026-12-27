@@ -621,7 +621,7 @@ async fn the_last_revision_counts() {
 
 /// What the first page of the documentation shows, with several keys, times of all kinds, and what cannot work.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_scan_is_narrowed_step_by_step() {
+async fn rows_are_narrowed_step_by_step() {
     let own = lake().await;
     let lake = ticklake::Lake::open(&own.url).await.unwrap();
     let columns = ticklake::table::arrow_schema(&schema()).unwrap();
@@ -637,26 +637,35 @@ async fn a_scan_is_narrowed_step_by_step() {
     feed.write(&ticks(&of(24..48))).await.unwrap();
     feed.receive().await.unwrap();
 
-    let count = async |scan: ticklake::TableScan| {
-        scan.collect().await.unwrap().iter().map(RecordBatch::num_rows).sum::<usize>()
+    let count = async |rows: ticklake::TableRows| {
+        rows.collect().await.unwrap().iter().map(RecordBatch::num_rows).sum::<usize>()
     };
-    let scan = || table.scan();
-    assert_eq!(count(scan()).await, 3 * 48);
-    assert_eq!(count(scan().with("symbol", [1, 3])).await, 2 * 48);
-    assert_eq!(count(scan().with("symbol", [1, 3]).with("symbol", [3, 2])).await, 48, "both must hold");
-    assert_eq!(count(scan().with("symbol", Vec::<i64>::new())).await, 0, "none of them");
-    assert_eq!(count(scan().between("1970-01-01T23:00:00Z", "1970-01-02T01:00:00Z")).await, 3 * 2);
-    assert_eq!(count(scan().from(47 * hour)).await, 3);
+    let some = || table.rows();
+    assert_eq!(count(some()).await, 3 * 48);
+    assert_eq!(count(some().with("symbol", [1, 3])).await, 2 * 48);
+    assert_eq!(count(some().with("symbol", [1, 3]).with("symbol", [3, 2])).await, 48, "both must hold");
+    assert_eq!(count(some().with("symbol", Vec::<i64>::new())).await, 0, "none of them");
+    assert_eq!(count(some().between("1970-01-01T23:00:00Z", "1970-01-02T01:00:00Z")).await, 3 * 2);
+    assert_eq!(count(some().from(47 * hour)).await, 3);
     let later = std::time::UNIX_EPOCH + Duration::from_secs(3600);
-    assert_eq!(count(scan().with("symbol", [2]).until(later)).await, 1);
-    let rows = scan().with("symbol", [2]).columns(["price"]).collect().await.unwrap();
+    assert_eq!(count(some().with("symbol", [2]).until(later)).await, 1);
+    let calendar = ticklake::Calendar::Times(vec![0, 23 * hour, 47 * hour, 48 * hour]);
+    let grid = ticklake::Scan { fields: Some(vec!["price".into()]), ..ticklake::Scan::whole(calendar) };
+    let batch = table.scan(grid).await.unwrap().next().await.unwrap().unwrap();
+    let values = batch.field("price").unwrap();
+    assert_eq!(
+        (batch.shape(), &values[..9]),
+        ((4, 3), &[100.0, 200.0, 300.0, 123.0, 223.0, 323.0, 147.0, 247.0, 347.0][..])
+    );
+    assert!(values[9..].iter().all(|value| value.is_nan()));
+    let rows = some().with("symbol", [2]).columns(["price"]).collect().await.unwrap();
     assert!(rows.iter().all(|rows| rows.num_columns() == 1));
-    assert_eq!(scan().with("symbol", [1, 2]).last().await.unwrap().num_rows(), 2);
-    assert!(matches!(scan().with("price", [1]).collect().await, Err(Error::InvalidRequest(_))));
-    assert!(matches!(scan().from("soon").collect().await, Err(Error::InvalidRequest(_))));
-    assert!(matches!(scan().columns(["price"]).subscribe(Start::default()).await, Err(Error::InvalidRequest(_))));
+    assert_eq!(some().with("symbol", [1, 2]).last().await.unwrap().num_rows(), 2);
+    assert!(matches!(some().with("price", [1]).collect().await, Err(Error::InvalidRequest(_))));
+    assert!(matches!(some().from("soon").collect().await, Err(Error::InvalidRequest(_))));
+    assert!(matches!(some().columns(["price"]).subscribe(Start::default()).await, Err(Error::InvalidRequest(_))));
 
-    let mut live = scan().with("symbol", [2]).subscribe(Start { history: true, ..Start::default() }).await.unwrap();
+    let mut live = some().with("symbol", [2]).subscribe(Start { history: true, ..Start::default() }).await.unwrap();
     let mut found = 0;
     while found < 48 {
         found += live.next(Duration::from_secs(20)).await.unwrap().expect("the rows of now").num_rows();

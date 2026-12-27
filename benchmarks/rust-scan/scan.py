@@ -47,12 +47,12 @@ def query(url: str, name: str) -> object:
     if name == "read into memory":
         return lake.read(TABLE).num_rows
     if name == "polars, group all":
-        frame = lake.scan(TABLE).group_by("option_id").agg(pl.col("size").sum(), pl.col("price").max())
+        frame = lake.lazy(TABLE).group_by("option_id").agg(pl.col("size").sum(), pl.col("price").max())
         return frame.collect(engine="streaming").height
     if name == "sql, group all":
         return lake.sql(group).num_rows
     if name == "polars, one key":
-        return lake.scan(TABLE).filter(pl.col("option_id") == 77).collect().height
+        return lake.lazy(TABLE).filter(pl.col("option_id") == 77).collect().height
     if name == "sql, one key":
         return lake.sql("SELECT * FROM market.trades WHERE option_id = 77").num_rows
     if name == "replay, all":

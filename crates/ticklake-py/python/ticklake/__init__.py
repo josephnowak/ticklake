@@ -11,7 +11,7 @@
         feed.write(ticks)
 
 Tables go in and out as Arrow, and anything that gives Arrow is accepted: pyarrow, Polars, pandas, or a
-dictionary of columns. Matrices are NumPy arrays, with a row for each time and a column for each series.
+dictionary of columns. `scan` gives matrices as NumPy arrays, with a row for each time and a column for each series.
 """
 
 from __future__ import annotations
@@ -41,18 +41,17 @@ from ticklake._core import Lake as _Lake
 __all__ = [
     "AlreadyExists",
     "Bars",
+    "Batch",
     "Book",
     "Claimed",
     "Forbidden",
     "InvalidRequest",
     "Lake",
-    "Matrix",
     "Mirror",
     "NotFound",
     "Snapshot",
     "TicklakeError",
     "Unavailable",
-    "Window",
     "connect",
     "ohlcv",
     "register_function",
@@ -268,35 +267,36 @@ def _column(values: Any, schema: pa.Schema, name: str) -> Any:
     return pa.array(values, schema.field(name).type if name in schema.names else None)
 
 
-@dataclass(frozen=True)
-class Matrix:
-    """Numbers by time and series, with NaN where there is none."""
+@dataclass(frozen=True, repr=False)
+class Batch:
+    """Consecutive rows of a calendar. `batch["close"]` is a read-only array with a row for each time and a column for each series,
+    and NaN where there is no value. No access copies anything, and the arrays stay valid for as long as somebody has them."""
 
     times: np.ndarray
-    series: list[Key]
-    fields: dict[str, np.ndarray]
+    series: tuple[Key, ...]
+    """The columns: the same in each batch of a scan."""
+    overlap: int
+    """So many of the first rows were in the batch before, too."""
+    _grids: dict[str, np.ndarray]
 
     def __getitem__(self, field: str) -> np.ndarray:
-        return self.fields[field]
+        return self._grids[field]
 
-
-@dataclass(frozen=True)
-class Window:
-    """Some rows of a calendar. `grids` has a column for each series of the whole scan and no copy was made;
-    `columns` says which of them belong to this window."""
-
-    times: np.ndarray
-    columns: np.ndarray
-    grids: dict[str, np.ndarray]
-    all_series: list[Key]
+    def __repr__(self) -> str:
+        return f"Batch(shape={self.shape}, fields={self.fields}, overlap={self.overlap})"
 
     @property
-    def series(self) -> list[Key]:
-        return [self.all_series[column] for column in self.columns]
+    def fields(self) -> tuple[str, ...]:
+        return tuple(self._grids)
 
-    def __getitem__(self, field: str) -> np.ndarray:
-        """A field with the columns of this window alone, as a copy."""
-        return self.grids[field][:, self.columns]
+    @property
+    def shape(self) -> tuple[int, int]:
+        return len(self.times), len(self.series)
+
+    @property
+    def nbytes(self) -> int:
+        """The memory of all fields, with the rows that come again."""
+        return sum(grid.nbytes for grid in self._grids.values())
 
 
 @dataclass(frozen=True)
@@ -473,33 +473,46 @@ class Lake:
         table of bars, the bars with the newest rows of their source."""
         return _read(partial(self._core.read, table), self._table(table), where, start, end, columns)
 
-    def read_matrix(
-        self, table: str, times: Any, series: Iterable[Any] | None = None, fields: Sequence[str] | None = None
-    ) -> Matrix:
-        """The values at some times. The series are given by their key, or are all of the table."""
-        return _read_matrix(partial(self._core.read_matrix, table), self._table(table), times, series, fields)
-
-    def scan_window(
+    def scan(
         self,
         table: str,
         calendar: Any,
-        size: int,
         *,
-        step: int = 1,
         fields: Sequence[str] | None = None,
         series: Iterable[Any] | None = None,
         lives: Mapping[Any, tuple[Time | None, Time | None]] | None = None,
+        batch_size: int | None = None,
+        batch_bytes: int | None = None,
+        overlap: int = 0,
+        prefetch: int = 1,
         by_day: bool = True,
-        chunk_bytes: int = 1 << 30,
-    ) -> Iterator[Window]:
-        """Dense windows of `size` rows that roll over a calendar of days. With `by_day=False` the calendar has exact times.
+    ) -> Iterator[Batch]:
+        """Dense NumPy arrays over a calendar of days, batch after batch: a row for each time and a column for each series.
 
-        `lives` says when each series was listed and delisted: values outside are hidden, and a window only has the
-        series that live in it. The next part of the calendar is read while you work on this one.
-        """
-        known = self._table(table)
-        call = partial(self._core.scan_window, table)
-        yield from _scan_window(call, known, calendar, size, step, fields, series, lives, by_day, chunk_bytes)
+        * `series` are the columns, in this order. Without it they are all series of the table, sorted, also those that are listed
+          later: their names alone tell something of the future.
+        * `lives` says when each series was listed and delisted: `{key: (first, end)}`, where `end` is not in it any more and
+          `None` is open. Values outside are hidden.
+        * A batch has `batch_size` new rows, or as many as take `batch_bytes`, which is 1 GiB unless you say otherwise.
+        * With `overlap`, a batch begins with so many rows of before, for calculations that look back.
+        * `prefetch` batches are read ahead while you compute, and take memory. With 0, each is read when you ask for it.
+        * With `by_day=False` the calendar has exact times. Otherwise a cell is the last value of its day (UTC).
+
+        For everything at once: `next(lake.scan(table, days, batch_size=len(days)))`. The whole scan sees one moment of the table."""
+        call = partial(self._core.scan, table)
+        return _scan(
+            call,
+            self._table(table),
+            calendar,
+            fields,
+            series,
+            lives,
+            batch_size,
+            batch_bytes,
+            overlap,
+            prefetch,
+            by_day,
+        )
 
     def last(
         self, table: str, *, where: Mapping[str, Any] | None = None, start: Time | None = None, end: Time | None = None
@@ -545,7 +558,7 @@ class Lake:
         found = self._core.read_known(table, known.selection(where, start, end), names, time, revisions == "all")
         return known.join([found], columns)
 
-    def scan(self, table: str) -> Any:
+    def lazy(self, table: str) -> Any:
         """A Polars `LazyFrame` of the table with its live rows. Nothing is read before it is collected.
 
         Polars then reads the files straight from the store, only those that conditions on the key, the cluster and the time
@@ -853,43 +866,43 @@ def _read(
     return known.join(call(known.selection(where, start, end), None if columns is None else list(columns)), columns)
 
 
-def _read_matrix(
-    call: Callable[..., Any], known: _Table, times: Any, series: Iterable[Any] | None, fields: Sequence[str] | None
-) -> Matrix:
-    rows = known.times(times)
-    names, grids = call(rows, _keys(series), None if fields is None else list(fields))
-    shape = (len(rows), len(names))
-    grids = {name: _grid(values, shape) for name, values in grids}
-    days = np.asarray(rows, dtype=np.int64).view(f"datetime64[{known.unit}]")
-    return Matrix(days, [_plain(name) for name in names], grids)
-
-
-def _scan_window(
+def _scan(
     call: Callable[..., Any],
     known: _Table,
     calendar: Any,
-    size: int,
-    step: int,
     fields: Sequence[str] | None,
     series: Iterable[Any] | None,
     lives: Mapping[Any, tuple[Time | None, Time | None]] | None,
+    batch_size: int | None,
+    batch_bytes: int | None,
+    overlap: int,
+    prefetch: int,
     by_day: bool,
-    chunk_bytes: int,
-) -> Iterator[Window]:
+) -> Iterator[Batch]:
+    if batch_size is not None and batch_bytes is not None:
+        raise InvalidRequest("either batch_size or batch_bytes")
+    if min(overlap, prefetch, batch_size or 0, batch_bytes or 0) < 0:
+        raise InvalidRequest("batches, overlap and prefetch cannot be negative")
     unit = "D" if by_day else known.unit
     life = None
     if lives is not None:
         bound = lambda time: None if time is None else known.times([time], unit)[0]
         life = [(_parts(key), bound(first), bound(last)) for key, (first, last) in lives.items()]
     rows, wanted = known.times(calendar, unit), None if fields is None else list(fields)
-    windows = call(rows, by_day, size, step, wanted, _keys(series), life, chunk_bytes)
-    names = [_plain(name) for name in windows.series()]
-    shape = (size, len(names))
-    while (window := windows.next()) is not None:
-        times, columns, grids = window
-        days = np.asarray(times, dtype=np.int64).view(f"datetime64[{unit}]")
-        arrays = {name: _grid(values, shape) for name, values in grids}
-        yield Window(days, np.asarray(columns, dtype=np.intp), arrays, names)
+    size = 1 << 30 if batch_bytes is None else batch_bytes
+    batches = call(rows, by_day, wanted, _keys(series), life, batch_size, size, (overlap, prefetch))
+    times = np.asarray(rows, dtype=np.int64).view(f"datetime64[{unit}]")
+    times.flags.writeable = False
+    return _batches(batches, times)
+
+
+def _batches(batches: Any, times: np.ndarray) -> Iterator[Batch]:
+    names, fields = tuple(_plain(name) for name in batches.series()), batches.fields()
+    while (batch := batches.next()) is not None:
+        first, end, overlap, grids = batch
+        shape = (end - first, len(names))
+        arrays = {field: _grid(values, shape) for field, values in zip(fields, grids, strict=True)}
+        yield Batch(times[first:end], names, overlap, arrays)
 
 
 class Snapshot:
@@ -908,25 +921,33 @@ class Snapshot:
     ) -> pa.Table:
         return _read(self._core.read, self._table, where, start, end, columns)
 
-    def read_matrix(
-        self, times: Any, series: Iterable[Any] | None = None, fields: Sequence[str] | None = None
-    ) -> Matrix:
-        return _read_matrix(self._core.read_matrix, self._table, times, series, fields)
-
-    def scan_window(
+    def scan(
         self,
         calendar: Any,
-        size: int,
         *,
-        step: int = 1,
         fields: Sequence[str] | None = None,
         series: Iterable[Any] | None = None,
         lives: Mapping[Any, tuple[Time | None, Time | None]] | None = None,
+        batch_size: int | None = None,
+        batch_bytes: int | None = None,
+        overlap: int = 0,
+        prefetch: int = 1,
         by_day: bool = True,
-        chunk_bytes: int = 1 << 30,
-    ) -> Iterator[Window]:
-        call = self._core.scan_window
-        return _scan_window(call, self._table, calendar, size, step, fields, series, lives, by_day, chunk_bytes)
+    ) -> Iterator[Batch]:
+        """As `Lake.scan`."""
+        return _scan(
+            self._core.scan,
+            self._table,
+            calendar,
+            fields,
+            series,
+            lives,
+            batch_size,
+            batch_bytes,
+            overlap,
+            prefetch,
+            by_day,
+        )
 
     def split(
         self,

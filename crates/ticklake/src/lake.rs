@@ -9,7 +9,7 @@ use ticklake_core::{Component, Error, Result, SeriesKey};
 use ticklake_iceberg::{Change, Committed};
 use ticklake_node::{Client, Producer, ProducerSettings, Shared, Start, Subscription};
 use ticklake_store::CacheLimits;
-use ticklake_table::{FileRef, Load, Lookup, Selection, SeriesTable, TableSpec};
+use ticklake_table::{Batches, FileRef, Load, Lookup, Scan, Selection, SeriesTable, TableSpec};
 
 use crate::{Grant, Identity, Rights, Running, Serve, cached, open_store, own_identity, serve, share};
 
@@ -81,7 +81,7 @@ impl Lake {
         Rights::grant(&self.shared.store, name, grant).await
     }
 
-    /// Everything else: matrices and windows, bars, books, versions of a table, and what the nodes do.
+    /// Everything else: bars, books, versions of a table, and what the nodes do.
     pub fn client(&self) -> &Client {
         &self.client
     }
@@ -151,8 +151,14 @@ impl Table {
     }
 
     /// Prepare a read, of everything unless it is narrowed. Nothing is read before `collect`, `last` or `subscribe`.
-    pub fn scan(&self) -> TableScan {
-        TableScan { table: self.clone(), values: Vec::new(), from: None, until: None, columns: None }
+    pub fn rows(&self) -> TableRows {
+        TableRows { table: self.clone(), values: Vec::new(), from: None, until: None, columns: None }
+    }
+
+    /// Read dense grids over a calendar, a row for each time and a column for each series, batch after batch. Live rows are in
+    /// them, and the whole scan sees one moment of the table.
+    pub async fn scan(&self, scan: Scan) -> Result<Batches> {
+        self.client.scan(self.name(), scan).await
     }
 
     /// Let other producers write these keys from now on. Returns how many there were.
@@ -220,10 +226,10 @@ impl Time {
     }
 }
 
-/// A read that is prepared. `Table::scan` makes one.
+/// A read that is prepared. `Table::rows` makes one.
 #[derive(Clone, Debug)]
 #[must_use = "nothing is read before `collect`, `last` or `subscribe`"]
-pub struct TableScan {
+pub struct TableRows {
     table: Table,
     values: Vec<(String, Vec<Component>)>,
     from: Option<Time>,
@@ -231,7 +237,7 @@ pub struct TableScan {
     columns: Option<Vec<String>>,
 }
 
-impl TableScan {
+impl TableRows {
     /// Only rows whose `column`, one of the key or of `cluster_by`, has one of these values.
     pub fn with<V: Into<Component>>(mut self, column: &str, values: impl IntoIterator<Item = V>) -> Self {
         self.values.push((column.into(), values.into_iter().map(Into::into).collect()));

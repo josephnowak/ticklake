@@ -15,7 +15,7 @@ something fails, is in [how it works](how-it-works.md).
 6. [Live writes](#6-live-writes)
 7. [Reads](#7-reads)
 8. [Follow live rows](#8-follow-live-rows)
-9. [Matrices and rolling windows](#9-matrices-and-rolling-windows)
+9. [Matrices](#9-matrices)
 10. [Bars](#10-bars)
 11. [Order books](#11-order-books)
 12. [Joins, sessions, splits and dividends](#12-joins-sessions-splits-and-dividends)
@@ -356,7 +356,7 @@ from the store:
 import polars as pl
 
 frame = (
-    lake.scan("market.trades")
+    lake.lazy("market.trades")
     .filter(pl.col("underlying") == "SPX", pl.col("time") < start + timedelta(hours=1))
     .group_by("option_id")
     .agg(pl.col("price").mean(), pl.len())
@@ -447,7 +447,7 @@ for batch in lake.replay("market.trades", where={"option_id": 7}, start=start, s
     pass    # speed=60 plays a minute in a second
 ```
 
-## 9. Matrices and rolling windows
+## 9. Matrices
 
 For backtests: a row for each time, a column for each series, NaN where there is nothing.
 
@@ -458,16 +458,34 @@ close = np.round(np.random.default_rng(1).uniform(1, 500, (len(days), 3)), 2)
 weight = np.full_like(close, 1 / 3)
 lake.write_matrix("eq.daily", days, quotes, {"close": close, "weight": weight})
 
-found = lake.read_matrix("eq.daily", days, quotes, ["close"])
-np.testing.assert_array_equal(found["close"], close)
+for batch in lake.scan("eq.daily", days, series=quotes, fields=["close"]):
+    batch.times, batch.series, batch["close"]         # a row for each day, a column for each series, nothing is copied
 
-for window in lake.scan_window("eq.daily", days, 20, fields=["close"]):
-    window.times, window.series, window["close"]       # 20 days, the series that live in it, a copy of the values
-    window.grids["close"]                              # all series of the scan, without a copy
+everything = next(lake.scan("eq.daily", days, series=quotes, batch_size=len(days)))
+np.testing.assert_array_equal(everything["close"], close)
 ```
 
-`scan_window` reads ahead while you compute. With `lives={quote: (listed, delisted)}` a window only has the series that exist
-in it. A value that a column cannot hold exactly, such as 0.125 in `decimal(18, 2)`, is refused and never rounded.
+A batch has as many days as take about 1 GiB. Say `batch_size` for a number of days, or `batch_bytes` for another size. The next
+batch is read while you compute; `prefetch=0` reads it only when you ask for it. The columns are the same in each batch.
+
+**To look back**, let each batch begin with some days of the one before:
+
+```python
+for batch in lake.scan("eq.daily", days, fields=["close"], batch_size=30, overlap=5):
+    close = batch["close"]
+    returns = close[5:] / close[:-5] - 1               # of 5 days, for batch.times[5:]
+    windows = np.lib.stride_tricks.sliding_window_view(close, 5, axis=0)   # all windows of 5 days, without a copy
+```
+
+The first batch has nothing before it. `batch.overlap` says how many rows come again.
+
+**For backtests:**
+
+* A batch has many days at once, so take care that your code does not look at later rows.
+* Without `series` or `lives`, the columns are all series that the table has today, also those that were listed later.
+* With `lives={quote: (listed, delisted)}` values outside of a series' life are hidden.
+
+A value that a column cannot hold exactly, such as 0.125 in `decimal(18, 2)`, is refused by `write_matrix` and never rounded.
 
 ## 10. Bars
 
@@ -629,10 +647,10 @@ All of them are `ticklake.TicklakeError`.
 | load it from many processes | `stage`, then `publish` |
 | store a feed as it comes | `producer` |
 | get some keys or some hours | `read` |
-| query with other conditions, or more than fits in memory | `scan`, `sql_reader` |
+| query with other conditions, or more than fits in memory | `lazy`, `sql_reader` |
 | know the last price, as fast as possible | `mirror` (in your process) or `recent` (one question) |
 | react to every row | `subscribe` |
 | get every row exactly once into another system | `subscribe(durable=True)` |
-| run a backtest over dates and series | `scan_window`, `read_matrix` |
+| run a backtest over dates and series | `scan` |
 | read the same data several times | `pin` |
 | divide a read among machines | `pin(...).split`, `read_chunk` |

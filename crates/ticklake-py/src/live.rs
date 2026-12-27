@@ -3,7 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use arrow::array::{Array, Float64Array, RecordBatch};
+use arrow::array::{Array, ArrayData, Float64Array, RecordBatch};
+use arrow::buffer::ScalarBuffer;
 use arrow::ffi_stream::ArrowArrayStreamReader;
 use arrow::pyarrow::PyArrowType;
 use futures_util::stream::BoxStream;
@@ -16,7 +17,7 @@ use ticklake::node::{Pinned as Held, encode_chunk};
 use ticklake::table::Chunk;
 use tokio::sync::Mutex;
 
-use crate::{Grids, Key, Listed, key_to_python, keys, lookup_of, out, raise, scan_of, wait, wrong};
+use crate::{Key, Listed, key_to_python, keys, lookup_of, out, raise, scan_of, wait, wrong};
 
 #[pyclass(frozen)]
 pub struct Producer(pub Mutex<ticklake::node::Producer>);
@@ -191,34 +192,31 @@ impl Mirror {
 }
 
 #[pyclass(frozen)]
-pub struct Windows(pub Mutex<ticklake::table::Windows>);
+pub struct DenseBatches(pub Mutex<ticklake::Batches>);
 
-type Window = (Vec<i64>, Vec<usize>, Grids);
+/// The rows in the calendar, from the first up to the last without it, how many come again, and the grids.
+type Dense = (usize, usize, usize, Vec<PyArrowType<ArrayData>>);
 
 #[pymethods]
-impl Windows {
-    /// Every series of the scan: the columns of the grids.
+impl DenseBatches {
     fn series<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyTuple>>> {
-        let names = wait(py, async { Ok(self.0.lock().await.all_series().to_vec()) })?;
+        let names = wait(py, async { Ok(self.0.lock().await.series().to_vec()) })?;
         names.iter().map(|series| key_to_python(py, series)).collect()
     }
 
-    /// The times, the columns and the whole grids of the next window. The grids share their memory with it.
-    fn next(&self, py: Python<'_>) -> PyResult<Option<Window>> {
+    fn fields(&self, py: Python<'_>) -> PyResult<Vec<String>> {
+        wait(py, async { Ok(self.0.lock().await.fields().map(str::to_owned).collect()) })
+    }
+
+    /// The next batch. Its grids share their memory with it.
+    fn next(&self, py: Python<'_>) -> PyResult<Option<Dense>> {
         wait(py, async {
-            let mut windows = self.0.lock().await;
-            let Some(window) = windows.next().await? else { return Ok(None) };
-            let grid = |(name, values)| (name, PyArrowType(Float64Array::new(values, None).into_data()));
-            Ok(Some((window.times().to_vec(), window.columns().to_vec(), window.shared().map(grid).collect())))
+            let Some(batch) = self.0.lock().await.next().await? else { return Ok(None) };
+            let grid = |grid: &ScalarBuffer<f64>| PyArrowType(Float64Array::new(grid.clone(), None).into_data());
+            let rows = batch.rows();
+            Ok(Some((rows.start, rows.end, batch.overlap(), batch.grids().iter().map(grid).collect())))
         })
     }
-}
-
-/// A matrix for Python: its series and its grids.
-pub fn matrix_out(py: Python<'_>, found: ticklake::table::Matrix) -> PyResult<(Vec<Bound<'_, PyTuple>>, Grids)> {
-    let names = found.series.iter().map(|series| key_to_python(py, series)).collect::<PyResult<_>>()?;
-    let grid = |(name, values)| (name, PyArrowType(Float64Array::new(values, None).into_data()));
-    Ok((names, found.fields.into_iter().map(grid).collect()))
 }
 
 /// One moment of a table.
@@ -236,31 +234,21 @@ impl Pinned {
         wait(py, async { self.0.read(&lookup_of(self.0.table(), selection, columns).await?).await }).map(out)
     }
 
-    fn read_matrix<'py>(
-        &self,
-        py: Python<'py>,
-        times: Vec<i64>,
-        series: Option<Vec<Key>>,
-        fields: Option<Vec<String>>,
-    ) -> PyResult<(Vec<Bound<'py, PyTuple>>, Grids)> {
-        let series = series.map(keys).transpose()?;
-        matrix_out(py, wait(py, self.0.read_matrix(times, series, fields))?)
-    }
-
-    fn scan_window(
+    /// `ahead` has the rows that come again, and the batches that are read ahead.
+    fn scan(
         &self,
         py: Python<'_>,
         calendar: Vec<i64>,
         by_day: bool,
-        size: usize,
-        step: usize,
         fields: Option<Vec<String>>,
         series: Option<Vec<Key>>,
         lives: Option<Vec<Listed>>,
-        chunk_bytes: usize,
-    ) -> PyResult<Windows> {
-        let scan = scan_of(calendar, by_day, size, step, fields, series, lives, chunk_bytes)?;
-        Ok(Windows(Mutex::new(wait(py, self.0.scan_window(scan))?)))
+        rows: Option<usize>,
+        bytes: usize,
+        ahead: (usize, usize),
+    ) -> PyResult<DenseBatches> {
+        let scan = scan_of(calendar, by_day, fields, series, lives, rows, bytes, ahead)?;
+        Ok(DenseBatches(Mutex::new(wait(py, self.0.scan(scan))?)))
     }
 
     /// Parts of a read as bytes, for `Lake.read_chunk` of any process.

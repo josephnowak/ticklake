@@ -17,6 +17,7 @@ use arrow_array::types::{
     TimestampMicrosecondType, TimestampNanosecondType,
 };
 use arrow_array::{Array, ArrayRef, RecordBatch, StringArray};
+use arrow_buffer::ScalarBuffer;
 use arrow_schema::{DataType, Schema as ArrowSchema, TimeUnit};
 use bytes::Bytes;
 use futures_util::{StreamExt, TryStreamExt, future, stream};
@@ -131,14 +132,22 @@ impl Columns {
     }
 }
 
+/// The first rows of a grid, which are not read again.
+#[derive(Debug, Default)]
+pub(crate) struct Head {
+    pub(crate) rows: usize,
+    /// Their values, for each field.
+    pub(crate) grids: Vec<ScalarBuffer<f64>>,
+}
+
 /// A grid that is filled.
 #[derive(Debug)]
 pub(crate) struct Target {
     pub(crate) rows: Rows,
     pub(crate) columns: Columns,
     pub(crate) width: usize,
-    /// Rows of the grid before the first one of `rows`.
-    pub(crate) head: usize,
+    /// What the grid has before the first one of `rows`.
+    pub(crate) head: Head,
     /// The rows of each column that may have values.
     pub(crate) lives: Option<Vec<Range<u32>>>,
     /// The id, the codec and the cells of each field, which are the bits of numbers.
@@ -156,13 +165,13 @@ impl Target {
         rows: Rows,
         columns: Columns,
         width: usize,
-        head: usize,
+        head: Head,
         lives: Option<Vec<Range<u32>>>,
         fields: &[(i32, Codec)],
         identity: Vec<i32>,
         time: i32,
     ) -> Result<Self> {
-        let cells = (head + rows.len()).checked_mul(width).filter(|cells| cells.checked_mul(8).is_some());
+        let cells = (head.rows + rows.len()).checked_mul(width).filter(|cells| cells.checked_mul(8).is_some());
         let cells = cells.ok_or_else(|| Error::invalid("the grid is too large"))?;
         // Zeros, which the system gives without touching the memory: `clear` does, on all cores.
         let zeros = || vec![0u64; cells].into_iter().map(AtomicU64::new).collect();
@@ -171,7 +180,7 @@ impl Target {
         Ok(Self { rows, columns, width, head, lives, fields, latest, identity, time })
     }
 
-    /// Say that no cell has a value.
+    /// Say that no cell has a value, but those of the head.
     async fn clear(self: &Arc<Self>) -> Result<()> {
         const PART: usize = 1 << 20;
         let parts = (0..self.fields.len())
@@ -180,9 +189,12 @@ impl Target {
             let target = self.clone();
             cpu(move || {
                 let cells = &target.fields[field].2;
-                cells[start..cells.len().min(start + PART)]
-                    .iter()
-                    .for_each(|cell| cell.store(f64::NAN.to_bits(), Relaxed));
+                let cells = &cells[start..cells.len().min(start + PART)];
+                let head: &[f64] = target.head.grids.get(field).map_or(&[], |grid| grid);
+                let head = &head[start.min(head.len())..head.len().min(start + cells.len())];
+                let (known, empty) = cells.split_at(head.len());
+                known.iter().zip(head).for_each(|(cell, value)| cell.store(value.to_bits(), Relaxed));
+                empty.iter().for_each(|cell| cell.store(f64::NAN.to_bits(), Relaxed));
                 Ok(())
             })
         });
@@ -582,7 +594,7 @@ impl Places {
             let cell = |time: i64| {
                 let row = target.rows.find(time);
                 let is_in = row != NONE && life.contains(&row);
-                if is_in { (target.head + row as usize) * target.width + column as usize } else { NO_CELL }
+                if is_in { (target.head.rows + row as usize) * target.width + column as usize } else { NO_CELL }
             };
             match times.data_type() {
                 DataType::Date32 => {
