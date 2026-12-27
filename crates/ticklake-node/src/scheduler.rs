@@ -19,6 +19,8 @@ use ticklake_table::bars_of;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
+use tracing::{debug, warn};
+
 use crate::manifest::Manifest;
 use crate::node::Shared;
 use crate::protocol::{Reply, Request, ask};
@@ -78,7 +80,9 @@ impl Scheduler {
         let mut held = self.lead.lock().await;
         let term = self.term()?;
         if held.as_ref().is_none_or(|lead| lead.term != term) {
+            let is_new = held.is_none();
             *held = Some(self.take_over(term).await?);
+            debug!(node = &*self.name, term, is_new, "has read what the scheduler knows");
         }
         let Some(lead) = held.as_mut() else { return Err(Error::Unavailable("nobody leads".into())) };
         let done = work(self, lead).await;
@@ -119,21 +123,20 @@ impl Scheduler {
         })
     }
 
-    pub(crate) async fn tick(&self) {
+    /// One round. After an error the next one tries again.
+    pub(crate) async fn tick(&self) -> Result<()> {
         if self.lease.valid().is_none() {
-            return;
+            return Ok(());
         }
-        // An error is tried again by the next tick.
-        let _ = self
-            .with(async |this, lead| {
-                this.watch(lead).await?;
-                for table in this.shared.catalog.live_tables().await? {
-                    this.ensure_map(lead, &table).await?;
-                }
-                this.settle(lead).await?;
-                this.balance(lead).await
-            })
-            .await;
+        self.with(async |this, lead| {
+            this.watch(lead).await?;
+            for table in this.shared.catalog.live_tables().await? {
+                this.ensure_map(lead, &table).await?;
+            }
+            this.settle(lead).await?;
+            this.balance(lead).await
+        })
+        .await
     }
 
     async fn commit_members(&self, lead: &mut Lead, change: impl FnOnce(&mut Members)) -> Result<()> {
@@ -315,6 +318,7 @@ impl Scheduler {
     }
 
     async fn fail_over(&self, lead: &mut Lead, node: &NodeId, instance: u64) -> Result<()> {
+        warn!(scheduler = &*self.name, node = &**node, "does not answer, and its keys go to others");
         self.end_life(lead, node, instance).await?;
         for table in lead.maps.keys().cloned().collect::<Vec<_>>() {
             let parts = self.divide(lead, &table, node);

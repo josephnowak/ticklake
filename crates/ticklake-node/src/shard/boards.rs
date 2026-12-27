@@ -29,6 +29,8 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, sleep, timeout};
 
 use super::{Arrived, Chunk, FORGET, Shard, ShardTail};
+use tracing::warn;
+
 use crate::manifest::Manifest;
 
 /// Buckets that stay in memory behind the newest one.
@@ -267,7 +269,10 @@ impl Shard {
                             wait = (wait * 2).min(Duration::from_secs(1));
                         }
                         // The table is gone, or something that no retry mends. The scheduler makes these bars then.
-                        Err(_) => board.state().broken = true,
+                        Err(error) => {
+                            warn!(node = &*self.node, table = board.name, %error, "the node stops keeping these bars");
+                            board.state().broken = true;
+                        }
                     }
                 }
                 board.changed.notify_waiters();

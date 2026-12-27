@@ -2,8 +2,9 @@
 //! process or of the machine, before they are published.
 //!
 //! Records are written in groups, with one sync for all that wait. A record has a checksum, and a
-//! damaged end is where the log ends. After an error nothing more goes to that file. A new file starts
-//! with each segment, and the old ones are deleted once their rows are published.
+//! damaged end is where the log ends. After an error nothing more is taken until the shard has published all
+//! that it has, and then the log begins again. A new file starts with each segment, and the old ones are deleted
+//! once their rows are published.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -18,6 +19,9 @@ use tokio::sync::oneshot;
 
 use crate::codec::{decode_batches, encode_batches};
 use crate::manifest::Position;
+
+/// What each file begins with. It changes with the format.
+const MAGIC: &[u8; 8] = b"TLWAL\x01\0\0";
 
 #[derive(Clone, Debug)]
 pub struct Record {
@@ -37,6 +41,8 @@ enum Job {
     /// Start another file. This one holds all up to the batch.
     Turn(u64),
     Forget(u64),
+    /// Everything is published: leave what failed behind, and take records again.
+    Restart,
 }
 
 #[derive(Debug)]
@@ -94,6 +100,10 @@ impl Wal {
     pub(crate) fn forget(&self, last: u64) {
         self.send(Job::Forget(last));
     }
+
+    pub(crate) fn restart(&self) {
+        self.send(Job::Restart);
+    }
 }
 
 struct Writer {
@@ -125,6 +135,9 @@ impl Writer {
                     }
                     other => {
                         self.settle(&mut data, &mut waiting, &mut broken);
+                        if matches!(other, Job::Restart) {
+                            broken = None;
+                        }
                         self.turn(other);
                     }
                 }
@@ -155,7 +168,9 @@ impl Writer {
     }
 
     fn write(&mut self, data: &[u8]) -> Result<()> {
-        if self.file.is_none() {
+        let is_new = self.file.is_none();
+        if is_new {
+            fs::create_dir_all(&self.directory).map_err(failed)?;
             let file = OpenOptions::new().create_new(true).append(true).open(self.path()).map_err(failed)?;
             // The name must survive too. Windows cannot open a directory for that.
             #[cfg(unix)]
@@ -163,7 +178,8 @@ impl Writer {
             self.file = Some(file);
         }
         let Some(file) = &mut self.file else { return Ok(()) };
-        file.write_all(data).and_then(|()| file.sync_data()).map_err(failed)
+        let start: &[u8] = if is_new { MAGIC } else { &[] };
+        file.write_all(start).and_then(|()| file.write_all(data)).and_then(|()| file.sync_data()).map_err(failed)
     }
 
     fn turn(&mut self, job: Job) {
@@ -175,34 +191,76 @@ impl Writer {
                 }
             }
             Job::Forget(last) => self.closed.retain(|(path, upto)| *upto > last || fs::remove_file(path).is_err()),
+            Job::Restart => {
+                self.file = None;
+                // It may be there although it could not be opened. If it stays, what it has is published.
+                let _ = fs::remove_file(self.path());
+                self.number += 1;
+            }
             Job::Write(..) => {}
         }
     }
 }
 
-/// The records of a log, up to the first that is damaged.
-pub fn replay(directory: &Path) -> Result<Vec<Record>> {
+/// What a log has.
+#[derive(Debug, Default)]
+pub struct Replayed {
+    /// Up to the first record that is damaged. What follows must not count: a producer is told how far it got, and would
+    /// never send what is missing in between.
+    pub records: Vec<Record>,
+    /// Where the damage is, if it can be more than the last write of a process that died, which nobody was told of.
+    pub damage: Option<String>,
+}
+
+pub fn replay(directory: &Path) -> Result<Replayed> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Replayed::default()),
         Err(error) => return Err(failed(error)),
     };
     let mut files: Vec<PathBuf> = entries.map(|entry| Ok(entry.map_err(failed)?.path())).collect::<Result<_>>()?;
     files.sort();
-    let mut records = Vec::new();
-    for path in files {
+    let mut found = Replayed::default();
+    for (at, path) in files.iter().enumerate() {
         let mut data = Vec::new();
-        File::open(&path).and_then(|mut file| file.read_to_end(&mut data)).map_err(failed)?;
+        File::open(path).and_then(|mut file| file.read_to_end(&mut data)).map_err(failed)?;
         let mut rest = data.as_slice();
-        while let Some((record, after)) = read_record(rest) {
-            records.push(record);
+        match data.split_first_chunk::<8>() {
+            Some((magic, records)) if magic == MAGIC => rest = records,
+            Some((magic, _)) if magic.starts_with(b"TLWAL") => {
+                return Err(Error::invalid(format!("{} is of another version of Ticklake", path.display())));
+            }
+            _ => {}
+        }
+        let has_start = rest.len() < data.len();
+        while let Some((record, after)) = read_record(rest).filter(|_| has_start) {
+            found.records.push(record);
             rest = after;
         }
-        if !rest.is_empty() {
-            break; // later files were written after this one was given up
+        if !rest.is_empty() || !has_start {
+            // Of the last file only the last write can be incomplete, and then nothing that can be read follows it.
+            let hides = has_record_after(rest) || (!has_start && data.get(8..).and_then(read_record).is_some());
+            if at + 1 < files.len() || hides {
+                let place = data.len() - rest.len();
+                found.damage = Some(format!("{} is damaged at byte {place}", path.display()));
+            }
+            break;
         }
     }
-    Ok(records)
+    Ok(found)
+}
+
+/// Whether there is a good record after one that is not.
+fn has_record_after(mut rest: &[u8]) -> bool {
+    loop {
+        let Some((length, _)) = rest.split_first_chunk::<8>() else { return false };
+        let next = usize::try_from(u64::from_le_bytes(*length)).ok().and_then(|length| length.checked_add(12));
+        let Some(after) = next.and_then(|next| rest.get(next..)) else { return false };
+        if read_record(after).is_some() {
+            return true;
+        }
+        rest = after;
+    }
 }
 
 fn read_record(data: &[u8]) -> Option<(Record, &[u8])> {
@@ -235,7 +293,7 @@ mod tests {
     }
 
     fn seqs(directory: &Path) -> Vec<u64> {
-        let found = replay(directory).unwrap();
+        let found = replay(directory).unwrap().records;
         assert!(found.iter().all(|found| found.rows == record(found.position.seq).rows));
         found.iter().map(|record| record.position.seq).collect()
     }
@@ -244,7 +302,7 @@ mod tests {
     async fn a_log_gives_back_what_was_confirmed() {
         let root = std::env::temp_dir().join(ticklake_store::random_id().unwrap());
         let directory = root.join("t");
-        assert!(replay(&directory).unwrap().is_empty());
+        assert!(replay(&directory).unwrap().records.is_empty());
         let wal = Wal::create(&directory).unwrap();
         for seq in 1..=3 {
             wal.append(&record(seq)).unwrap().await.unwrap();
@@ -269,10 +327,63 @@ mod tests {
         }] {
             fs::write(&path, bad).unwrap();
             assert_eq!(seqs(&directory), [4, 5]);
+            assert!(replay(&directory).unwrap().damage.is_none(), "it may be a write that nobody was told of");
         }
         fs::write(&path, [whole, vec![0; 100]].concat()).unwrap();
         assert_eq!(seqs(&directory), [4, 5, 6]);
         drop(wal);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Records that were confirmed follow the damage, in the same file or in another one.
+    #[tokio::test]
+    async fn damage_that_can_hide_records_is_told() {
+        let directory = std::env::temp_dir().join(ticklake_store::random_id().unwrap());
+        let wal = Wal::create(&directory).unwrap();
+        for seq in 1..=3 {
+            wal.append(&record(seq)).unwrap().await.unwrap();
+        }
+        wal.turn(3);
+        wal.append(&record(4)).unwrap().await.unwrap();
+        let path = directory.join("0000000000.log");
+        let whole = fs::read(&path).unwrap();
+        assert!(replay(&directory).unwrap().damage.is_none());
+        for (at, left) in [(60, 0), (whole.len() / 2, 1), (whole.len() - 1, 2), (0, 0)] {
+            let mut bad = whole.clone();
+            bad[at] ^= 1;
+            fs::write(&path, bad).unwrap();
+            let found = replay(&directory).unwrap();
+            assert_eq!(found.records.len(), left, "damaged at {at}");
+            assert!(found.damage.is_some());
+        }
+        // The same without another file.
+        fs::remove_file(directory.join("0000000001.log")).unwrap();
+        let mut bad = whole.clone();
+        bad[60] ^= 1;
+        fs::write(&path, bad).unwrap();
+        assert!(replay(&directory).unwrap().damage.is_some());
+        let mut newer = whole;
+        newer[5] = 2;
+        fs::write(&path, newer).unwrap();
+        assert!(matches!(replay(&directory), Err(Error::InvalidRequest(_))));
+        drop(wal);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn after_an_error_it_begins_again_when_it_is_told() {
+        let directory = std::env::temp_dir().join(ticklake_store::random_id().unwrap());
+        let wal = Wal::create(&directory).unwrap();
+        fs::remove_dir(&directory).unwrap();
+        fs::write(&directory, "no directory").unwrap();
+        assert!(wal.append(&record(1)).unwrap().await.is_err());
+        fs::remove_file(&directory).unwrap();
+        // The disk works again, but the first record is missing.
+        assert!(wal.append(&record(2)).unwrap().await.is_err());
+        wal.restart();
+        wal.append(&record(3)).unwrap().await.unwrap();
+        assert_eq!(seqs(&directory), [3]);
+        drop(wal);
+        fs::remove_dir_all(directory).unwrap();
     }
 }

@@ -27,6 +27,7 @@ fn main() -> ExitCode {
 }
 
 async fn run() -> Result<()> {
+    ticklake::show_log("info")?;
     let (mut store, mut bind, mut memory, mut certificate, mut key) = (None, None, None, None, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {

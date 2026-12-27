@@ -576,6 +576,7 @@ take it out for good: its keys go to the others.
 taking.flush()
 node_2.leave()
 assert [node["name"] for node in lake.nodes()] == ["node-1"]
+print(lake.nodes()[0]["failing"])                   # what does not work at the moment, with the error
 node_1.stop()
 assert lake.read("market.trades").num_rows > 0       # history and all flushed rows need no node
 ```

@@ -9,6 +9,7 @@
 mod books;
 mod client;
 mod codec;
+mod health;
 mod live_bars;
 mod manifest;
 mod mirror;
@@ -25,6 +26,7 @@ mod wal;
 
 pub use client::{Client, Pinned};
 pub use codec::{Rows, decode_batches, decode_chunk, encode_batches, encode_chunk, encode_rows};
+pub use health::WorkState;
 pub use live_bars::LiveBars;
 pub use manifest::{Manifest, Position, Segment, writer_name};
 pub use mirror::{Keep, Mirror};

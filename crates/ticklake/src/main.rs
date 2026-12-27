@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ticklake::core::{Error, Result};
-use ticklake::{Grant, Rights, Serve, connect, open_store, own_identity, serve, share, without_secret};
+use ticklake::{Grant, Rights, Serve, connect, open_store, own_identity, serve, share, show_log, without_secret};
 
 const USAGE: &str = "usage:
   ticklake node --store URL --name NAME [--bind HOST:PORT] [--advertise HOST:PORT] [--log DIRECTORY | --no-log]
@@ -22,7 +22,8 @@ const USAGE: &str = "usage:
       the token in TICKLAKE_TOKEN, which is needed beyond this machine.
   ticklake grant --store URL --name NAME [--read PATTERNS] [--write PATTERNS] [--admin]
       Give a name rights, and print its key once. The first one turns the check on for everybody.
-Each process takes its identity from TICKLAKE_IDENTITY (name:key).";
+Each process takes its identity from TICKLAKE_IDENTITY (name:key). TICKLAKE_LOG says how much it writes to its
+standard error: off, error, warn, info (as usual) or debug.";
 
 /// Options with a value, and those without.
 struct Options(BTreeMap<String, String>);
@@ -84,6 +85,7 @@ fn main() -> ExitCode {
 }
 
 async fn run() -> Result<()> {
+    show_log("info")?;
     let mut args = std::env::args().skip(1);
     let command = args.next().unwrap_or_default();
     match command.as_str() {
@@ -210,6 +212,10 @@ async fn status(options: &Options) -> Result<()> {
             Some(state) => {
                 let role = if state.leads { "scheduler" } else { "" };
                 println!("{name:<20} {address:<24} {:>8.1} MB in memory  {role}", state.memory as f64 / 1e6);
+                for work in state.work.iter().filter(|work| work.failing_ms > 0) {
+                    let seconds = work.failing_ms / 1000;
+                    println!("    FAILING for {seconds} s: {} {}: {}", work.work, work.table, work.error);
+                }
             }
         }
     }

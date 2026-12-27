@@ -332,12 +332,43 @@ async fn nothing_is_confirmed_that_the_log_does_not_have() {
     std::fs::remove_dir_all(&life).unwrap();
     std::fs::write(&life, "no directory").unwrap();
     producer.write(&rows(100..200)).await.unwrap();
+    let nodes = client.nodes().await.unwrap();
+    let work = &nodes.values().next().unwrap().1.as_ref().unwrap().work;
+    assert!(work.iter().any(|work| work.work == "log" && work.table == TABLE && work.failing_ms > 0), "{work:?}");
     // The producer and the node die together, so nobody else has them.
     drop(producer);
     drop(node);
     std::fs::remove_file(&life).unwrap();
     let _again = lake.node("a", true, None).await;
     assert_eq!(numbers(&client.read(TABLE, &Lookup::default()).await.unwrap()), (0..200).collect::<Vec<_>>());
+}
+
+/// What cannot be read of a log is kept, and the node starts with the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_damaged_log_is_kept() {
+    let lake = Lake::new();
+    let client = lake.client(None).await;
+    lake.table(&client).await;
+    let node = lake.node("a", true, None).await;
+    let mut producer = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
+    for part in 0..10 {
+        producer.write(&rows(part * 100..(part + 1) * 100)).await.unwrap();
+    }
+    drop(producer);
+    drop(node);
+    let find = |directory: &std::path::Path| std::fs::read_dir(directory).unwrap().next().unwrap().unwrap().path();
+    let own = find(&lake.directory.join("a"));
+    let file = find(&find(&find(&own)));
+    let mut data = std::fs::read(&file).unwrap();
+    let middle = data.len() / 2;
+    data[middle] ^= 1;
+    std::fs::write(&file, data).unwrap();
+    let _again = lake.node("a", true, None).await;
+    let found = numbers(&client.read(TABLE, &Lookup::default()).await.unwrap());
+    assert!(found.len() >= 300 && found.len() < 1000, "{}", found.len());
+    assert_eq!(found, (0..found.len() as i64).collect::<Vec<_>>());
+    let names = std::fs::read_dir(&own).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    assert!(names.into_iter().any(|name| name.starts_with("damaged-")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

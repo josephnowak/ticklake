@@ -815,12 +815,21 @@ class Lake:
         return Node(self._core.serve(name, bind, advertise, directory, log is not False, memory_bytes, every, encrypt))
 
     def nodes(self) -> list[dict[str, Any]]:
+        """Each node, whether it answers, and what of its own work does not succeed at the moment."""
         found = []
         for name, address, state in self._core.nodes():
             answers = state is not None
-            leads, memory = state or (False, None)
+            leads, memory, failing = state or (False, None, [])
+            names = ("work", "table", "error", "seconds")
             found.append(
-                {"name": name, "address": address, "answers": answers, "scheduler": leads, "memory_bytes": memory}
+                {
+                    "name": name,
+                    "address": address,
+                    "answers": answers,
+                    "scheduler": leads,
+                    "memory_bytes": memory,
+                    "failing": [dict(zip(names, each, strict=True)) for each in failing],
+                }
             )
         return found
 

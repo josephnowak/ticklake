@@ -26,6 +26,7 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, timeout};
 
 use crate::codec::Rows;
+use crate::health::{Health, LOG};
 use crate::manifest::{Manifest, OPEN, Position, Segment, writer_name};
 use crate::protocol::Reply;
 use crate::wal::{Record, Wal};
@@ -238,6 +239,13 @@ struct State {
     /// The producers that may take keys from others.
     takers: BTreeSet<String>,
     received: BTreeMap<String, Position>,
+    /// How far the producers got with batches that are on the disk of the node, or in the store. Without a log, the same as
+    /// `received`. Only this is told.
+    safe: BTreeMap<String, Position>,
+    /// The log has failed. No rows are taken until all that is here is published.
+    log_down: Option<Error>,
+    /// It has failed, and has not worked since.
+    log_failed: bool,
     durable: BTreeMap<String, Position>,
     /// How far the producers got with each batch that is not in a segment.
     positions: VecDeque<(u64, String, Position)>,
@@ -294,6 +302,7 @@ pub struct Shard {
     schema: SchemaRef,
     memory: Arc<Memory>,
     wal: Option<Wal>,
+    health: Arc<Health>,
     state: Mutex<State>,
     /// Whoever holds `state` may lock this, and never the other way round.
     ledger: Mutex<Ledger>,
@@ -323,7 +332,7 @@ pub struct ShardTail {
 
 struct Looked {
     last: u64,
-    done: Option<Progress>,
+    is_here: bool,
 }
 
 /// A batch waits so long for those before it.
@@ -357,6 +366,7 @@ pub struct Owner {
     pub node: NodeId,
     pub instance: u64,
     pub memory: Arc<Memory>,
+    pub health: Arc<Health>,
 }
 
 impl Shard {
@@ -368,7 +378,7 @@ impl Shard {
         limits: Limits,
         wal: Option<Wal>,
     ) -> Result<Self> {
-        let Owner { node, instance, memory } = owner;
+        let Owner { node, instance, memory, health } = owner;
         let opened = table.catalog().load(table.name()).await?;
         let spec = TableSpec::of(opened.metadata())?;
         let shard = Self {
@@ -399,6 +409,7 @@ impl Shard {
             opened,
             spec,
             memory,
+            health,
             wal,
         };
         shard.read_map().await?;
@@ -529,7 +540,9 @@ impl Shard {
             state.takers.remove(producer);
         }
         if epoch > known.epoch {
-            state.received.insert(producer.into(), Position { epoch, ..Position::default() });
+            let start = Position { epoch, ..Position::default() };
+            state.received.insert(producer.into(), start);
+            state.safe.insert(producer.into(), start);
         }
         Ok(progress(&state, producer, epoch))
     }
@@ -539,8 +552,8 @@ impl Shard {
     pub async fn append(&self, producer: &str, position: Position, rows: &RecordBatch) -> Result<Reply> {
         let rows = conform_to(&self.schema, rows)?;
         // First of all: a batch that is here is confirmed, also if its keys have moved since.
-        if let Some(done) = self.look(&self.state(), producer, position)?.done {
-            return Ok(Reply::Progress(done));
+        if self.look(&self.state(), producer, position)?.is_here {
+            return self.confirm(producer, position).await;
         }
         let found = self.ledger().number(&rows)?;
         let checked = self.check_series(&self.state(), &found.distinct);
@@ -558,15 +571,18 @@ impl Shard {
         let chunk = Chunk::new(0, rows, Arc::new(found.ids));
         let bytes = chunk.bytes;
         let until = Instant::now() + TURN;
-        let logged = loop {
+        let taken = loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
             {
                 let mut state = self.state();
                 let looked = self.look(&state, producer, position)?;
-                if let Some(done) = looked.done {
-                    return Ok(Reply::Progress(done));
+                if looked.is_here {
+                    break None;
+                }
+                if let Some(error) = &state.log_down {
+                    return Err(error.clone());
                 }
                 // An empty batch takes the numbers of those before it.
                 if empty || position.seq == looked.last + 1 {
@@ -605,9 +621,10 @@ impl Shard {
                         }
                         self.steps.notify_one();
                     }
+                    let seq = chunk.seq;
                     state.pending.push(chunk);
                     self.memory.used.fetch_add(bytes, Relaxed);
-                    break logged;
+                    break Some((logged, seq));
                 }
             }
             // One before it is still on its way, or was lost.
@@ -616,10 +633,60 @@ impl Shard {
             }
         };
         self.changed.notify_waiters();
-        if let Some(logged) = logged {
-            logged?.await?; // on disk before anybody hears of it
+        let Some((logged, seq)) = taken else { return self.confirm(producer, position).await };
+        // On disk before anybody hears of it.
+        let done = match logged {
+            None => Ok(()),
+            Some(Ok(logged)) => logged.await,
+            Some(Err(error)) => Err(error),
+        };
+        {
+            let mut state = self.state();
+            match done {
+                Ok(()) => {
+                    advance(&mut state.safe, producer, position);
+                    if std::mem::take(&mut state.log_failed) {
+                        self.health.note(LOG, self.table.name(), &Ok(()));
+                    }
+                }
+                // Published meanwhile.
+                Err(_) if state.durable_last >= seq => {}
+                Err(error) => {
+                    if state.log_down.is_none() {
+                        self.health.note::<()>(LOG, self.table.name(), &Err(error.clone()));
+                    }
+                    (state.log_down, state.log_failed) = (Some(error), true);
+                }
+            }
         }
-        Ok(Reply::Progress(progress(&self.state(), producer, position.epoch)))
+        self.changed.notify_waiters();
+        self.confirm(producer, position).await
+    }
+
+    /// Answer for a batch that is here, once it is safe.
+    async fn confirm(&self, producer: &str, position: Position) -> Result<Reply> {
+        let until = Instant::now() + TURN;
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let state = self.state();
+                if state.ended {
+                    return Err(self.ended());
+                }
+                let safe = state.safe.get(producer).copied().unwrap_or_default();
+                if (safe.epoch, safe.seq) >= (position.epoch, position.seq) {
+                    return Ok(Reply::Progress(progress(&state, producer, position.epoch)));
+                }
+                if let Some(error) = &state.log_down {
+                    return Err(error.clone());
+                }
+            }
+            if tokio::time::timeout_at(until, changed).await.is_err() {
+                return Err(Error::Unavailable(format!("batch {} of {producer} is not on the disk yet", position.seq)));
+            }
+        }
     }
 
     fn hear(&self, series: &[u32]) {
@@ -698,7 +765,7 @@ impl Shard {
             return Err(Error::StaleTerm(format!("the producer {producer} has a newer process")));
         }
         let last = if position.epoch > known.epoch { 0 } else { known.seq };
-        Ok(Looked { last, done: (position.seq <= last).then(|| progress(state, producer, position.epoch)) })
+        Ok(Looked { last, is_here: position.seq <= last })
     }
 
     fn count_load(&self, state: &mut State, series: &[u32], bytes: usize) {
@@ -951,6 +1018,7 @@ impl Shard {
         let bytes = self.unpublished();
         let state = self.state();
         !state.going.is_empty()
+            || (state.log_down.is_some() && bytes > 0)
             || bytes >= self.limits.flush_bytes
             || state.pending_since.is_some_and(|since| since.elapsed() >= self.limits.flush_every)
     }
@@ -1129,6 +1197,9 @@ impl Shard {
             let mut state = self.state();
             state.durable_last = prepared.last;
             state.durable = committed.body.producers.clone();
+            for (producer, position) in &committed.body.producers {
+                advance(&mut state.safe, producer, *position);
+            }
             state.segments = committed.body.segments.clone();
             state.gone = committed.body.gone;
             state.ended |= committed.body.sealed;
@@ -1143,6 +1214,12 @@ impl Shard {
         prepared.boards.iter().for_each(|board| board.published(prepared.last));
         if let Some(wal) = &self.wal {
             wal.forget(prepared.last);
+            // Under the lock, so that no batch comes in between.
+            let mut state = self.state();
+            if state.log_down.is_some() && state.pending.is_empty() {
+                wal.restart();
+                state.log_down = None;
+            }
         }
         publisher.manifest = Some(committed);
         publisher.prepared = None;
@@ -1334,6 +1411,7 @@ impl Shard {
                 state.segments = found.body.segments.clone();
                 state.gone = found.body.gone;
                 state.received = found.body.producers.clone();
+                state.safe = found.body.producers.clone();
                 state.durable = found.body.producers.clone();
             }
             for record in records {
@@ -1371,11 +1449,20 @@ impl Drop for Shard {
     }
 }
 
+/// Take note that a producer got further. News can come out of order.
+fn advance(positions: &mut BTreeMap<String, Position>, producer: &str, to: Position) {
+    match positions.get_mut(producer) {
+        Some(known) if (known.epoch, known.seq) >= (to.epoch, to.seq) => {}
+        Some(known) => *known = to,
+        None => drop(positions.insert(producer.into(), to)),
+    }
+}
+
 fn progress(state: &State, producer: &str, epoch: u64) -> Progress {
     let of = |positions: &BTreeMap<String, Position>| {
         positions.get(producer).filter(|position| position.epoch == epoch).copied().unwrap_or_default()
     };
-    let received = of(&state.received);
+    let received = of(&state.safe);
     Progress { received: received.seq, durable: of(&state.durable).seq, void: received.void, voids: received.voids }
 }
 
