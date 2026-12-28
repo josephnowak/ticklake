@@ -27,9 +27,10 @@ use iceberg::arrow::ArrowReaderBuilder;
 use iceberg::scan::FileScanTask;
 use iceberg::spec::{DataFile, Datum, NestedField, PrimitiveLiteral, PrimitiveType, Schema, Transform, Type};
 use iceberg::table::Table;
+use iceberg::transform::create_transform_function;
 use ticklake_core::{Component, Error, Placement, Result, SeriesKey, Span};
 use ticklake_iceberg::{
-    Catalog, Change, Committed, LIST_SUFFIX, LiveFile, Measured, Remove, iceberg, ours, typical_day, watermarks,
+    Catalog, Change, Committed, Held, LIST_SUFFIX, LiveFile, Measured, Remove, iceberg, ours, typical_day, watermarks,
 };
 use ticklake_store::Ids;
 use tokio::time::Instant;
@@ -37,7 +38,7 @@ use tokio::time::Instant;
 use crate::bars::Bars;
 use crate::encode::{batch, cores};
 use crate::grid::{Input, numbers_of, time_at, time_of};
-use crate::matrix::{self, Codec, Matrix};
+use crate::matrix::{self, Codec, Matrix, time_datum};
 use crate::scan::{Batches, Calendar, Life, MatrixScan, Plan};
 use crate::spec::{column, missing};
 use crate::tail::{Data, FileRef, Piece, Selection, Tail, read_files};
@@ -46,8 +47,12 @@ use crate::{Lookup, TableSpec, write};
 
 /// The property of a table that names its list.
 const LIST: &str = "ticklake.series-table";
-/// With this many files, the list is written again as one.
+/// So many small files of the list are written again as one.
 const JOIN_AT: usize = 32;
+/// Files of the list with so many rows are not small, and stay. So what a join costs does not grow with the table.
+const LARGE_ROWS: u64 = 100_000;
+/// If new series have at most so many values in one column, only those are looked up in the list, and not all of it.
+const FEW_VALUES: usize = 64;
 /// Writes between two looks at the size of partitions, after the first ones.
 const TUNE_EVERY: usize = 64;
 
@@ -59,6 +64,8 @@ struct Known {
     /// Each series, and the producer that writes it live, if there is one. Series are never taken out of the
     /// list, and only a `Claim` changes the producer.
     series: HashMap<SeriesKey, Option<Arc<str>>>,
+    /// More that are listed. Nobody has looked whose they are.
+    listed: HashSet<SeriesKey>,
 }
 
 /// A producer that writes live rows. A key has one, so that two feeds of the same data cannot both store it.
@@ -312,11 +319,8 @@ impl SeriesTable {
             let add = lists.iter().map(|file| file.open(&list)).collect::<Result<_>>()?;
             let id = id.as_ref().map(|id| format!("{id}/series"));
             self.catalog.commit(&self.list, &Change { add, id, ..Change::default() }).await?;
-            if lists.len() >= JOIN_AT {
-                let spec = TableSpec::of(table.metadata())?;
-                let _one = self.listing.lock().await;
-                self.refresh(&spec.identity(), table.metadata().current_schema()).await?;
-            }
+            let spec = TableSpec::of(table.metadata())?;
+            self.join_list(&spec.identity(), table.metadata().current_schema()).await?;
         }
         let remove = if replace { Remove::Partitions { since: None } } else { Remove::Nothing };
         self.catalog.commit(&self.name, &Change { add, spec_id, remove, id, ..Change::default() }).await
@@ -409,9 +413,8 @@ impl SeriesTable {
         let (identity, schema) = (spec.identity(), table.metadata().current_schema());
         let list = {
             let _one = self.listing.lock().await;
-            self.learn(&identity, schema, false).await?
+            self.drop_listed(&identity, schema, &mut new).await?
         };
-        new.retain(|series| !self.known().series.contains_key(series));
         if new.is_empty() {
             return Ok(Vec::new());
         }
@@ -431,6 +434,19 @@ impl SeriesTable {
         claim: Option<&Claim>,
     ) -> Result<Vec<(SeriesKey, Arc<str>)>> {
         let identity = spec.identity();
+        if claim.is_none() {
+            // Whose they are does not matter, so nobody needs the whole list.
+            let _one = self.listing.lock().await;
+            let list = self.drop_listed(&identity, schema, &mut new).await?;
+            if !new.is_empty() {
+                let rows: Vec<_> = new.iter().map(|series| (series.clone(), None)).collect();
+                let add = write(&list, &self.ids, &rows_of(&rows, &identity, schema)?).await?;
+                self.catalog.commit(&self.list, &Change { add, ..Change::default() }).await?;
+                self.known().listed.extend(new);
+                self.join_list(&identity, schema).await?;
+            }
+            return Ok(Vec::new());
+        }
         // Leaves what must be written, and returns the series of others.
         let look = |new: &mut HashSet<SeriesKey>| {
             let known = self.known();
@@ -486,6 +502,77 @@ impl SeriesTable {
         Ok(Vec::new())
     }
 
+    /// Take those out of `new` that are listed. Only the part of the list is read that can have them. Returns the list.
+    async fn drop_listed(&self, identity: &[&str], schema: &Schema, new: &mut HashSet<SeriesKey>) -> Result<Table> {
+        let drop_known = |new: &mut HashSet<SeriesKey>| {
+            let known = self.known();
+            new.retain(|series| !known.listed.contains(series) && !known.series.contains_key(series));
+        };
+        drop_known(new);
+        let list = self.catalog.load(&self.list).await?;
+        let snapshot = list.metadata().current_snapshot_id();
+        if new.is_empty() || snapshot.is_none() || self.known().snapshot == snapshot {
+            return Ok(list);
+        }
+        // The column in which they have the fewest values: the index, or the underlying.
+        let values = |at: usize| {
+            let mut found = BTreeSet::new();
+            for series in new.iter() {
+                found.insert(&series.components()[at]);
+                if found.len() > FEW_VALUES {
+                    return None;
+                }
+            }
+            Some((found.len(), at, found))
+        };
+        let fewest = (0..identity.len()).filter_map(values).min_by_key(|(count, at, _)| (*count, *at));
+        let Some((_, at, values)) = fewest else {
+            let list = self.learn(identity, schema, false).await?;
+            drop_known(new);
+            return Ok(list);
+        };
+        let kind = column(schema, identity[at])?;
+        let values = values.into_iter().map(|value| datum(kind, value)).collect::<Result<Vec<_>>>()?;
+        let mut there = Vec::new();
+        for batch in Lookup::default().with(identity[at], values).select(identity).read(&list).await? {
+            there.extend(keys_of(&batch, identity)?.into_iter().filter(|series| new.contains(series)));
+        }
+        self.known().listed.extend(there);
+        drop_known(new);
+        Ok(list)
+    }
+
+    /// Join the small files of the list that are newer than its last large one, if there are many. Between two files that are
+    /// joined there is none that stays: of two producers of a key the newer one counts, and so they keep their order.
+    async fn join_list(&self, identity: &[&str], schema: &Schema) -> Result<()> {
+        let list = self.catalog.load(&self.list).await?;
+        let mut files = self.catalog.live_files(&list, list.metadata().current_snapshot()).await?;
+        files.sort_by_cached_key(|file| {
+            (std::cmp::Reverse(file.entry.sequence_number()), file.entry.file_path().to_owned())
+        });
+        let small = files.iter().take_while(|file| file.entry.data_file().record_count() < LARGE_ROWS);
+        let small: Vec<_> = small.collect();
+        if small.len() < JOIN_AT {
+            return Ok(());
+        }
+        let sequence = small.first().and_then(|file| file.entry.sequence_number());
+        let paths: BTreeSet<String> = small.iter().map(|file| file.entry.file_path().to_owned()).collect();
+        let (batches, _) = read_in_order(&list, &Lookup::default(), Some(&paths)).await?;
+        let mut series = HashMap::new();
+        for batch in batches {
+            last_owners(&batch, identity, &mut series)?;
+        }
+        let mut all: Vec<_> = series.into_iter().collect();
+        all.sort_unstable();
+        let add = write(&list, &self.ids, &rows_of(&all, identity, schema)?).await?;
+        // As old as what it joins: a claim that comes meanwhile is newer.
+        let change = Change { add, remove: Remove::Files(paths), sequence, ..Change::default() };
+        match self.catalog.commit(&self.list, &change).await {
+            Ok(_) | Err(Error::Outdated(_)) => Ok(()), // or another process has joined them
+            Err(error) => Err(error),
+        }
+    }
+
     /// Read the list if it has changed, and join its files if there are many.
     async fn refresh(&self, identity: &[&str], schema: &Schema) -> Result<Table> {
         self.learn(identity, schema, true).await
@@ -497,32 +584,20 @@ impl SeriesTable {
         if self.known().snapshot == snapshot && snapshot.is_some() {
             return Ok(list);
         }
-        let mut series = HashMap::<SeriesKey, Option<Arc<str>>>::new();
-        let (batches, newest) = read_in_order(&list, &Lookup::default()).await?;
+        let mut series = HashMap::new();
+        let (batches, count) = read_in_order(&list, &Lookup::default(), None).await?;
         for batch in batches {
-            let owners = batch.column_by_name(PRODUCER).ok_or_else(|| missing(PRODUCER))?;
-            let owners = owners.as_string_opt::<i32>().ok_or_else(|| missing(PRODUCER))?;
-            for (key, owner) in keys_of(&batch, identity)?.into_iter().zip(owners) {
-                let known = series.entry(key).or_default();
-                // The last producer counts. A bulk write lists series without one, and takes none away.
-                if let Some(owner) = owner {
-                    *known = (owner != NOBODY).then(|| owner.into());
-                }
-            }
+            last_owners(&batch, identity, &mut series)?;
         }
-        let files = Lookup::default().files(&list).await?;
-        if join && files.len() >= JOIN_AT {
-            let all: Vec<_> = series.iter().map(|(key, owner)| (key.clone(), owner.clone())).collect();
-            let add = write(&list, &self.ids, &rows_of(&all, identity, schema)?).await?;
-            let remove = Remove::Files(files.into_iter().collect());
-            // As old as what it joins: a claim that comes meanwhile is newer.
-            let change = Change { add, remove, sequence: newest, ..Change::default() };
-            match self.catalog.commit(&self.list, &change).await {
-                Ok(_) | Err(Error::Outdated(_)) => {} // or another process has joined them
-                Err(error) => return Err(error),
-            }
+        for owner in series.values_mut() {
+            *owner = owner.take().filter(|owner| &**owner != NOBODY);
         }
-        *self.known() = Known { snapshot, series };
+        if join && count >= JOIN_AT {
+            self.join_list(identity, schema).await?;
+        }
+        let mut known = self.known();
+        (known.snapshot, known.series) = (snapshot, series);
+        drop(known);
         Ok(list)
     }
 
@@ -665,7 +740,7 @@ impl SeriesTable {
             columns.extend(more.into_iter().map(str::to_owned));
         }
         let mut found = match stored {
-            Some(table) if spec.unique => read_in_order(table, &lookup).await?.0,
+            Some(table) if spec.unique => read_in_order(table, &lookup, None).await?.0,
             Some(table) => lookup.read(table).await?,
             None => Vec::new(),
         };
@@ -752,10 +827,6 @@ impl SeriesTable {
         };
         let fields = names.into_iter().map(field).collect::<Result<Vec<_>>>()?;
 
-        let files = self.catalog.live_files(&table, metadata.current_snapshot()).await?;
-        if self.catalog.has_row_deletes(&table).await? {
-            return Err(Error::invalid(format!("{} has deletes of single rows: compact it first", self.name)));
-        }
         let mut lives: Option<HashMap<&SeriesKey, Range<usize>>> = None;
         if let Some(given) = &scan.lives {
             let row = |time: i64| times.partition_point(|&row| row < time);
@@ -769,6 +840,12 @@ impl SeriesTable {
         };
         // The table was loaded first, so the list has every series of its files.
         let (names, columns) = self.columns(&spec, schema, asked).await?;
+        let asked = Asked::new(schema, &identity, &columns, (id(time)?, &times, unit));
+        let wanted = |held: &[Held]| held.iter().all(|one| asked.may_be_in(one));
+        let (files, row_deletes) = self.catalog.live_files_in(&table, metadata.current_snapshot(), wanted).await?;
+        if row_deletes {
+            return Err(Error::invalid(format!("{} has deletes of single rows: compact it first", self.name)));
+        }
         let lives = lives.map(|lives| {
             let life =
                 |series| lives.get(series).cloned().ok_or_else(|| Error::invalid(format!("{series} has no life")));
@@ -830,19 +907,39 @@ impl SeriesTable {
     }
 }
 
-/// The rows of a table, one commit after another, so that newer ones come later. And the number of the newest.
-async fn read_in_order(table: &Table, lookup: &Lookup) -> Result<(Vec<RecordBatch>, Option<i64>)> {
+/// The rows of a table, one commit after another, so that newer ones come later. And of how many files. With `only`, of these.
+async fn read_in_order(
+    table: &Table,
+    lookup: &Lookup,
+    only: Option<&BTreeSet<String>>,
+) -> Result<(Vec<RecordBatch>, usize)> {
     let tasks: Vec<_> = lookup.scan(table)?.plan_files().await.map_err(ours)?.try_collect().await.map_err(ours)?;
+    let wanted = |task: &FileScanTask| only.is_none_or(|only| only.contains(task.data_file_path()));
     let mut by_commit = BTreeMap::<Option<i64>, Vec<_>>::new();
-    for task in tasks {
+    let mut count = 0;
+    for task in tasks.into_iter().filter(wanted) {
         by_commit.entry(task.data_sequence_number()).or_default().push(task);
+        count += 1;
     }
-    let newest = by_commit.keys().next_back().copied().flatten();
     let mut found = Vec::new();
     for tasks in by_commit.into_values() {
         found.extend(read_tasks(table, tasks).await?);
     }
-    Ok((found, newest))
+    Ok((found, count))
+}
+
+/// The last producer that rows of the list name for each series, or `NOBODY` if it was taken from it. A bulk write lists series
+/// without one, and takes none away.
+fn last_owners(rows: &RecordBatch, identity: &[&str], series: &mut HashMap<SeriesKey, Option<Arc<str>>>) -> Result<()> {
+    let owners = rows.column_by_name(PRODUCER).ok_or_else(|| missing(PRODUCER))?;
+    let owners = owners.as_string_opt::<i32>().ok_or_else(|| missing(PRODUCER))?;
+    for (key, owner) in keys_of(rows, identity)?.into_iter().zip(owners) {
+        let known = series.entry(key).or_default();
+        if let Some(owner) = owner {
+            *known = Some(owner.into());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn read_tasks(table: &Table, tasks: Vec<FileScanTask>) -> Result<Vec<RecordBatch>> {
@@ -887,6 +984,60 @@ async fn read_pieces(table: &Table, selection: &Selection, pieces: &[Piece]) -> 
     }
     found.extend(read_files(table, files, &lookup).await?);
     Ok(found)
+}
+
+/// What a scan asks for, as far as partitions can tell whether they have it.
+struct Asked {
+    /// For each column of the identity, its values if they are few.
+    few: HashMap<i32, Vec<Datum>>,
+    /// The id of the time, and its first and last value.
+    time: (i32, Option<(Datum, Datum)>),
+}
+
+impl Asked {
+    fn new(
+        schema: &Schema,
+        identity: &[&str],
+        series: &[(SeriesKey, u32)],
+        (time, times, unit): (i32, &[i64], i64),
+    ) -> Self {
+        let few = identity.iter().enumerate().filter_map(|(at, name)| {
+            let mut values = BTreeSet::new();
+            for (series, _) in series {
+                values.insert(&series.components()[at]);
+                if values.len() > FEW_VALUES {
+                    return None;
+                }
+            }
+            let kind = column(schema, name).ok()?;
+            let values = values.into_iter().map(|value| datum(kind, value).ok()).collect::<Option<Vec<_>>>()?;
+            Some((schema.field_id_by_name(name)?, values))
+        });
+        let bounds = || {
+            let kind = column(schema, schema.name_by_field_id(time)?).ok()?;
+            let end = times.last()?.checked_add(1)?.checked_mul(unit)?;
+            let first = times.first()?.checked_mul(unit)?;
+            Some((time_datum(kind, first).ok()?, time_datum(kind, end - 1).ok()?))
+        };
+        Self { few: few.collect(), time: (time, bounds()) }
+    }
+
+    /// False only if it is sure.
+    fn may_be_in(&self, held: &Held) -> bool {
+        use Transform::{Day, Hour, Identity, Month, Year};
+        let Ok(transform) = create_transform_function(&held.by) else { return true };
+        let of = |value: &Datum| Some(transform.transform_literal(value).ok()??.literal().clone());
+        let (low, high) = &held.range;
+        if held.source_id == self.time.0 {
+            // The other transforms do not keep the order of times.
+            let ordered = matches!(held.by, Identity | Year | Month | Day | Hour);
+            let Some((first, last)) = self.time.1.as_ref().filter(|_| ordered) else { return true };
+            let (Some(first), Some(last)) = (of(first), of(last)) else { return true };
+            return !(last < *low || first > *high);
+        }
+        let Some(values) = self.few.get(&held.source_id) else { return true };
+        values.iter().any(|value| of(value).is_none_or(|value| !(value < *low || value > *high)))
+    }
 }
 
 /// The distinct series of some rows. It is quick if those of one series come together.

@@ -1,17 +1,17 @@
 //! A table of option quotes: written, divided and looked up in every way.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float64Type, Int64Type, TimestampNanosecondType};
 use arrow_array::{ArrayRef, Float64Array, Int64Array, RecordBatch, StringArray, TimestampNanosecondArray};
-use iceberg::spec::{Datum, NestedField, PrimitiveType, Schema, Transform, Type};
+use iceberg::spec::{Datum, NestedField, PrimitiveLiteral, PrimitiveType, Schema, Transform, Type};
 use iceberg::table::Table;
-use ticklake_core::{Error, Rng, SystemClock};
-use ticklake_iceberg::{Catalog, Change, Divide, Goal, Remove, Retry, Split, iceberg};
+use ticklake_core::{Error, Rng, SeriesKey, SystemClock};
+use ticklake_iceberg::{Catalog, Change, Divide, Goal, Held, Remove, Retry, Split, iceberg};
 use ticklake_store::{Ids, MemoryStore};
-use ticklake_table::{Lookup, SeriesTable, TableSpec, write};
+use ticklake_table::{Calendar, Claim, Lookup, MatrixScan, SeriesTable, TableSpec, write};
 
 const TABLE: &str = "lake.quotes";
 const DAY: i64 = 86_400_000_000_000;
@@ -306,6 +306,85 @@ async fn the_list_of_series_stays_small() {
     for option in 0..70 {
         let found = table.read(&Lookup::default().with("option_id", [Datum::long(option)])).await.unwrap();
         assert_eq!(found.iter().map(RecordBatch::num_rows).sum::<usize>(), 1, "option {option}");
+    }
+}
+
+/// Small files of the list are joined, and large ones stay. Who had a key, and that it was taken from them, is not forgotten.
+#[tokio::test]
+async fn a_join_of_some_files_of_the_list_keeps_who_owns_a_key() {
+    let (catalog, table) = series_table(&TableSpec::new(&["option_id"], &["underlying"], Some("time"))).await;
+    let of = |producer: &str| Claim { producer: producer.into(), take_over: false };
+    let name = |id: i64| SeriesKey::new(["SPX".into(), id.into()]).unwrap();
+    let loaded = catalog.load(TABLE).await.unwrap();
+    let claim = async |table: &SeriesTable, ids: [i64; 1], producer: &str| {
+        table.enlist_series(&loaded, ids.map(name).into(), Some(&of(producer))).await.unwrap()
+    };
+    let list = || async {
+        let list = catalog.load("lake.quotes__series").await.unwrap();
+        let files = catalog.live_files(&list, list.metadata().current_snapshot()).await.unwrap();
+        files.iter().map(|file| file.entry.data_file().record_count()).collect::<Vec<_>>()
+    };
+    for id in [1, 2] {
+        assert!(claim(&table, [id], "old").await.is_empty());
+    }
+    // A large file, after which a key is free again.
+    let many: HashSet<_> = (1000..121_000).map(name).collect();
+    table.enlist_series(&loaded, many, None).await.unwrap();
+    assert_eq!(table.retire(&[2.into()]).await.unwrap(), 1);
+    for id in 100..180 {
+        // Another handle each time, as from other processes. Some of what they bring is listed.
+        let other = SeriesTable::open(&catalog, &Ids::seeded(id as u64), TABLE).await.unwrap();
+        other.enlist_series(&loaded, [1, id, id - 1, 5000].map(name).into(), None).await.unwrap();
+    }
+    let files = list().await;
+    assert!(files.len() < 40 && files.contains(&120_000), "{files:?}");
+    assert_eq!(files.iter().sum::<u64>(), 2 + 120_000 + 1 + 81, "each is there once, and one was released");
+
+    let other = SeriesTable::open(&catalog, &Ids::seeded(3), TABLE).await.unwrap();
+    assert_eq!(claim(&other, [1], "new").await, [(name(1), "old".into())]);
+    assert!(claim(&other, [2], "new").await.is_empty(), "nobody has it");
+    assert!(claim(&other, [150], "new").await.is_empty());
+    assert_eq!(claim(&table, [2], "old").await, [(name(2), "new".into())]);
+}
+
+/// Only the manifests are read that can have what is asked for, and nothing is missed, whatever the partitions.
+#[tokio::test]
+async fn a_matrix_of_one_index_does_not_look_at_the_others() {
+    for by in [
+        vec![Divide::new("underlying", Transform::Identity), Divide::new("time", Transform::Year)],
+        vec![Divide::new("underlying", Transform::Bucket(64)), Divide::new("time", Transform::Day)],
+        vec![Divide::new("underlying", Transform::Truncate(1))],
+        vec![Divide::new("option_id", Transform::Bucket(8)), Divide::new("time", Transform::Month)],
+        vec![],
+    ] {
+        let spec = TableSpec::new(&["option_id"], &["underlying"], Some("time")).partition_by(by.clone());
+        let (catalog, table) = series_table(&spec).await;
+        for (at, name) in UNDERLYINGS.iter().enumerate() {
+            table.write(&quotes_of(at as i64, name, 3), Change::default()).await.unwrap();
+        }
+        let loaded = catalog.load(TABLE).await.unwrap();
+        let snapshot = loaded.metadata().current_snapshot();
+        let all = catalog.live_files_in(&loaded, snapshot, |_| true).await.unwrap().0;
+        for (at, name) in UNDERLYINGS.iter().enumerate() {
+            let key = SeriesKey::new([(*name).into(), (at as i64).into()]).unwrap();
+            let days = Calendar::Days((-1..5).collect());
+            let scan = MatrixScan { series: Some(vec![key]), ..MatrixScan::whole(days) };
+            let found = table.scan_matrix(scan).await.unwrap().next().await.unwrap().unwrap();
+            assert!(found.grids()[0].iter().any(|value| !value.is_nan()), "{name} by {by:?}");
+        }
+        let source = |name| loaded.metadata().current_schema().field_id_by_name(name).unwrap();
+        if by.first().is_some_and(|by| by.by == Transform::Identity) {
+            let spx = |held: &Held| match &held.range {
+                (PrimitiveLiteral::String(low), PrimitiveLiteral::String(high)) => &**low <= "SPX" && "SPX" <= &**high,
+                _ => true,
+            };
+            let only = |held: &[Held]| {
+                assert!(held.iter().any(|held| held.source_id == source("underlying")));
+                held.iter().all(spx)
+            };
+            let some = catalog.live_files_in(&loaded, snapshot, only).await.unwrap().0;
+            assert_eq!((some.len(), all.len()), (all.len() / 5, all.len()));
+        }
     }
 }
 
