@@ -173,11 +173,14 @@ is two series, and nothing warns of it. Keys are 32 or 64-bit integers or text, 
 the whole identity, so a cluster is one range. Nodes own ranges.
 
 **The list of series.** `<table>__series` has a row for each series and its producer. A series is listed before its first row
-can be seen, so a reader that knows only the key finds its cluster there. The list is never shortened.
+can be seen, so a reader that knows only the key finds its cluster there. The list is never shortened. A bulk write reads only the part
+of the list that can have its series, such as that of one index, so other keys do not slow it down. The small files of the list are
+joined when there are 32.
 
 **Partitions** are Iceberg's: `partition_by` takes any columns as they are (`identity`), or their `bucket`, `truncate`, `year`,
 `month`, `day` or `hour`. By default the day of `time`. Partitions have no manifests of their own: each commit writes one manifest
-with all the files that it adds, and once there are 100 small ones, a commit joins them.
+with all the files that it adds, and once there are 100 small ones, a commit joins them. A read opens only the manifests whose
+partitions can have what it asks for.
 
 **Goals.** With `auto(bytes=…)` or `auto(keys=…)`, Ticklake chooses: the longest of year, month and day that fits, and then
 buckets of the key column with the most values (up to 4,096). It measures before the 1st, 2nd, 3rd, 5th, 9th … bulk write, and every
@@ -202,6 +205,33 @@ properties of the table are respected.
 
 There is no command to add or rename columns yet. If another engine does it, reads handle it, but nodes and producers that have
 the table open go on with the old columns until they start again.
+
+### Many indexes in one table
+
+Take weights with `cluster_by="index_id"`, `key="security_id"` and `partition_by=["index_id", year("date")]`. A partition is only a value
+in a manifest and a folder of files. What a call costs depends on what else it must look at:
+
+| | What it reads of the table | Grows with the number of indexes? |
+|---|---|---|
+| Write an index | the version of the table, and the part of the list of series with this index, to see which of its securities are new | no: files of the list that cannot have this index are left out |
+| Commit it | the list of manifests | hardly: a manifest for each commit, until 100 small ones are joined |
+| Read an index | the version, the list of manifests, the manifests that can have this index and these years, and then its files | hardly: a joined manifest names files of many indexes, but these are only names |
+| Read by `security_id` alone | the list of series, to find its indexes | yes |
+| Read without saying which index | everything | yes |
+
+**Why there is a list of series**: it finds the indexes of a security that is given alone, it says which producer writes a series live, and
+it gives a matrix its columns if you name none. A read that names index and security does not need it.
+
+* **The list is looked up by the column in which the new series have the fewest values**, here the index. If that is more than 64 values,
+  as in one write of 1,000 indexes, the whole list is read once.
+* **Files of the list with 100,000 rows or more are never joined again**, so joining does not become slower as the table grows.
+* **Manifests are chosen by what they say of their partitions**: the lowest and the highest index and time. With `bucket` it is the
+  lowest and highest number of a bucket.
+* **Commits to one table are serial**, whatever the partition, because each makes the next version of the table. Many writers should
+  `stage` and `publish` once.
+
+With 100 indexes of 34,000 securities and 15 years, the last index is written as fast as the first, and one index is read as
+fast as if it were alone ([measured](../benchmarks/rust-indexes/RESULTS.md)).
 
 ## 7. Commits
 

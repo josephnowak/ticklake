@@ -372,6 +372,15 @@ impl Catalog {
     /// The newest version of a table.
     pub async fn load(&self, name: &str) -> Result<Table> {
         let location = self.location(name).await?;
+        // The hint is mostly right. So its version is read while somebody looks whether there is a newer one.
+        if let Some(hinted) = self.hinted(&location).await? {
+            let next = key_of(&self.root, &metadata_location(&location, hinted + 1))?;
+            let found =
+                futures_util::future::join(self.load_version(name, &location, hinted), self.exists(&next)).await;
+            if let (Ok(table), Ok(false)) = found {
+                return Ok(table);
+            }
+        }
         let version = self.latest_version(&location).await?.ok_or_else(|| no_table(name))?;
         self.load_version(name, &location, version).await
     }
@@ -399,11 +408,7 @@ impl Catalog {
     /// From the hint, or a listing when it is no help, and then forward.
     async fn latest_version(&self, location: &str) -> Result<Option<u64>> {
         let key = |version| key_of(&self.root, &metadata_location(location, version));
-        let mut version = match self.store.get(&self.hint_key(location)?).await {
-            Ok(hint) => std::str::from_utf8(&hint.data).ok().and_then(|text| text.trim().parse().ok()),
-            Err(Error::NotFound(_)) => None,
-            Err(error) => return Err(error),
-        };
+        let mut version = self.hinted(location).await?;
         if let Some(hinted) = version
             && !self.exists(&key(hinted)?).await?
         {
@@ -418,6 +423,15 @@ impl Catalog {
             version += 1;
         }
         Ok(Some(version))
+    }
+
+    /// What the hint says, if there is one.
+    async fn hinted(&self, location: &str) -> Result<Option<u64>> {
+        match self.store.get(&self.hint_key(location)?).await {
+            Ok(hint) => Ok(std::str::from_utf8(&hint.data).ok().and_then(|text| text.trim().parse().ok())),
+            Err(Error::NotFound(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     async fn exists(&self, key: &str) -> Result<bool> {

@@ -19,7 +19,7 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 use iceberg::spec::{
     DataFile, Datum, FormatVersion, MAIN_BRANCH, ManifestContentType, ManifestEntryRef, ManifestFile,
     ManifestListWriter, ManifestWriterBuilder, Operation, PartitionSpec, PrimitiveLiteral, Snapshot, SnapshotRef,
-    SnapshotSummaryCollector, Struct, Summary, Type,
+    SnapshotSummaryCollector, Struct, Summary, Transform, Type,
 };
 use iceberg::table::Table;
 use ticklake_core::{Error, Result, require};
@@ -90,6 +90,36 @@ pub struct Committed {
 pub struct LiveFile {
     pub spec_id: i32,
     pub entry: ManifestEntryRef,
+}
+
+/// What a manifest says of one partition field of its files.
+#[derive(Clone, Debug)]
+pub struct Held {
+    pub source_id: i32,
+    pub by: Transform,
+    /// The lowest and the highest value.
+    pub range: (PrimitiveLiteral, PrimitiveLiteral),
+}
+
+/// The partition fields of a manifest whose values it tells. The others can have any.
+fn held_in(table: &Table, manifest: &ManifestFile) -> Vec<Held> {
+    let Some(spec) = table.metadata().partition_spec_by_id(manifest.partition_spec_id) else { return Vec::new() };
+    let (Some(own), Ok(types)) = (&manifest.partitions, spec.partition_type(table.metadata().current_schema())) else {
+        return Vec::new();
+    };
+    if own.len() != spec.fields().len() || types.fields().len() != own.len() {
+        return Vec::new();
+    }
+    let all = own.iter().zip(types.fields()).zip(spec.fields());
+    let known = all.filter(|((own, _), _)| !own.contains_null).filter_map(|((own, column), field)| {
+        let read = |bound: &Option<iceberg::spec::ByteBuf>| {
+            let kind = column.field_type.as_primitive_type()?.clone();
+            Some(Datum::try_from_bytes(bound.as_ref()?, kind).ok()?.literal().clone())
+        };
+        let range = (read(&own.lower_bound)?, read(&own.upper_bound)?);
+        Some(Held { source_id: field.source_id, by: field.transform, range })
+    });
+    known.collect()
 }
 
 fn property<'a>(snapshot: Option<&'a SnapshotRef>, name: &str) -> Option<&'a String> {
@@ -191,6 +221,29 @@ impl Catalog {
         let data = manifests.into_iter().filter(|manifest| manifest.content == ManifestContentType::Data);
         let read = self.read_manifests(table, data.collect()).await?;
         Ok(live_of(&read).map(|(spec_id, entry)| LiveFile { spec_id, entry: entry.clone() }).collect())
+    }
+
+    /// The data files in the manifests that `wanted` keeps, by what they say of their partitions, and whether another engine has
+    /// deleted single rows of the snapshot.
+    pub async fn live_files_in(
+        &self,
+        table: &Table,
+        snapshot: Option<&SnapshotRef>,
+        wanted: impl Fn(&[Held]) -> bool,
+    ) -> Result<(Vec<LiveFile>, bool)> {
+        let Some(snapshot) = snapshot else { return Ok((Vec::new(), false)) };
+        let mut data = Vec::new();
+        let mut row_deletes = false;
+        for manifest in self.manifests_of(table, snapshot).await? {
+            if manifest.content == ManifestContentType::Deletes {
+                row_deletes = true;
+            } else if wanted(&held_in(table, &manifest)) {
+                data.push(manifest);
+            }
+        }
+        let read = self.read_manifests(table, data).await?;
+        let files = live_of(&read).map(|(spec_id, entry)| LiveFile { spec_id, entry: entry.clone() }).collect();
+        Ok((files, row_deletes))
     }
 
     /// Whether another engine has deleted single rows of the newest snapshot.

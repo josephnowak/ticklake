@@ -20,7 +20,7 @@ mod manifests;
 mod storage;
 
 pub use catalog::{Catalog, LIST_SUFFIX, NewTable, Retry, version_of};
-pub use commit::{Change, Committed, LiveFile, Remove, foreign_commits, term_of, watermarks};
+pub use commit::{Change, Committed, Held, LiveFile, Remove, foreign_commits, term_of, watermarks};
 pub use convert::ours;
 pub use iceberg;
 pub use layout::{Divide, Goal, Measured, Split, partition_spec, typical_day};
