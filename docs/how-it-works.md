@@ -105,7 +105,7 @@ interoperability of ordinary Iceberg tables. The study did not measure the curre
 
 ### Follow-up on S3 Express
 
-A separate [experimental index study](https://github.com/josephnowak/ticklake/blob/88e3096965de20167460540ecca5d3881ac996af/benchmarks/rust-indexes/RESULTS.md) tested 3,780 weekdays and 34,000 securities on an AWS m6i.2xlarge. With weights rounded to ten decimal places, median full-index reads took 0.65 s for ordinary Parquet, 0.71 s for semi-dense Parquet and 0.34 s for Vortex. Lower is better. The Vortex reader skipped Iceberg snapshot and file discovery. These results belong to the experimental branch. Ticklake continues to use ordinary Parquet.
+A separate [study of large indexes](../benchmarks/rust-indexes/RESULTS.md) tested 3,780 weekdays and 34,000 securities on an AWS m6i.2xlarge. With weights rounded to ten decimal places, median full-index reads took 0.65 s for ordinary Parquet, 0.71 s for semi-dense Parquet and 0.34 s for Vortex. Lower is better. The Vortex reader skipped Iceberg snapshot and file discovery. The semi-dense reader was a prototype. Ticklake continues to use ordinary Parquet.
 
 ### Other limitations
 
@@ -115,6 +115,7 @@ A separate [experimental index study](https://github.com/josephnowak/ticklake/bl
 | Distributed compaction | The node holding the scheduler lease compacts tables one at a time during [scheduled maintenance](#21-maintenance). |
 | Query workers | `split` divides a read, and you run the parts on your own worker pool |
 | Detecting gaps in a feed | none, except in order books (`unknown`) |
+| Thousands of mirrors or subscribers with different keys | a node looks for the rows of each different selection one after another. On 2 cores about 400 of them are the limit at 100,000 rows/s in batches of 10 ms, and with more it takes fewer rows from producers ([measured](../benchmarks/rust-mirrors/RESULTS.md)). Those that want the same keys share the work |
 | Row ids of Iceberg v3 in compactions | not kept. Nothing here uses them |
 | GPU | nothing |
 | Measured on S3 Standard, with more than three nodes | not yet |

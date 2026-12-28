@@ -69,8 +69,8 @@
 <p>On an eight-vCPU m6i.2xlarge, the batched matrix reader scanned 1,250 dates × 34,000 series × 10 random fields in 2.3 s. The first batch arrived in 0.5 s. These are medians of three runs with an in-memory object store. The previous window API took 2.8 s in the same experiment.</p>
 <p>A separate single-core test aggregated 14.5 million ticks/s into one-second OHLC, volume and count bars. It measured computation alone.</p>
 <div class="jump"><a href="#rust-matrix">Matrix scans and storage conditions →</a><a href="#rust-bars">Bar expressions and methodology →</a></div>
-<h2 id="indexes">Research preview · 100 indexes on S3 Express</h2>
-<p>The experimental many-indexes branch partitions weights by index and year. It narrows series lookups and skips unrelated manifests. Reading one complete 1 GB index matrix took a median of 0.64 s in both the one-index and 100-index tables.</p>
+<h2 id="indexes">100 indexes in one table on S3 Express</h2>
+<p>The table is partitioned by index and year. A write looks up only the series of its index, and a read skips the manifests of the others. Reading one complete 1 GB index matrix took a median of 0.64 s in both the one-index and 100-index tables.</p>
 <p>Each synthetic index spans 3,780 weekdays and 34,000 securities. The test opened a fresh table handle for each read on an eight-vCPU m6i.2xlarge. Read times are medians of five runs. The 100-index table held 1,500 files totaling 50 GB.</p>
 <div class="units" id="index-units">Elapsed seconds. Lower is better. Each read targets a single index.</div>
 <div class="sheet"><table aria-describedby="index-units"><thead><tr><th>Read</th><th>1 index</th><th>100 indexes</th></tr></thead><tbody>
@@ -80,8 +80,8 @@
 <tr><td>One security, all days</td><td>0.05 s</td><td>0.05 s</td></tr>
 <tr><td>20 securities, 20 scattered dates</td><td>0.09 s</td><td>0.29 s</td></tr>
 </tbody></table></div>
-<p>Writing all 100 indexes sequentially took 203 s after the experimental changes, down from 341 s. The branch also compared formats. For rounded weights on S3, a full read took 0.65 s with ordinary Parquet, 0.71 s with semi-dense Parquet and 0.34 s with Vortex. The Vortex reader skipped Iceberg snapshot and file discovery. These are experimental results outside the main release.</p>
-<a class="link" href="https://github.com/josephnowak/ticklake/blob/88e3096965de20167460540ecca5d3881ac996af/benchmarks/rust-indexes/RESULTS.md">Full branch report and methodology →</a>
+<p>Writing all 100 indexes sequentially took 203 s, down from 341 s before lookups were narrowed. The same report compares file formats. For rounded weights on S3, a full read took 0.65 s with ordinary Parquet, 0.71 s with semi-dense Parquet and 0.34 s with Vortex. The Vortex reader skipped Iceberg snapshot and file discovery. Ticklake writes ordinary Parquet. Semi-dense files and Vortex are not part of it.</p>
+<a class="link" href="#rust-indexes">Full report and methodology →</a>
 <h2>Icechunk and Parquet layouts</h2>
 <p>This older Python study used 5,000 dates, 34,000 quotes and eleven fields. Each variant ran on an m8i.xlarge with local disk. These four-thread medians include disk sync on write and cold-cache reads. System B used Icechunk 2.3.1 and Zarr 3.4.2.</p>
 <div class="units" id="layout-units">Elapsed time in seconds (s). Lower is better.</div>
@@ -94,16 +94,18 @@
 <h2>How we test</h2><p>The Rust harnesses exercise the engine and Python drivers coordinate workloads, generate synthetic data and measure client-visible results. Each report identifies which code was used. Historical Python studies retain the findings without their runners. Reliability is tested separately with <a class="link" style="margin:0;display:inline" href="cluster.html#testing">TigerBeetle-style deterministic simulation</a>.</p><h2>All measurements</h2><div class="library"><a href="#rust-questdb"><small>Report 01 ↗</small><h3>Ticklake and QuestDB</h3><p>Network bursts, sustained writes, history, reads, durability, bars and failover. Separate two-machine and single-host runs.</p></a>
 <a href="#parallel-ingestion"><small>Report 02 ↗</small><h3>Parallel ingestion on S3</h3><p>1 to 16 workers on AWS EC2 with S3 Express. Compare shared keys, disjoint keys, trading days and task sizes.</p></a>
 <a href="#rust-matrix"><small>Report 03 ↗</small><h3>Matrix scans and batches</h3><p>Batched scan_matrix in memory and earlier rolling window tests on S3 Express. Compare overlap, prefetch latency and full scans.</p></a>
-<a href="#rust-bars"><small>Report 04 ↗</small><h3>Bar expressions</h3><p>Single-core aggregation of four million ticks, including weighted prices and custom arithmetic. Network and storage excluded.</p></a>
-<a href="#matrixwrite"><small>Report 05 ↗</small><h3>Icechunk and Parquet layouts</h3><p>Historical Python experiment on local disk. System B used Icechunk and Zarr. These are prototype layouts, not the current Rust engine.</p></a>
-<a href="#rust-scan"><small>Report 06 ↗</small><h3>Query CPU and memory</h3><p>10M and 40M rows. Compare Arrow reads, SQL, Polars and replay on a local directory.</p></a>
-<a href="#rust-ingest"><small>Report 07 ↗</small><h3>Live ingestion</h3><p>Producer, node and subscriber on one host. TCP and TLS over loopback.</p></a>
-<a href="#memory"><small>Report 08 ↗</small><h3>Node memory and keys</h3><p>How producer count and key count affect the live path on an eight-core host.</p></a>
-<a href="#rust-transport"><small>Report 09 ↗</small><h3>Transport latency</h3><p>TCP, TLS, ZeroMQ and QUIC between threads on one host.</p></a>
-<a href="#s3commits"><small>Report 10 ↗</small><h3>Conditional commits</h3><p>S3 Express metadata operations and concurrent writers using PyIceberg.</p></a>
-<a href="#s3decode"><small>Report 11 ↗</small><h3>Fetch and decode costs</h3><p>CPU, network and compression on S3 Express with four and sixteen vCPUs.</p></a>
-<a href="#bulkingest"><small>Report 12 ↗</small><h3>One upload or two?</h3><p>Direct Parquet versus Arrow IPC staging and later compaction on S3 Express.</p></a>
-<a href="#rust-build"><small>Report 13 ↗</small><h3>Building Ticklake</h3><p>Cold and incremental builds, dependency choices and compiler settings.</p></a></div></div>
+<a href="#rust-indexes"><small>Report 04 ↗</small><h3>Many large indexes</h3><p>100 indexes of 34,000 securities in one table on S3 Express. Also ordinary and semi-dense Parquet next to Vortex, from S3 and from disk.</p></a>
+<a href="#rust-mirrors"><small>Report 05 ↗</small><h3>Mirrors per node</h3><p>Up to 5,000 subscribers of one node, each with its own connection. Delays, CPU, memory, a killed node and too few open files.</p></a>
+<a href="#rust-bars"><small>Report 06 ↗</small><h3>Bar expressions</h3><p>Single-core aggregation of four million ticks, including weighted prices and custom arithmetic. Network and storage excluded.</p></a>
+<a href="#matrixwrite"><small>Report 07 ↗</small><h3>Icechunk and Parquet layouts</h3><p>Historical Python experiment on local disk. System B used Icechunk and Zarr. These are prototype layouts, not the current Rust engine.</p></a>
+<a href="#rust-scan"><small>Report 08 ↗</small><h3>Query CPU and memory</h3><p>10M and 40M rows. Compare Arrow reads, SQL, Polars and replay on a local directory.</p></a>
+<a href="#rust-ingest"><small>Report 09 ↗</small><h3>Live ingestion</h3><p>Producer, node and subscriber on one host. TCP and TLS over loopback.</p></a>
+<a href="#memory"><small>Report 10 ↗</small><h3>Node memory and keys</h3><p>How producer count and key count affect the live path on an eight-core host.</p></a>
+<a href="#rust-transport"><small>Report 11 ↗</small><h3>Transport latency</h3><p>TCP, TLS, ZeroMQ and QUIC between threads on one host.</p></a>
+<a href="#s3commits"><small>Report 12 ↗</small><h3>Conditional commits</h3><p>S3 Express metadata operations and concurrent writers using PyIceberg.</p></a>
+<a href="#s3decode"><small>Report 13 ↗</small><h3>Fetch and decode costs</h3><p>CPU, network and compression on S3 Express with four and sixteen vCPUs.</p></a>
+<a href="#bulkingest"><small>Report 14 ↗</small><h3>One upload or two?</h3><p>Direct Parquet versus Arrow IPC staging and later compaction on S3 Express.</p></a>
+<a href="#rust-build"><small>Report 15 ↗</small><h3>Building Ticklake</h3><p>Cold and incremental builds, dependency choices and compiler settings.</p></a></div></div>
 <section class="study" id="rust-questdb" hidden>
     <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
     <h1>Ticklake and QuestDB</h1><p>Network bursts, sustained writes, history, reads, durability, bars and failover. Separate two-machine and single-host runs.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-questdb/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-questdb">Browse benchmark code ↗</a></div></div>
@@ -1228,6 +1230,758 @@ runs, by <code>matrix_speed</code> in the test <code>all</code> of <code>ticklak
 </tr>
 </tbody>
 </table></div>
+</div></div></section>
+<section class="study" id="rust-indexes" hidden>
+    <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
+    <h1>Many large indexes</h1><p>100 indexes of 34,000 securities in one table on S3 Express. Also ordinary and semi-dense Parquet next to Vortex, from S3 and from disk.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-indexes/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-indexes">Browse benchmark code ↗</a></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#rust-indexes-1">Many large indexes in one table, and Parquet next to Vortex</a><a href="#rust-indexes-2">Many indexes in one table, on S3 Express</a><a href="#rust-indexes-3">Parquet and Vortex 0.99</a></aside><div class="paper"><h2 id="rust-indexes-1">Many large indexes in one table, and Parquet next to Vortex</h2>
+<p>m6i.2xlarge (8 vCPU, 30 GB). The weights of an index: 3,780 weekdays (more than 14 years) x 34,000 securities. A security is
+a member over one interval of 10 to 90% of the days, and has a weight on each of them: 64.1 M weights. Partitions by index and
+year (15 for each index), one file in each. The first read of each kind was compared with what was written.</p>
+<pre><code class="language-bash">cargo run --release -- indexes s3://bucket/testing/&lt;run-id&gt; 100
+ROUNDED=1 cargo run --release -- formats s3://bucket/testing/&lt;run-id&gt;     # or a directory
+</code></pre>
+<p><strong>Every read is from S3 or from the disk.</strong> Before each one from the disk the system is told to forget the files.</p>
+<h2 id="rust-indexes-2">Many indexes in one table, on S3 Express</h2>
+<p>Seconds to read one index, each time with a table that was just opened. Middle of five.</p>
+<div class="units" id="rust-indexes-units-0">Elapsed time in seconds (s). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-indexes-units-0">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">1 index in the table</th>
+  <th style="text-align:right">100 indexes</th>
+  <th style="text-align:right">100 indexes, before the change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>all of it (1 GB of matrix)</td>
+  <td style="text-align:right">0.64</td>
+  <td style="text-align:right">0.64</td>
+  <td style="text-align:right">0.83</td>
+</tr>
+<tr>
+  <td>a year of all securities</td>
+  <td style="text-align:right">0.13</td>
+  <td style="text-align:right">0.14</td>
+  <td style="text-align:right">0.27</td>
+</tr>
+<tr>
+  <td>a day of all securities</td>
+  <td style="text-align:right">0.13</td>
+  <td style="text-align:right">0.13</td>
+  <td style="text-align:right">0.27</td>
+</tr>
+<tr>
+  <td>500 securities, all days</td>
+  <td style="text-align:right">0.55</td>
+  <td style="text-align:right">0.45</td>
+  <td style="text-align:right">0.63</td>
+</tr>
+<tr>
+  <td>50 securities, all days</td>
+  <td style="text-align:right">0.29</td>
+  <td style="text-align:right">0.35</td>
+  <td style="text-align:right">0.42</td>
+</tr>
+<tr>
+  <td>1 security, all days</td>
+  <td style="text-align:right">0.05</td>
+  <td style="text-align:right">0.05</td>
+  <td style="text-align:right">0.19</td>
+</tr>
+<tr>
+  <td>50 securities, a year</td>
+  <td style="text-align:right">0.06</td>
+  <td style="text-align:right">0.06</td>
+  <td style="text-align:right">0.19</td>
+</tr>
+<tr>
+  <td>50 securities, a day</td>
+  <td style="text-align:right">0.05</td>
+  <td style="text-align:right">0.06</td>
+  <td style="text-align:right">0.19</td>
+</tr>
+<tr>
+  <td>20 securities, 20 days anywhere</td>
+  <td style="text-align:right">0.09</td>
+  <td style="text-align:right">0.29</td>
+  <td style="text-align:right">0.39</td>
+</tr>
+</tbody>
+</table></div>
+<div class="units" id="rust-indexes-units-1">Elapsed time in seconds (s). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-indexes-units-1">
+<thead>
+<tr>
+  <th>Write</th>
+  <th style="text-align:right">Now</th>
+  <th style="text-align:right">Before</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>the first index, 0.5 GB in one commit</td>
+  <td style="text-align:right">2.2 s</td>
+  <td style="text-align:right">2.1 s</td>
+</tr>
+<tr>
+  <td>the last ten of 100, middle</td>
+  <td style="text-align:right">2.0 s</td>
+  <td style="text-align:right">4.4 s</td>
+</tr>
+<tr>
+  <td>all 100, one after another: 1,500 files, 50 GB</td>
+  <td style="text-align:right">203 s</td>
+  <td style="text-align:right">341 s</td>
+</tr>
+<tr>
+  <td>one more day of an index, a commit of its own</td>
+  <td style="text-align:right">0.10 s</td>
+  <td style="text-align:right">0.09 s</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>The change:</strong> a write read the list of all series (3.4 M) to see which of its 34,000 are new. Now it reads only what the list has of
+its index. And a scan read the manifests of all indexes. Now their partitions say which ones it needs
+(<a href="https://github.com/josephnowak/ticklake/blob/main/docs/how-it-works.md#many-indexes-in-one-table">how it works</a>).</p>
+<p>8 indexes read at once took 5.2 s, 0.65 s each: one read uses the whole machine already.</p>
+<p>Single requests to S3 sometimes take 0.2 s longer, and the middle of five does not always hide that: the 0.29 s in the last line of the
+first table is likely such a case, as the same read of a table with one index took 0.09 s in this run and 0.28 s in the run before the change.</p>
+<h2 id="rust-indexes-3">Parquet and Vortex 0.99</h2>
+<p>Would another file format read a matrix faster? One index, whose files are <em>semi-dense</em>: a row for every day of the year for each
+security that has any weight in it. So the place of a value can be computed, without decoding the keys and days of all rows.</p>
+<ul>
+<li><strong>Parquet, ordinary</strong>: <code>scan_matrix</code>, which decodes them.</li>
+<li><strong>Parquet, semi-dense</strong>: a reader that computes the places.</li>
+<li><strong>Vortex</strong>: the same rows and the same way to read them, in one Vortex file for each year. It has no snapshots, so its times lack
+what Ticklake needs to open a table and to find its files.</li>
+</ul>
+<p><strong>Ticklake has neither semi-dense files nor Vortex.</strong> Semi-dense Parquet gained too little, and Iceberg has no Vortex files yet. The code
+of that reader is in <a href="https://github.com/josephnowak/ticklake/pull/16">#16</a>. <code>formats</code> here measures ordinary files of <code>write_matrix</code>, and Vortex.</p>
+<p>Weights that nothing compresses. Parquet takes 0.50 GB, Vortex 0.58, and 0.59 with blocks of 64 KB.</p>
+<div class="units" id="rust-indexes-units-2">Elapsed time in seconds (s). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-indexes-units-2">
+<thead>
+<tr>
+  <th>Seconds from S3, middle of five</th>
+  <th style="text-align:right">Parquet, ordinary</th>
+  <th style="text-align:right">Parquet, semi-dense</th>
+  <th style="text-align:right">Vortex</th>
+  <th style="text-align:right">Vortex, 64 KB</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>all of it</td>
+  <td style="text-align:right">0.67</td>
+  <td style="text-align:right">0.64</td>
+  <td style="text-align:right">0.63</td>
+  <td style="text-align:right">0.54</td>
+</tr>
+<tr>
+  <td>a year of all securities</td>
+  <td style="text-align:right">0.110</td>
+  <td style="text-align:right">0.120</td>
+  <td style="text-align:right">0.126</td>
+  <td style="text-align:right">0.135</td>
+</tr>
+<tr>
+  <td>a day of all securities</td>
+  <td style="text-align:right">0.127</td>
+  <td style="text-align:right">0.154</td>
+  <td style="text-align:right">0.126</td>
+  <td style="text-align:right">0.142</td>
+</tr>
+<tr>
+  <td>500 securities, all days</td>
+  <td style="text-align:right">0.43</td>
+  <td style="text-align:right">0.57</td>
+  <td style="text-align:right">0.52</td>
+  <td style="text-align:right">0.38</td>
+</tr>
+<tr>
+  <td>50 securities, all days</td>
+  <td style="text-align:right">0.28</td>
+  <td style="text-align:right">0.20</td>
+  <td style="text-align:right">0.26</td>
+  <td style="text-align:right">0.28</td>
+</tr>
+<tr>
+  <td>1 security, all days</td>
+  <td style="text-align:right">0.050</td>
+  <td style="text-align:right">0.132</td>
+  <td style="text-align:right">0.035</td>
+  <td style="text-align:right">0.036</td>
+</tr>
+<tr>
+  <td>50 securities, a year</td>
+  <td style="text-align:right">0.061</td>
+  <td style="text-align:right">0.070</td>
+  <td style="text-align:right">0.051</td>
+  <td style="text-align:right">0.041</td>
+</tr>
+<tr>
+  <td>50 securities, a day</td>
+  <td style="text-align:right">0.055</td>
+  <td style="text-align:right">0.092</td>
+  <td style="text-align:right">0.062</td>
+  <td style="text-align:right">0.035</td>
+</tr>
+<tr>
+  <td>20 securities, 20 days anywhere</td>
+  <td style="text-align:right">0.090</td>
+  <td style="text-align:right">0.142</td>
+  <td style="text-align:right">0.123</td>
+  <td style="text-align:right">0.049</td>
+</tr>
+</tbody>
+</table></div>
+<div class="units" id="rust-indexes-units-3">Elapsed time in seconds (s). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-indexes-units-3">
+<thead>
+<tr>
+  <th>Seconds from the disk (about 130 MB/s), middle of three</th>
+  <th style="text-align:right">Parquet, ordinary</th>
+  <th style="text-align:right">Parquet, semi-dense</th>
+  <th style="text-align:right">Vortex</th>
+  <th style="text-align:right">Vortex, 64 KB</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>all of it</td>
+  <td style="text-align:right">3.77</td>
+  <td style="text-align:right">3.74</td>
+  <td style="text-align:right">3.87</td>
+  <td style="text-align:right">3.79</td>
+</tr>
+<tr>
+  <td>a year of all securities</td>
+  <td style="text-align:right">0.064</td>
+  <td style="text-align:right">0.092</td>
+  <td style="text-align:right">0.158</td>
+  <td style="text-align:right">0.135</td>
+</tr>
+<tr>
+  <td>a day of all securities</td>
+  <td style="text-align:right">0.378</td>
+  <td style="text-align:right">0.375</td>
+  <td style="text-align:right">0.368</td>
+  <td style="text-align:right">0.362</td>
+</tr>
+<tr>
+  <td>500 securities, all days</td>
+  <td style="text-align:right">3.75</td>
+  <td style="text-align:right">3.65</td>
+  <td style="text-align:right">3.87</td>
+  <td style="text-align:right">2.08</td>
+</tr>
+<tr>
+  <td>50 securities, all days</td>
+  <td style="text-align:right">1.31</td>
+  <td style="text-align:right">0.80</td>
+  <td style="text-align:right">2.01</td>
+  <td style="text-align:right">0.09</td>
+</tr>
+<tr>
+  <td>1 security, all days</td>
+  <td style="text-align:right">0.055</td>
+  <td style="text-align:right">0.081</td>
+  <td style="text-align:right">0.207</td>
+  <td style="text-align:right">0.038</td>
+</tr>
+<tr>
+  <td>50 securities, a year</td>
+  <td style="text-align:right">0.087</td>
+  <td style="text-align:right">0.031</td>
+  <td style="text-align:right">0.104</td>
+  <td style="text-align:right">0.010</td>
+</tr>
+<tr>
+  <td>50 securities, a day</td>
+  <td style="text-align:right">0.097</td>
+  <td style="text-align:right">0.072</td>
+  <td style="text-align:right">0.201</td>
+  <td style="text-align:right">0.019</td>
+</tr>
+<tr>
+  <td>20 securities, 20 days anywhere</td>
+  <td style="text-align:right">0.51</td>
+  <td style="text-align:right">0.31</td>
+  <td style="text-align:right">1.08</td>
+  <td style="text-align:right">0.11</td>
+</tr>
+</tbody>
+</table></div>
+<p>Weights with 10 digits after the point. Parquet takes 0.50 GB, Vortex 0.36, and 0.35 with blocks of 64 KB.</p>
+<div class="units" id="rust-indexes-units-4">Elapsed time in seconds (s). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-indexes-units-4">
+<thead>
+<tr>
+  <th>Seconds</th>
+  <th style="text-align:right">S3: Parquet, ordinary</th>
+  <th style="text-align:right">semi-dense</th>
+  <th style="text-align:right">Vortex</th>
+  <th style="text-align:right">64 KB</th>
+  <th style="text-align:right">Disk: Parquet, ordinary</th>
+  <th style="text-align:right">semi-dense</th>
+  <th style="text-align:right">Vortex</th>
+  <th style="text-align:right">64 KB</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>all of it</td>
+  <td style="text-align:right">0.65</td>
+  <td style="text-align:right">0.71</td>
+  <td style="text-align:right">0.34</td>
+  <td style="text-align:right">0.40</td>
+  <td style="text-align:right">3.71</td>
+  <td style="text-align:right">3.58</td>
+  <td style="text-align:right">2.12</td>
+  <td style="text-align:right">1.85</td>
+</tr>
+<tr>
+  <td>a year of all securities</td>
+  <td style="text-align:right">0.112</td>
+  <td style="text-align:right">0.123</td>
+  <td style="text-align:right">0.129</td>
+  <td style="text-align:right">0.125</td>
+  <td style="text-align:right">0.107</td>
+  <td style="text-align:right">0.059</td>
+  <td style="text-align:right">0.131</td>
+  <td style="text-align:right">0.107</td>
+</tr>
+<tr>
+  <td>a day of all securities</td>
+  <td style="text-align:right">0.129</td>
+  <td style="text-align:right">0.156</td>
+  <td style="text-align:right">0.129</td>
+  <td style="text-align:right">0.141</td>
+  <td style="text-align:right">0.372</td>
+  <td style="text-align:right">0.382</td>
+  <td style="text-align:right">0.179</td>
+  <td style="text-align:right">0.172</td>
+</tr>
+<tr>
+  <td>500 securities, all days</td>
+  <td style="text-align:right">0.52</td>
+  <td style="text-align:right">0.52</td>
+  <td style="text-align:right">0.25</td>
+  <td style="text-align:right">0.24</td>
+  <td style="text-align:right">3.77</td>
+  <td style="text-align:right">3.48</td>
+  <td style="text-align:right">2.00</td>
+  <td style="text-align:right">1.14</td>
+</tr>
+<tr>
+  <td>50 securities, all days</td>
+  <td style="text-align:right">0.28</td>
+  <td style="text-align:right">0.37</td>
+  <td style="text-align:right">0.15</td>
+  <td style="text-align:right">0.28</td>
+  <td style="text-align:right">1.30</td>
+  <td style="text-align:right">0.81</td>
+  <td style="text-align:right">1.39</td>
+  <td style="text-align:right">0.15</td>
+</tr>
+<tr>
+  <td>1 security, all days</td>
+  <td style="text-align:right">0.051</td>
+  <td style="text-align:right">0.130</td>
+  <td style="text-align:right">0.030</td>
+  <td style="text-align:right">0.035</td>
+  <td style="text-align:right">0.055</td>
+  <td style="text-align:right">0.081</td>
+  <td style="text-align:right">0.162</td>
+  <td style="text-align:right">0.036</td>
+</tr>
+<tr>
+  <td>50 securities, a year</td>
+  <td style="text-align:right">0.061</td>
+  <td style="text-align:right">0.069</td>
+  <td style="text-align:right">0.050</td>
+  <td style="text-align:right">0.041</td>
+  <td style="text-align:right">0.062</td>
+  <td style="text-align:right">0.031</td>
+  <td style="text-align:right">0.093</td>
+  <td style="text-align:right">0.009</td>
+</tr>
+<tr>
+  <td>50 securities, a day</td>
+  <td style="text-align:right">0.052</td>
+  <td style="text-align:right">0.096</td>
+  <td style="text-align:right">0.065</td>
+  <td style="text-align:right">0.049</td>
+  <td style="text-align:right">0.097</td>
+  <td style="text-align:right">0.074</td>
+  <td style="text-align:right">0.118</td>
+  <td style="text-align:right">0.013</td>
+</tr>
+<tr>
+  <td>20 securities, 20 days anywhere</td>
+  <td style="text-align:right">0.28</td>
+  <td style="text-align:right">0.14</td>
+  <td style="text-align:right">0.09</td>
+  <td style="text-align:right">0.07</td>
+  <td style="text-align:right">0.51</td>
+  <td style="text-align:right">0.32</td>
+  <td style="text-align:right">0.70</td>
+  <td style="text-align:right">0.07</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>Few securities from the disk are what Vortex with blocks of 64 KB is best at</strong>: 3 to 10 times faster than semi-dense Parquet for 20
+or 50 securities. With its usual blocks it is slower than Parquet in most of these.</li>
+<li><strong>On S3 the difference is small</strong>, because a request takes longer than what it saves. Vortex reads twice as fast there when the weights
+are rounded and much is read, because its files are smaller and it decodes faster.</li>
+<li><strong>Semi-dense Parquet</strong> needs about 60% of the time of ordinary Parquet for 20 or 50 securities from the disk. On S3 it is mostly not faster,
+and slower for one security: each file is asked first for its days and the names of its securities.</li>
+</ul>
+<p>Reads of the same kind differed by up to 0.2 s on S3 between runs. Not measured: a fast local disk (NVMe), and other pages and codecs of
+Parquet than our defaults.</p>
+</div></div></section>
+<section class="study" id="rust-mirrors" hidden>
+    <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
+    <h1>Mirrors per node</h1><p>Up to 5,000 subscribers of one node, each with its own connection. Delays, CPU, memory, a killed node and too few open files.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-mirrors/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-mirrors">Browse benchmark code ↗</a></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#rust-mirrors-1">How many mirrors a node can serve</a><a href="#rust-mirrors-2">Each receiver wants 10 keys of its own</a><a href="#rust-mirrors-3">What it comes from</a><a href="#rust-mirrors-4">Receivers that want all rows</a><a href="#rust-mirrors-5">Memory, connections and S3 when nothing is written</a><a href="#rust-mirrors-6">When something goes wrong</a><a href="#rust-mirrors-7">What was not measured</a></aside><div class="paper"><h2 id="rust-mirrors-1">How many mirrors a node can serve</h2>
+<p>one m6i.2xlarge (4 cores, 8 vCPU). One node with its usual settings (TLS, a log on the disk, tables on S3 Express) on 2 cores,
+one producer on half of a core, the receivers on the rest. A table of 5,000 keys, rows of about 41 bytes. Runs of 20 s.</p>
+<pre><code class="language-bash">cargo run --release -- case s3://bucket/testing/ticklake-&lt;run-id&gt; count=1000 want=own
+</code></pre>
+<p>A receiver is a subscription with a connection of its own, as if each were another program. A mirror is a subscription with a memory in the
+client, so the node cannot tell them apart. At the end every receiver must have had exactly the rows written for it: so it was in all runs
+but those below in which something goes wrong.</p>
+<ul>
+<li><em>Late</em>: from when a row should have been sent until a receiver had it.</li>
+<li><em>Producer</em>: how long it took to write 20 s of rows. More than 20 s means that the node could not keep up, and that everybody was late.</li>
+</ul>
+<h2 id="rust-mirrors-2">Each receiver wants 10 keys of its own</h2>
+<p>100,000 rows/s, in batches of 10 ms. Three runs with 300, 500 and 1,000 receivers, of which the
+middle one is shown, two with 200 and 400, and one with the others.</p>
+<div class="units" id="rust-mirrors-units-0">Lower is better for the median delay (p50) and for the time to write 20 s of rows. CPU is in busy cores.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-mirrors-units-0">
+<thead>
+<tr>
+  <th style="text-align:right">Receivers</th>
+  <th style="text-align:right">Late, p50</th>
+  <th style="text-align:right">Producer</th>
+  <th style="text-align:right">CPU of the node, cores</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td style="text-align:right">10 (10 s)</td>
+  <td style="text-align:right">0.7 ms</td>
+  <td style="text-align:right">keeps up</td>
+  <td style="text-align:right">0.10</td>
+</tr>
+<tr>
+  <td style="text-align:right">100</td>
+  <td style="text-align:right">1.7 ms</td>
+  <td style="text-align:right">keeps up</td>
+  <td style="text-align:right">0.58</td>
+</tr>
+<tr>
+  <td style="text-align:right">200</td>
+  <td style="text-align:right">2.9 ms</td>
+  <td style="text-align:right">keeps up</td>
+  <td style="text-align:right">1.1</td>
+</tr>
+<tr>
+  <td style="text-align:right">300</td>
+  <td style="text-align:right">4.3 ms</td>
+  <td style="text-align:right">keeps up</td>
+  <td style="text-align:right">1.6</td>
+</tr>
+<tr>
+  <td style="text-align:right">400</td>
+  <td style="text-align:right">5.6 ms</td>
+  <td style="text-align:right">keeps up</td>
+  <td style="text-align:right">2.1</td>
+</tr>
+<tr>
+  <td style="text-align:right">500</td>
+  <td style="text-align:right"><strong>0.25 s</strong></td>
+  <td style="text-align:right">20.5 s</td>
+  <td style="text-align:right">2.6</td>
+</tr>
+<tr>
+  <td style="text-align:right">1,000</td>
+  <td style="text-align:right"><strong>13 s</strong></td>
+  <td style="text-align:right"><strong>46 s</strong></td>
+  <td style="text-align:right">2.5</td>
+</tr>
+<tr>
+  <td style="text-align:right">2,000</td>
+  <td style="text-align:right"><strong>38 s</strong></td>
+  <td style="text-align:right"><strong>93 s</strong></td>
+  <td style="text-align:right">2.5</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>The limit is about 400 on this machine, and beyond it the node takes fewer rows from the producer.</strong> With 1,000 it accepts 43,000 rows/s, and
+with 2,000 it is 21,000. The node had 4 vCPU and used 2.5.</p>
+<p>It depends on batches and rows as well:</p>
+<div class="units" id="rust-mirrors-units-1">Lower is better for the median delay (p50) and for the time to write 20 s of rows. CPU is in busy cores.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-mirrors-units-1">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">Receivers</th>
+  <th style="text-align:right">Late, p50</th>
+  <th style="text-align:right">Producer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>100,000 rows/s, batches of 100 ms</td>
+  <td style="text-align:right">1,000</td>
+  <td style="text-align:right">30 ms</td>
+  <td style="text-align:right">keeps up</td>
+</tr>
+<tr>
+  <td></td>
+  <td style="text-align:right">3,000</td>
+  <td style="text-align:right">1.9 s</td>
+  <td style="text-align:right">23.6 s</td>
+</tr>
+<tr>
+  <td>1 M rows/s, batches of 10 ms</td>
+  <td style="text-align:right">100</td>
+  <td style="text-align:right">3.9 ms</td>
+  <td style="text-align:right">keeps up</td>
+</tr>
+<tr>
+  <td></td>
+  <td style="text-align:right">200</td>
+  <td style="text-align:right">7 ms</td>
+  <td style="text-align:right">keeps up</td>
+</tr>
+<tr>
+  <td></td>
+  <td style="text-align:right">300</td>
+  <td style="text-align:right">1.4 s</td>
+  <td style="text-align:right">22.8 s</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="rust-mirrors-3">What it comes from</h2>
+<p>100,000 rows/s, batches of 10 ms:</p>
+<div class="units" id="rust-mirrors-units-2">Lower is better for the median delay (p50) and for the time to write 20 s of rows. CPU is in busy cores.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-mirrors-units-2">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">Receivers</th>
+  <th style="text-align:right">Late, p50</th>
+  <th style="text-align:right">Producer</th>
+  <th style="text-align:right">CPU of the node</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>each its own 10 keys</td>
+  <td style="text-align:right">1,000</td>
+  <td style="text-align:right">13 s</td>
+  <td style="text-align:right">46 s</td>
+  <td style="text-align:right">2.5</td>
+</tr>
+<tr>
+  <td>all the <strong>same</strong> 10 keys</td>
+  <td style="text-align:right">1,000</td>
+  <td style="text-align:right">22 ms</td>
+  <td style="text-align:right">keeps up</td>
+  <td style="text-align:right">2.0</td>
+</tr>
+<tr>
+  <td>keys that have no rows</td>
+  <td style="text-align:right">1,000</td>
+  <td style="text-align:right">-</td>
+  <td style="text-align:right">keeps up</td>
+  <td style="text-align:right">0.65</td>
+</tr>
+<tr>
+  <td>keys that have no rows</td>
+  <td style="text-align:right">5,000</td>
+  <td style="text-align:right">-</td>
+  <td style="text-align:right">at its limit: 0.6 s to accept a batch</td>
+  <td style="text-align:right">1.2</td>
+</tr>
+<tr>
+  <td>each its own 10 keys, 500 connections</td>
+  <td style="text-align:right">500</td>
+  <td style="text-align:right">0.25 s</td>
+  <td style="text-align:right">20.5 s</td>
+  <td style="text-align:right">2.6</td>
+</tr>
+<tr>
+  <td>each its own 10 keys, <strong>1 connection</strong></td>
+  <td style="text-align:right">500</td>
+  <td style="text-align:right">8 ms</td>
+  <td style="text-align:right">keeps up</td>
+  <td style="text-align:right">2.2</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>What stops the producer is looking for the rows of each different selection</strong>, one after another, while the table is locked. Each selection
+costs about 23 µs for a batch of 1,000 rows. 1,000 of them take 23 ms, and a batch comes every 10 ms. Receivers that want the
+same share that work, and 1,000 of them do not delay the producer.</li>
+<li><strong>Connections cost something, and are not the limit</strong>: with 500 receivers one shared connection saved 15% of the CPU of the node.</li>
+<li><strong>Receivers without new rows cost too</strong>, because each batch wakes all of them.</li>
+</ul>
+<h2 id="rust-mirrors-4">Receivers that want all rows</h2>
+<div class="units" id="rust-mirrors-units-3">Lower is better for delay in milliseconds (ms) and CPU in busy cores. Sent data describes the load.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-mirrors-units-3">
+<thead>
+<tr>
+  <th style="text-align:right">Rows/s</th>
+  <th style="text-align:right">Receivers</th>
+  <th style="text-align:right">Sent</th>
+  <th style="text-align:right">Late, p50</th>
+  <th style="text-align:right">CPU of the node</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td style="text-align:right">100,000</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">4 MB/s</td>
+  <td style="text-align:right">0.6 ms</td>
+  <td style="text-align:right">0.08</td>
+</tr>
+<tr>
+  <td style="text-align:right">100,000</td>
+  <td style="text-align:right">30</td>
+  <td style="text-align:right">123 MB/s</td>
+  <td style="text-align:right">1.0 ms</td>
+  <td style="text-align:right">0.24</td>
+</tr>
+<tr>
+  <td style="text-align:right">100,000</td>
+  <td style="text-align:right">100</td>
+  <td style="text-align:right">410 MB/s</td>
+  <td style="text-align:right">2.0 ms</td>
+  <td style="text-align:right">0.61</td>
+</tr>
+<tr>
+  <td style="text-align:right">100,000</td>
+  <td style="text-align:right">200</td>
+  <td style="text-align:right">820 MB/s</td>
+  <td style="text-align:right">3.5 ms</td>
+  <td style="text-align:right">1.1</td>
+</tr>
+<tr>
+  <td style="text-align:right">1 M</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">41 MB/s</td>
+  <td style="text-align:right">1.7 ms</td>
+  <td style="text-align:right">0.42</td>
+</tr>
+<tr>
+  <td style="text-align:right">1 M</td>
+  <td style="text-align:right">10</td>
+  <td style="text-align:right">410 MB/s</td>
+  <td style="text-align:right">2.4 ms</td>
+  <td style="text-align:right">0.66</td>
+</tr>
+<tr>
+  <td style="text-align:right">1 M</td>
+  <td style="text-align:right">30</td>
+  <td style="text-align:right">1,230 MB/s</td>
+  <td style="text-align:right">3.5 ms</td>
+  <td style="text-align:right">1.1</td>
+</tr>
+</tbody>
+</table></div>
+<p>They have the same selection, so the CPU is no problem. Here everything is on one machine. <strong>Between machines the network would be the limit</strong>:
+1,230 MB/s is a full connection of 10 Gbit/s.</p>
+<h2 id="rust-mirrors-5">Memory, connections and S3 when nothing is written</h2>
+<div class="units" id="rust-mirrors-units-4">Lower is better in every column. Memory in MB, CPU in busy cores.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-mirrors-units-4">
+<thead>
+<tr>
+  <th style="text-align:right">Receivers</th>
+  <th style="text-align:right">Memory of the node</th>
+  <th style="text-align:right">Until all were there</th>
+  <th style="text-align:right">CPU of the node</th>
+  <th style="text-align:right">Requests to S3</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td style="text-align:right">0</td>
+  <td style="text-align:right">36 MB</td>
+  <td style="text-align:right"></td>
+  <td style="text-align:right"></td>
+  <td style="text-align:right"></td>
+</tr>
+<tr>
+  <td style="text-align:right">1,000</td>
+  <td style="text-align:right">85 MB</td>
+  <td style="text-align:right">2.7 s</td>
+  <td style="text-align:right">0.01</td>
+  <td style="text-align:right">700 a second</td>
+</tr>
+<tr>
+  <td style="text-align:right">5,000</td>
+  <td style="text-align:right">306 MB</td>
+  <td style="text-align:right">8.9 s</td>
+  <td style="text-align:right">0.05</td>
+  <td style="text-align:right">3,600 a second</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>A connection takes about 50 kB</strong> in the node.</li>
+<li><strong>Each receiver asks S3 about 0.9 times a second</strong> when rows come, and 0.7 times when not: every 2 s it reads which nodes there are and
+who owns the keys. 1,000 receivers make about 78 million requests a day.</li>
+</ul>
+<h2 id="rust-mirrors-6">When something goes wrong</h2>
+<p><strong>The node is killed</strong> and started again at once, 100,000 rows/s in batches of 100 ms:</p>
+<div class="units" id="rust-mirrors-units-5">Seconds (s) from the kill until receivers had new rows. Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-mirrors-units-5">
+<thead>
+<tr>
+  <th style="text-align:right">Receivers</th>
+  <th style="text-align:right">First with new rows</th>
+  <th style="text-align:right">Middle</th>
+  <th style="text-align:right">Last</th>
+  <th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td style="text-align:right">300</td>
+  <td style="text-align:right">12.1 s</td>
+  <td style="text-align:right">12.1 s</td>
+  <td style="text-align:right">12.1 s</td>
+  <td>one run</td>
+</tr>
+<tr>
+  <td style="text-align:right">1,000</td>
+  <td style="text-align:right">16 s</td>
+  <td style="text-align:right">23 s</td>
+  <td style="text-align:right">25 s</td>
+  <td>two runs</td>
+</tr>
+<tr>
+  <td style="text-align:right">2,000</td>
+  <td style="text-align:right">11 to 20 s</td>
+  <td style="text-align:right">15 to 35 s</td>
+  <td style="text-align:right">27 to 41 s</td>
+  <td>three runs</td>
+</tr>
+</tbody>
+</table></div>
+<p>About 10 s of it is the time until the node may take its keys again. The rest is that all come back at once and read what they missed from
+S3. The memory of the node went to 1.1 to 1.8 GB with 1,000 and more. Nobody missed a row, but then most receivers, or all,
+had some rows twice, which can happen by design after a node dies. The receivers used most of their cores then, so with more machines this may be faster.</p>
+<p><strong>Files run out.</strong> Many systems let a process open 1,024. With 1,500 receivers about 1,010 got in. The other 490 waited for as long as the test ran, without an
+error. <strong>And the node was slow for all</strong>, because it could not open files and connections of its own: 20 s of rows took 23 to 52 s to write (three runs).</p>
+<p><strong>Receivers that stop asking.</strong> 50 of them, each with another half of the keys, at 1 M rows/s: the node went from 1.2 to 3.8 GB. Each may have
+64 MB waiting, and <code>memory_bytes</code> does not count that. The producer kept up, but waited 0.8 s for a batch.</p>
+<h2 id="rust-mirrors-7">What was not measured</h2>
+<ul>
+<li>Receivers on other machines, and more than one node. Then each receiver has a connection to every node, and each node does
+only its part of the rows.</li>
+<li>1,000 receivers with equal keys used all cores of the receivers, so the node may serve more of them.</li>
+<li>From 100 receivers on, the slowest 1% of the batches often took 200 to 250 ms, for the producer too. Not with one receiver. Why is not known.</li>
+<li>The machine had another job, which was idle: 5 to 6% of the CPU was in use before each run.</li>
+</ul>
 </div></div></section>
 <section class="study" id="rust-bars" hidden>
     <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
