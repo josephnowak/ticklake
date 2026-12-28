@@ -1,42 +1,33 @@
 # Ticklake in Python
 
-Ticklake keeps live and historical time series in one place: recent rows in the memory of a few nodes, and everything on an
-object store as Apache Iceberg tables. This guide shows all of it from Python, in the order in which you would build it.
+[Documentation](README.md) / Python guide
 
-Every block marked `python` runs as a test, from top to bottom
-([test_guide.py](../crates/ticklake-py/tests/test_guide.py)), so the code here works. How each part behaves, also when
-something fails, is in [how it works](how-it-works.md).
+**New to Ticklake?** [Run the in-memory quickstart](quickstart.md) for a complete example without a cluster.
+Use this guide to build a lake step by step, from the first connection through live feeds and multi-machine deployment.
 
-1. [The parts](#1-the-parts)
-2. [Install](#2-install)
-3. [Connect, and start a cluster](#3-connect-and-start-a-cluster)
-4. [Tables](#4-tables)
-5. [Bulk writes](#5-bulk-writes)
-6. [Live writes](#6-live-writes)
-7. [Reads](#7-reads)
-8. [Follow live rows](#8-follow-live-rows)
-9. [Matrices](#9-matrices)
-10. [Bars](#10-bars)
-11. [Order books](#11-order-books)
-12. [Joins, sessions, splits and dividends](#12-joins-sessions-splits-and-dividends)
-13. [Other programs: SQL, HTTP, metrics](#13-other-programs-sql-http-metrics)
-14. [Run it on several machines](#14-run-it-on-several-machines)
-15. [Errors](#15-errors)
-16. [Which call do I need?](#16-which-call-do-i-need)
+Run the Python blocks in order in the same interpreter. Later examples reuse the tables, nodes and sample
+data from earlier sections. The [guide test](../crates/ticklake-py/tests/test_guide.py) executes the blocks
+marked `python`. Examples marked `python no-run` need extra setup or external data.
+
+| Topic | Sections |
+| --- | --- |
+| Setup | [The parts](#1-the-parts) &middot; [Install](#2-install) &middot; [Connect, and start a cluster](#3-connect-and-start-a-cluster) &middot; [Tables](#4-tables) |
+| Ingest | [Bulk writes](#5-bulk-writes) &middot; [Live writes](#6-live-writes) |
+| Read and subscribe | [Reads](#7-reads) &middot; [Follow live rows](#8-follow-live-rows) |
+| Research | [Matrices and rolling windows](#9-matrices) &middot; [Bars](#10-bars) &middot; [Order books](#11-order-books) &middot; [Joins, sessions, splits and dividends](#12-joins-sessions-splits-and-dividends) |
+| Deploy | [Other programs: SQL, HTTP, metrics](#13-other-programs-sql-http-metrics) &middot; [Run it on several machines](#14-run-it-on-several-machines) |
+| Look up a call | [Errors](#15-errors) &middot; [Which call do I need?](#16-which-call-do-i-need) |
 
 ## 1. The parts
 
-```text
- your program                 nodes (memory)                       object store
-┌──────────────┐  live rows  ┌─────────────┐  files, every 30 s   ┌────────────────────┐
-│ producer     ├────────────►│ node-1      ├─────────────────────►│ s3://bucket/lake   │
-│ subscription │◄────────────┤ node-2      │                      │  Iceberg tables    │
-│ mirror       │  as they    │ node-3      │                      │  who owns what     │
-│              │  come       └─────────────┘                      │                    │
-│ read, scan   │◄── only what is not published yet                │                    │
-│ and SQL      │◄─────────────────────────────────────────────────┤  (files, directly) │
-│ bulk write   ├─────────────────────────────────────────────────►│                    │
-└──────────────┘                                                  └────────────────────┘
+```mermaid
+flowchart TD
+    A["Application"] -->|Bulk write| S["Store"]
+    A -->|Live write| N["Nodes"]
+    N -->|Publish files| S
+    N -->|Live updates| F["Subscriber or mirror"]
+    S -->|Parquet files| R["Read, scan or SQL"]
+    N -->|Unpublished rows| R
 ```
 
 * A **lake** is a place on a store. Opening it needs no server.
@@ -67,8 +58,12 @@ It needs Python 3.11 or later, NumPy and PyArrow. Polars is needed only for `sca
 | URL | For |
 |---|---|
 | `s3://bucket/prefix` | the real thing. Credentials come from the usual `AWS_` variables. S3 Express buckets work too |
-| `file:///data/lake` | one machine |
+| `file:///data/lake` | local directory on Linux or macOS |
+| `file://C:/data/lake` | local directory on Windows. The drive letter follows `file://` directly |
 | `memory://name` | tests. It lives as long as the `Lake` object, and no other process sees it |
+
+For a local path, Ticklake removes the `file://` prefix and passes the rest directly to the filesystem.
+Use `"file://" + path.resolve().as_posix()` with a `pathlib.Path` on either platform.
 
 A cluster in this process, all in memory:
 
@@ -178,6 +173,8 @@ assert lake.describe("index.weights").partition_by == ("index_id", ticklake.mont
 
 ## 5. Bulk writes
 
+For multiple machines, see [parallel loads and distributed reads](parallel-workloads.md).
+
 `write` puts rows straight into Iceberg, without any node. **All rows of a call appear at once, in one commit, or none do.**
 
 ```python
@@ -244,10 +241,12 @@ Files that nobody publishes are deleted after a day.
 
 **On a cluster.** The workers write straight to the store, each as fast as its own cores and network allow. No node takes part, and
 only the small descriptions of the files go back to whoever publishes. 16 machines of 4 cores wrote 1.6 billion ticks of one day in
-12 to 14 s, 16 times what one of them does ([measured](../benchmarks/rust-dask/RESULTS.md)). With Dask, and the same with Ray or anything else:
+12 to 14 s, 16 times what one of them does ([measured](../benchmarks/rust-dask/RESULTS.md)).
+Pass a worker pool with a blocking `map` method and give each worker access to its input files.
 
 ```python no-run
-from dask.distributed import Client
+import pyarrow.dataset
+import ticklake
 
 URL, TABLE = "s3://bucket/lake", "market.trades"
 
@@ -257,9 +256,9 @@ def load(path: str) -> list[str]:
     return ticklake.connect(URL).stage(TABLE, rows, memory_bytes=4 << 30)
 
 
-client = Client(...)
-files = [file for part in client.gather(client.map(load, paths, pure=False)) for file in part]
-ticklake.connect(URL).publish(TABLE, files, id="load-2026-01-05")
+def publish_inputs(pool, paths, load_id):
+    files = [file for part in pool.map(load, paths) for file in part]
+    ticklake.connect(URL).publish(TABLE, files, id=load_id)
 ```
 
 * **All workers can write the same day at once.** Each makes files of its own in that partition, and nobody waits for anybody.
@@ -271,6 +270,8 @@ ticklake.connect(URL).publish(TABLE, files, id="load-2026-01-05")
   copy is the newer one.
 
 ## 6. Live writes
+
+See the [delivery sequence](how-it-works.md#11-from-memory-to-iceberg) for the difference between receiving, publishing and promoting rows.
 
 A producer sends rows to the nodes that own their keys.
 
@@ -352,7 +353,8 @@ with lake.producer("market.trades", "backup-feed", overflow="drop", buffer_bytes
 
 ## 7. Reads
 
-Every read here sees history and live rows together, each row once.
+A standard read combines history and live rows. For the memory-only path, see `recent` below.
+The [read sequence](how-it-works.md#13-reads) explains how Ticklake avoids duplicates during publication.
 
 ```python
 one = lake.read("market.trades", where={"option_id": 7})
@@ -479,6 +481,8 @@ for batch in lake.replay("market.trades", where={"option_id": 7}, start=start, s
 ```
 
 ## 9. Matrices
+
+[Try a complete two-day window](quickstart.md#slide-the-window) or review [matrix memory use](how-it-works.md#15-matrices-and-windows).
 
 For backtests: a row for each time, a column for each series, NaN where there is nothing.
 
@@ -652,6 +656,9 @@ lake.promote("market.trades")
 ```
 
 ## 14. Run it on several machines
+
+For live feeds, follow the [cluster diagram](how-it-works.md#12-the-scheduler-who-owns-what).
+For historical loads alone, [run workers without nodes](parallel-workloads.md).
 
 Each machine runs one process. They only need the same URL, and to reach each other:
 
