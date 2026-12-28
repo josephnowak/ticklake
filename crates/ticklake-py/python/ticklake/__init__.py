@@ -11,7 +11,7 @@
         feed.write(ticks)
 
 Tables go in and out as Arrow, and anything that gives Arrow is accepted: pyarrow, Polars, pandas, or a
-dictionary of columns. `scan` gives matrices as NumPy arrays, with a row for each time and a column for each series.
+dictionary of columns. `scan_matrix` gives matrices as NumPy arrays, with a row for each time and a column for each series.
 """
 
 from __future__ import annotations
@@ -482,7 +482,7 @@ class Lake:
         table of bars, the bars with the newest rows of their source."""
         return _read(partial(self._core.read, table), self._table(table), where, start, end, columns)
 
-    def scan(
+    def scan_matrix(
         self,
         table: str,
         calendar: Any,
@@ -507,9 +507,9 @@ class Lake:
         * `prefetch` batches are read ahead while you compute, and take memory. With 0, each is read when you ask for it.
         * With `by_day=False` the calendar has exact times. Otherwise a cell is the last value of its day (UTC).
 
-        For everything at once: `next(lake.scan(table, days, batch_size=len(days)))`. The whole scan sees one moment of the table."""
-        call = partial(self._core.scan, table)
-        return _scan(
+        For everything at once: `next(lake.scan_matrix(table, days, batch_size=len(days)))`. The whole scan sees one moment of the table."""
+        call = partial(self._core.scan_matrix, table)
+        return _scan_matrix(
             call,
             self._table(table),
             calendar,
@@ -567,7 +567,7 @@ class Lake:
         found = self._core.read_known(table, known.selection(where, start, end), names, time, revisions == "all")
         return known.join([found], columns)
 
-    def lazy(self, table: str) -> Any:
+    def scan(self, table: str) -> Any:
         """A Polars `LazyFrame` of the table with its live rows. Nothing is read before it is collected.
 
         Polars then reads the files straight from the store, only those that conditions on the key, the cluster and the time
@@ -884,7 +884,7 @@ def _read(
     return known.join(call(known.selection(where, start, end), None if columns is None else list(columns)), columns)
 
 
-def _scan(
+def _scan_matrix(
     call: Callable[..., Any],
     known: _Table,
     calendar: Any,
@@ -939,7 +939,7 @@ class Snapshot:
     ) -> pa.Table:
         return _read(self._core.read, self._table, where, start, end, columns)
 
-    def scan(
+    def scan_matrix(
         self,
         calendar: Any,
         *,
@@ -952,9 +952,9 @@ class Snapshot:
         prefetch: int = 1,
         by_day: bool = True,
     ) -> Iterator[Batch]:
-        """As `Lake.scan`."""
-        return _scan(
-            self._core.scan,
+        """As `Lake.scan_matrix`."""
+        return _scan_matrix(
+            self._core.scan_matrix,
             self._table,
             calendar,
             fields,

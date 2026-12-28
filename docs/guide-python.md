@@ -356,7 +356,7 @@ from the store:
 import polars as pl
 
 frame = (
-    lake.lazy("market.trades")
+    lake.scan("market.trades")
     .filter(pl.col("underlying") == "SPX", pl.col("time") < start + timedelta(hours=1))
     .group_by("option_id")
     .agg(pl.col("price").mean(), pl.len())
@@ -458,10 +458,10 @@ close = np.round(np.random.default_rng(1).uniform(1, 500, (len(days), 3)), 2)
 weight = np.full_like(close, 1 / 3)
 lake.write_matrix("eq.daily", days, quotes, {"close": close, "weight": weight})
 
-for batch in lake.scan("eq.daily", days, series=quotes, fields=["close"]):
+for batch in lake.scan_matrix("eq.daily", days, series=quotes, fields=["close"]):
     batch.times, batch.series, batch["close"]         # a row for each day, a column for each series, nothing is copied
 
-everything = next(lake.scan("eq.daily", days, series=quotes, batch_size=len(days)))
+everything = next(lake.scan_matrix("eq.daily", days, series=quotes, batch_size=len(days)))
 np.testing.assert_array_equal(everything["close"], close)
 ```
 
@@ -471,7 +471,7 @@ batch is read while you compute; `prefetch=0` reads it only when you ask for it.
 **To look back**, let each batch begin with some days of the one before:
 
 ```python
-for batch in lake.scan("eq.daily", days, fields=["close"], batch_size=30, overlap=5):
+for batch in lake.scan_matrix("eq.daily", days, fields=["close"], batch_size=30, overlap=5):
     close = batch["close"]
     returns = close[5:] / close[:-5] - 1               # of 5 days, for batch.times[5:]
     windows = np.lib.stride_tricks.sliding_window_view(close, 5, axis=0)   # all windows of 5 days, without a copy
@@ -678,10 +678,10 @@ All of them are `ticklake.TicklakeError`.
 | load it from many processes | `stage`, then `publish` |
 | store a feed as it comes | `producer` |
 | get some keys or some hours | `read` |
-| query with other conditions, or more than fits in memory | `lazy`, `sql_reader` |
+| query with other conditions, or more than fits in memory | `scan`, `sql_reader` |
 | know the last price, as fast as possible | `mirror` (in your process) or `recent` (one question) |
 | react to every row | `subscribe` |
 | get every row exactly once into another system | `subscribe(durable=True)` |
-| run a backtest over dates and series | `scan` |
+| run a backtest over dates and series | `scan_matrix` |
 | read the same data several times | `pin` |
 | divide a read among machines | `pin(...).split`, `read_chunk` |

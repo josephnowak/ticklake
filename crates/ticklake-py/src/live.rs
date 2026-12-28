@@ -235,7 +235,7 @@ impl Pinned {
     }
 
     /// `ahead` has the rows that come again, and the batches that are read ahead.
-    fn scan(
+    fn scan_matrix(
         &self,
         py: Python<'_>,
         calendar: Vec<i64>,
@@ -248,7 +248,7 @@ impl Pinned {
         ahead: (usize, usize),
     ) -> PyResult<DenseBatches> {
         let scan = scan_of(calendar, by_day, fields, series, lives, rows, bytes, ahead)?;
-        Ok(DenseBatches(Mutex::new(wait(py, self.0.scan(scan))?)))
+        Ok(DenseBatches(Mutex::new(wait(py, self.0.scan_matrix(scan))?)))
     }
 
     /// Parts of a read as bytes, for `Lake.read_chunk` of any process.

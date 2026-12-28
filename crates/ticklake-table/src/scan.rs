@@ -43,7 +43,7 @@ pub enum BatchSize {
 
 /// What to scan. Rows are those of the calendar, and other data is not used.
 #[derive(Clone, Debug)]
-pub struct Scan {
+pub struct MatrixScan {
     pub calendar: Calendar,
     /// All fields if there is none.
     pub fields: Option<Vec<String>>,
@@ -58,7 +58,7 @@ pub struct Scan {
     pub prefetch: usize,
 }
 
-impl Scan {
+impl MatrixScan {
     pub fn new(calendar: Calendar) -> Self {
         let size = BatchSize::Bytes(1 << 30);
         Self { calendar, fields: None, series: None, lives: None, size, overlap: 0, prefetch: 1 }

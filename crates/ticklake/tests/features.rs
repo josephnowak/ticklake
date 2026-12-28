@@ -621,7 +621,7 @@ async fn the_last_revision_counts() {
 
 /// What the first page of the documentation shows, with several keys, times of all kinds, and what cannot work.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn rows_are_narrowed_step_by_step() {
+async fn a_scan_is_narrowed_step_by_step() {
     let own = lake().await;
     let lake = ticklake::Lake::open(&own.url).await.unwrap();
     let columns = ticklake::table::arrow_schema(&schema()).unwrap();
@@ -637,10 +637,10 @@ async fn rows_are_narrowed_step_by_step() {
     feed.write(&ticks(&of(24..48))).await.unwrap();
     feed.receive().await.unwrap();
 
-    let count = async |rows: ticklake::TableRows| {
+    let count = async |rows: ticklake::TableScan| {
         rows.collect().await.unwrap().iter().map(RecordBatch::num_rows).sum::<usize>()
     };
-    let some = || table.rows();
+    let some = || table.scan();
     assert_eq!(count(some()).await, 3 * 48);
     assert_eq!(count(some().with("symbol", [1, 3])).await, 2 * 48);
     assert_eq!(count(some().with("symbol", [1, 3]).with("symbol", [3, 2])).await, 48, "both must hold");
@@ -650,8 +650,8 @@ async fn rows_are_narrowed_step_by_step() {
     let later = std::time::UNIX_EPOCH + Duration::from_secs(3600);
     assert_eq!(count(some().with("symbol", [2]).until(later)).await, 1);
     let calendar = ticklake::Calendar::Times(vec![0, 23 * hour, 47 * hour, 48 * hour]);
-    let grid = ticklake::Scan { fields: Some(vec!["price".into()]), ..ticklake::Scan::whole(calendar) };
-    let batch = table.scan(grid).await.unwrap().next().await.unwrap().unwrap();
+    let grid = ticklake::MatrixScan { fields: Some(vec!["price".into()]), ..ticklake::MatrixScan::whole(calendar) };
+    let batch = table.scan_matrix(grid).await.unwrap().next().await.unwrap().unwrap();
     let values = batch.field("price").unwrap();
     assert_eq!(
         (batch.shape(), &values[..9]),

@@ -13,7 +13,7 @@ use ticklake_conformance::{Fault, load, scenarios};
 use ticklake_core::{Component, Error, Result, Rng, SeriesKey, SystemClock};
 use ticklake_iceberg::{Catalog, Change, Divide, Remove, Retry, iceberg, ours};
 use ticklake_store::{Condition, Ids, MemoryStore, Object, ObjectMeta, ObjectStore};
-use ticklake_table::{Batch, BatchSize, Calendar, Matrix, Order, Scan, SeriesTable, TableSpec};
+use ticklake_table::{Batch, BatchSize, Calendar, Matrix, MatrixScan, Order, SeriesTable, TableSpec};
 
 fn catalog(store: &MemoryStore) -> Catalog {
     Catalog::new(Arc::new(store.clone()), "memory://lake", Arc::new(SystemClock), Ids::seeded(3), Retry::default())
@@ -221,18 +221,18 @@ impl Run {
                 }
                 Ok(())
             }
-            "scan" => {
+            "scan_matrix" => {
                 let day = |text: &Option<String>| text.as_deref().map(|text| self.time(text)).transpose();
                 let life = |(key, from, until): &Life| Ok((SeriesKey::new([key.clone()])?, (day(from)?, day(until)?)));
                 let lives = step.lives.as_ref().map(|lives| lives.iter().map(life).collect::<Result<_>>());
-                let scan = Scan {
+                let scan = MatrixScan {
                     size: BatchSize::Rows(step.batch_rows),
                     overlap: step.overlap,
                     series: step.keys.as_deref().map(keys),
                     lives: lives.transpose()?,
-                    ..Scan::new(Calendar::Days(self.times(&step.calendar)?))
+                    ..MatrixScan::new(Calendar::Days(self.times(&step.calendar)?))
                 };
-                let mut batches = self.open(step).await?.scan(scan).await?;
+                let mut batches = self.open(step).await?.scan_matrix(scan).await?;
                 for cells in step.expect.batches.as_ref().unwrap() {
                     let wanted = self.matrix(cells)?;
                     let batch = batches.next().await?.expect("another batch");
@@ -257,7 +257,8 @@ async fn whole(
     series: Option<Vec<SeriesKey>>,
     fields: Option<Vec<String>>,
 ) -> Result<Batch> {
-    let mut batches = table.scan(Scan { series, fields, ..Scan::whole(Calendar::Times(times)) }).await?;
+    let mut batches =
+        table.scan_matrix(MatrixScan { series, fields, ..MatrixScan::whole(Calendar::Times(times)) }).await?;
     Ok(batches.next().await?.expect("one batch"))
 }
 
@@ -400,7 +401,7 @@ async fn random_writes(rng: &mut Rng, table: &SeriesTable, times: &[i64], cluste
 const FIELDS: [&str; 3] = ["ticks", "px", "vol"];
 
 /// What a batch should be, straight from its definition.
-fn check_batch(batch: &Batch, model: &Model, scan: &Scan, times: &[i64], days: bool) {
+fn check_batch(batch: &Batch, model: &Model, scan: &MatrixScan, times: &[i64], days: bool) {
     assert_eq!(batch.times(), times);
     let (unit, by_day) = match scan.calendar {
         Calendar::Days(_) if !days => (DAY_US, true),
@@ -476,7 +477,8 @@ async fn random_table(seed: u64) {
         let rows = if by_day { subset(rng, &(-25..35).collect::<Vec<_>>(), 40) } else { subset(rng, &times, 60) };
         let ids = subset(rng, &(0..15).collect::<Vec<_>>(), 15);
         let names: Vec<_> = shuffled(rng, ids).into_iter().map(|id| series(id, clustered)).collect();
-        let mut scan = Scan::new(if by_day { Calendar::Days(rows.clone()) } else { Calendar::Times(rows.clone()) });
+        let mut scan =
+            MatrixScan::new(if by_day { Calendar::Days(rows.clone()) } else { Calendar::Times(rows.clone()) });
         let size = 1 + rng.below(rows.len() as u64 + 1) as usize;
         scan.size = match rng.below(4) {
             0 => BatchSize::Bytes([1, 2000, 1 << 20][rng.below(3) as usize]),
@@ -493,7 +495,7 @@ async fn random_table(seed: u64) {
             }
             _ => {}
         }
-        let mut batches = table.scan(scan.clone()).await.unwrap();
+        let mut batches = table.scan_matrix(scan.clone()).await.unwrap();
         let mut found = Vec::new();
         while let Some(batch) = batches.next().await.unwrap() {
             found.push(batch);
@@ -647,9 +649,15 @@ async fn a_scan_reads_only_as_far_ahead_as_it_may() {
     let scan = |prefetch| {
         // With their names, or it would read the list of series first.
         let (fields, series) = (Some(vec!["px".to_owned()]), Some(vec![1.into()]));
-        Scan { size: BatchSize::Rows(1), fields, series, prefetch, ..Scan::new(Calendar::Days(days.clone())) }
+        MatrixScan {
+            size: BatchSize::Rows(1),
+            fields,
+            series,
+            prefetch,
+            ..MatrixScan::new(Calendar::Days(days.clone()))
+        }
     };
-    let mut batches = table.scan(scan(0)).await.unwrap();
+    let mut batches = table.scan_matrix(scan(0)).await.unwrap();
     settle().await;
     assert_eq!(asked(), 0, "nobody has asked for a batch");
     batches.next().await.unwrap().unwrap();
@@ -657,7 +665,7 @@ async fn a_scan_reads_only_as_far_ahead_as_it_may() {
     let one = asked();
     assert!(one > 0);
     for prefetch in [1, 3] {
-        let mut batches = table.scan(scan(prefetch)).await.unwrap();
+        let mut batches = table.scan_matrix(scan(prefetch)).await.unwrap();
         settle().await;
         assert_eq!(asked(), prefetch * one, "{prefetch} ahead");
         batches.next().await.unwrap().unwrap();
@@ -668,7 +676,7 @@ async fn a_scan_reads_only_as_far_ahead_as_it_may() {
         assert_eq!(asked(), 0, "nobody is there any more");
     }
     for prefetch in [0, 2] {
-        let mut batches = table.scan(scan(prefetch)).await.unwrap();
+        let mut batches = table.scan_matrix(scan(prefetch)).await.unwrap();
         settle().await;
         store.fails.store(true, Relaxed);
         let mut good = 0;

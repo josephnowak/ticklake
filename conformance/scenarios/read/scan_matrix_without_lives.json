@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "name": "scan_without_lives",
+  "name": "scan_matrix_without_lives",
   "component": "bulk",
   "description": "Batches have the rows of the calendar and a column for each key, always in the same place.",
   "steps": [
@@ -52,7 +52,7 @@
       }
     },
     {
-      "op": "scan",
+      "op": "scan_matrix",
       "table": "lake.px",
       "calendar": [
         "2026-01-29",
@@ -94,7 +94,7 @@
       }
     },
     {
-      "op": "scan",
+      "op": "scan_matrix",
       "table": "lake.px",
       "calendar": [
         "2026-01-29",
@@ -149,7 +149,7 @@
       }
     },
     {
-      "op": "scan",
+      "op": "scan_matrix",
       "table": "lake.px",
       "calendar": [
         "2026-01-29",
@@ -233,7 +233,7 @@
       }
     },
     {
-      "op": "scan",
+      "op": "scan_matrix",
       "table": "lake.px",
       "calendar": [
         "2026-01-29",
