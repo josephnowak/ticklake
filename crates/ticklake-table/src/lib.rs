@@ -13,6 +13,7 @@ mod lookup;
 mod maintain;
 mod matrix;
 mod measure;
+pub mod partition;
 mod scan;
 mod series;
 mod spec;

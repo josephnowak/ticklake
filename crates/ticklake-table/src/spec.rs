@@ -82,6 +82,19 @@ impl TableSpec {
         }
     }
 
+    /// Divide the table by these columns instead of by day. See `partition` for what they can be. None at all: one partition.
+    pub fn partition_by(mut self, by: impl IntoIterator<Item = Divide>) -> Self {
+        self.partition = by.into_iter().collect();
+        self.goal = None;
+        self
+    }
+
+    /// Let writes choose the partitions, time first, and change them as the table grows.
+    pub fn partition_auto(mut self, goal: Goal) -> Self {
+        self.goal = Some(goal);
+        self
+    }
+
     /// The columns that tell one series from another: those that cluster them, and the rest of the key.
     pub fn identity(&self) -> Vec<&str> {
         let rest = self.key.iter().filter(|name| !self.cluster_by.contains(name));

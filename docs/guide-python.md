@@ -124,14 +124,15 @@ assert lake.schema("market.trades").names == trades.names
 
 * `key` names a series, such as an option with an identifier of its own. It can be several columns, of integers or text.
 * `cluster_by` keeps related series on one node and side by side in files. Here, all options of an underlying.
-* `time` is a date or a timestamp. Without it the table is a plain keyed table.
+* `time` is a date or a timestamp. Without it the table is a plain keyed table. It says when each row happened: `start` and `end`,
+  the newest row, matrices, bars, replays, `unique` and `keep_days` go by it. How the files are divided is another question, and
+  `partition_by` answers it below.
 
 What else a table can say:
 
 | Setting | |
 |---|---|
-| `partition=[("time", "month"), ("option_id", "bucket[16]")]` | any Iceberg transforms. By default a partition is a day |
-| `partition_bytes`, `partition_keys` | a goal instead: Ticklake chooses the partitions, time first, and changes them as the table grows |
+| `partition_by="underlying"` | how the table is divided: see below. By default a partition is a day |
 | `file_bytes`, `file_rows`, `file_keys` | when a file is full |
 | `time_first=True` | sort files by time and then key, for reads of all series at some times |
 | `unique=True` | one row for each series and time: a newer one replaces the older |
@@ -141,10 +142,39 @@ What else a table can say:
 
 ```python
 daily = pa.schema([("quote", pa.int64()), ("date", pa.date32()), ("close", pa.decimal128(18, 2)), ("weight", pa.float64())])
-lake.create_table("eq.daily", daily, key="quote", time="date", partition=[("date", "month")], unique=True)
+lake.create_table("eq.daily", daily, key="quote", time="date", partition_by=ticklake.month("date"), unique=True)
 ```
 
 `lake.drop_table(name)` forgets a table. Its files stay on the store.
+
+**Partitions.** `partition_by` takes the name of any column, a function of one, or a list of both. A read opens only the partitions
+that it needs. Here every index has its own, one for each month:
+
+```python
+weights = pa.schema(
+    [("index_id", pa.int64()), ("security_id", pa.int64()), ("date", pa.date32()), ("weight", pa.float64())]
+)
+lake.create_table(
+    "index.weights", weights, key="security_id", cluster_by="index_id", time="date",
+    partition_by=["index_id", ticklake.month("date")],
+)
+```
+
+| `partition_by=` | A partition for each |
+|---|---|
+| `"index_id"` | index |
+| `["index_id", ticklake.month("date")]` | index and month |
+| `[ticklake.month("date"), ticklake.bucket("index_id", 64)]` | month and one of 64 groups of indexes |
+| `ticklake.truncate("symbol", 2)` | first two letters. For integers, that many consecutive ones |
+| `ticklake.auto(bytes="1GB")`, `ticklake.auto(keys=5000)` | about that much. Ticklake chooses, time first, and changes it as the table grows |
+| `[]` | the whole table is one |
+| nothing | day of `time`, if there is one |
+
+`year`, `month`, `day` and `hour` follow UTC. `auto` stands alone. `describe` tells what a table has:
+
+```python
+assert lake.describe("index.weights").partition_by == ("index_id", ticklake.month("date"))
+```
 
 ## 5. Bulk writes
 
@@ -187,8 +217,9 @@ lake.write("market.trades", ds.dataset("s3://bucket/old-parquet/", format="parqu
 
 Rows can come in any order. In the order of time they make the fewest files.
 
-**Replace, and retry.** `replace=True` empties the partitions that the rows fall in, in the same commit. An `id` makes a
-load safe to repeat: the second time does nothing.
+**Replace, and retry.** `replace=True` empties the partitions that the rows fall in, in the same commit. **It empties all of them,
+not only the keys that you give**: in a table by month, new weights of one index would remove those of all others in that month.
+Divide the table by `"index_id"`, too, and each index can be replaced alone. An `id` makes a load safe to repeat: the second time does nothing.
 
 ```python
 day = pa.table(ticks(0, 10_000))
