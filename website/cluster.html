@@ -210,10 +210,10 @@ key="option_id"</code></pre>
             producer can duplicate rows unless the table has suitable uniqueness semantics.
           </p>
           <p>
-            <strong>Future direction · peer backup.</strong> Replicating unpublished batches to another node
-            could protect against simultaneous loss of producer and owner. This is a design idea. Today
-            there is no peer replica or peer acknowledgement, and durable confirmation still requires the
-            store.
+            <strong>On the <a class="link" href="docs.html#system-3">roadmap</a> · Node-to-node replication.</strong>
+            We deferred replication to keep v1 simple. In the proposed design, another node would hold
+            a copy of batches 7 and 8 alongside the producer’s backup. If both the producer and B failed,
+            C could recover those batches from that node. S3 publication would still make them durable.
           </p>
         </div>
       </section>

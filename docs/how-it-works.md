@@ -62,6 +62,7 @@ It chooses correctness over availability: while it is not clear who owns a key, 
 
 | Area | Direction |
 |---|---|
+| Node-to-node replication | Deferred to keep v1 simple. Today the producer keeps a copy of each batch until the owning node publishes it to S3. We plan to keep an additional copy on another node so it can recover unpublished batches if both the producer and the owner fail. S3 publication would still mark the batch as durable. |
 | Vortex data files | We plan to wait for native Apache Iceberg support for Vortex so we can use a standard table layout and avoid a Ticklake-specific format. |
 | Semi-dense files | Evaluated for financial matrices and deferred. The prototype accelerated sparse reads, but the benefits across a full backtest dataset did not justify maintaining a custom layout. |
 | PostgreSQL wire protocol | Planned. The goal is to let PostgreSQL clients query Ticklake through familiar drivers. Today, use [DataFusion or Arrow Flight SQL](sql.md). |
