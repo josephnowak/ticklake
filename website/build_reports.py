@@ -29,6 +29,10 @@ REPORTS = {
         "Matrix batches in memory",
         "Batched scan_matrix in memory and earlier rolling window tests on S3 Express. Compare overlap, prefetch latency and full scans.",
     ),
+    "rust-mirrors": (
+        "Mirrors per node",
+        "Up to 5,000 subscribers of one node, each with its own connection. Delays, CPU, memory, a killed node and too few open files.",
+    ),
     "rust-bars": (
         "Bar expressions",
         "Single-core aggregation of four million ticks, including weighted prices and custom arithmetic. Network and storage excluded.",
@@ -120,6 +124,10 @@ STAGES = (
     "CPU utilization is a fraction of capacity (1 = 100%), not a performance score."
 )
 MATRIX = "Lower is better for elapsed seconds (s), peak memory (MB) and storage (GB)."
+FOLLOW = (
+    "Lower is better for the median delay (p50) and for the time to write 20 s of rows. "
+    "CPU is in busy cores."
+)
 LIVE = "Higher is better for rows/s (M = million). Lower is better for latency in milliseconds (ms)."
 
 # One note per source table in report order. Stop the build when the count changes.
@@ -148,6 +156,14 @@ NOTES = {
         TIME + " Smaller stored size in GB is better for equal data.",
         TIME,
         TIME,
+    ],
+    "rust-mirrors": [
+        FOLLOW,
+        FOLLOW,
+        FOLLOW,
+        "Lower is better for delay in milliseconds (ms) and CPU in busy cores. Sent data describes the load.",
+        "Lower is better in every column. Memory in MB, CPU in busy cores.",
+        "Seconds (s) from the kill until receivers had new rows. Lower is better.",
     ],
     "rust-bars": [RATE],
     "matrixwrite": [MATRIX, MATRIX + " Verification should pass for all fields."],

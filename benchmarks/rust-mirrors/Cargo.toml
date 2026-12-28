@@ -1,0 +1,22 @@
+[package]
+name = "rust-mirrors"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+arrow-array = "58.4"
+async-trait = "0.1"
+bytes = "1"
+libc = "0.2"
+serde_json = "1"
+ticklake = { path = "../../crates/ticklake" }
+ticklake-store = { path = "../../crates/ticklake-store" }
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+codegen-units = 16
+lto = false
+debug = 1

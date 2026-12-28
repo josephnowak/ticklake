@@ -35,10 +35,10 @@
 <p>On an eight-vCPU m6i.2xlarge, the batched matrix reader scanned 1,250 dates × 34,000 series × 10 random fields in 2.3 s. The first batch arrived in 0.5 s. These are medians of three runs with an in-memory object store. The previous window API took 2.8 s in the same experiment.</p>
 <p>A separate single-core test aggregated 14.5 million ticks/s into one-second OHLC, volume and count bars. It measured computation alone.</p>
 <div class="jump"><a href="#rust-matrix">In-memory batch measurements →</a><a href="#rust-bars">Bar expressions and methodology →</a></div>
-<h2 id="mirrors">Research preview · live subscriptions</h2>
+<h2 id="mirrors">Live subscriptions and mirrors</h2>
 <p>How much work can subscribers share? With 1,000 receivers requesting the same ten keys, the producer kept up and median delivery delay was 22 ms. With a different selection per receiver, median delay reached 13 s and writing 20 s of input took 46 s. Lower delay and lower write time are better.</p>
 <p>The producer targeted 100,000 rows/s in 10 ms batches. The node, producer and receivers shared one eight-vCPU m6i.2xlarge with TLS, a local disk log and S3 Express. Each receiver had its own connection. Delay runs from scheduled send to receipt. These results cover one host.</p>
-<a class="link" href="https://github.com/josephnowak/ticklake/blob/c607f4826f0aae901f9970ca0f92816aac6b5b9e/benchmarks/rust-mirrors/RESULTS.md">Mirror benchmark setup, limits and recovery tests →</a>
+<a class="link" href="#rust-mirrors">Mirror benchmark setup, limits and recovery tests →</a>
 <h2>Icechunk and Parquet layouts</h2>
 <p>This older Python study used 5,000 dates, 34,000 quotes and eleven fields. Each variant ran on an m8i.xlarge with local disk. These four-thread medians include disk sync on write and cold-cache reads. System B used Icechunk 2.3.1 and Zarr 3.4.2.</p>
 <div class="units" id="layout-units">Elapsed time in seconds (s). Lower is better.</div>

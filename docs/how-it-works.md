@@ -115,6 +115,7 @@ A separate [experimental index study](../benchmarks/rust-indexes/RESULTS.md) tes
 | Distributed compaction | The node holding the scheduler lease compacts tables one at a time during [scheduled maintenance](#21-maintenance). |
 | Query workers | `split` divides a read, and you run the parts on your own worker pool |
 | Detecting gaps in a feed | none, except in order books (`unknown`) |
+| Thousands of mirrors or subscribers with different keys | a node looks for the rows of each different selection one after another. On 2 cores about 400 of them are the limit at 100,000 rows/s in batches of 10 ms, and with more it takes fewer rows from producers ([measured](../benchmarks/rust-mirrors/RESULTS.md)). Those that want the same keys share the work |
 | Row ids of Iceberg v3 in compactions | not kept. Nothing here uses them |
 | GPU | nothing |
 | Measured on S3 Standard, with more than three nodes | not yet |

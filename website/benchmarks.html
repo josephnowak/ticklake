@@ -82,10 +82,10 @@
 <p>On an eight-vCPU m6i.2xlarge, the batched matrix reader scanned 1,250 dates × 34,000 series × 10 random fields in 2.3 s. The first batch arrived in 0.5 s. These are medians of three runs with an in-memory object store. The previous window API took 2.8 s in the same experiment.</p>
 <p>A separate single-core test aggregated 14.5 million ticks/s into one-second OHLC, volume and count bars. It measured computation alone.</p>
 <div class="jump"><a href="#rust-matrix">In-memory batch measurements →</a><a href="#rust-bars">Bar expressions and methodology →</a></div>
-<h2 id="mirrors">Research preview · live subscriptions</h2>
+<h2 id="mirrors">Live subscriptions and mirrors</h2>
 <p>How much work can subscribers share? With 1,000 receivers requesting the same ten keys, the producer kept up and median delivery delay was 22 ms. With a different selection per receiver, median delay reached 13 s and writing 20 s of input took 46 s. Lower delay and lower write time are better.</p>
 <p>The producer targeted 100,000 rows/s in 10 ms batches. The node, producer and receivers shared one eight-vCPU m6i.2xlarge with TLS, a local disk log and S3 Express. Each receiver had its own connection. Delay runs from scheduled send to receipt. These results cover one host.</p>
-<a class="link" href="https://github.com/josephnowak/ticklake/blob/c607f4826f0aae901f9970ca0f92816aac6b5b9e/benchmarks/rust-mirrors/RESULTS.md">Mirror benchmark setup, limits and recovery tests →</a>
+<a class="link" href="#rust-mirrors">Mirror benchmark setup, limits and recovery tests →</a>
 <h2>Icechunk and Parquet layouts</h2>
 <p>This older Python study used 5,000 dates, 34,000 quotes and eleven fields. Each variant ran on an m8i.xlarge with local disk. These four-thread medians include disk sync on write and cold-cache reads. System B used Icechunk 2.3.1 and Zarr 3.4.2.</p>
 <div class="units" id="layout-units">Elapsed time in seconds (s). Lower is better.</div>
@@ -99,16 +99,17 @@
 <a href="#parallel-ingestion"><small>Report 02 ↗</small><h3>Parallel ingestion on S3</h3><p>1 to 16 workers on AWS EC2 with S3 Express. Compare shared keys, disjoint keys, trading days and task sizes.</p></a>
 <a href="#rust-indexes"><small>Report 03 ↗</small><h3>Matrix scans on S3 Express</h3><p>Read one index from a table of 100 with scan_matrix. Compare full histories, subsets and experimental file layouts.</p></a>
 <a href="#rust-matrix"><small>Report 04 ↗</small><h3>Matrix batches in memory</h3><p>Batched scan_matrix in memory and earlier rolling window tests on S3 Express. Compare overlap, prefetch latency and full scans.</p></a>
-<a href="#rust-bars"><small>Report 05 ↗</small><h3>Bar expressions</h3><p>Single-core aggregation of four million ticks, including weighted prices and custom arithmetic. Network and storage excluded.</p></a>
-<a href="#matrixwrite"><small>Report 06 ↗</small><h3>Icechunk and Parquet layouts</h3><p>Historical Python experiment on local disk. System B used Icechunk and Zarr. These are prototype layouts, not the current Rust engine.</p></a>
-<a href="#rust-scan"><small>Report 07 ↗</small><h3>Query CPU and memory</h3><p>10M and 40M rows. Compare Arrow reads, SQL, Polars and replay on a local directory.</p></a>
-<a href="#rust-ingest"><small>Report 08 ↗</small><h3>Live ingestion</h3><p>Producer, node and subscriber on one host. TCP and TLS over loopback.</p></a>
-<a href="#memory"><small>Report 09 ↗</small><h3>Node memory and keys</h3><p>How producer count and key count affect the live path on an eight-core host.</p></a>
-<a href="#rust-transport"><small>Report 10 ↗</small><h3>Transport latency</h3><p>TCP, TLS, ZeroMQ and QUIC between threads on one host.</p></a>
-<a href="#s3commits"><small>Report 11 ↗</small><h3>Conditional commits</h3><p>S3 Express metadata operations and concurrent writers using PyIceberg.</p></a>
-<a href="#s3decode"><small>Report 12 ↗</small><h3>Fetch and decode costs</h3><p>CPU, network and compression on S3 Express with four and sixteen vCPUs.</p></a>
-<a href="#bulkingest"><small>Report 13 ↗</small><h3>One upload or two?</h3><p>Direct Parquet versus Arrow IPC staging and later compaction on S3 Express.</p></a>
-<a href="#rust-build"><small>Report 14 ↗</small><h3>Building Ticklake</h3><p>Cold and incremental builds, dependency choices and compiler settings.</p></a></div></div>
+<a href="#rust-mirrors"><small>Report 05 ↗</small><h3>Mirrors per node</h3><p>Up to 5,000 subscribers of one node, each with its own connection. Delays, CPU, memory, a killed node and too few open files.</p></a>
+<a href="#rust-bars"><small>Report 06 ↗</small><h3>Bar expressions</h3><p>Single-core aggregation of four million ticks, including weighted prices and custom arithmetic. Network and storage excluded.</p></a>
+<a href="#matrixwrite"><small>Report 07 ↗</small><h3>Icechunk and Parquet layouts</h3><p>Historical Python experiment on local disk. System B used Icechunk and Zarr. These are prototype layouts, not the current Rust engine.</p></a>
+<a href="#rust-scan"><small>Report 08 ↗</small><h3>Query CPU and memory</h3><p>10M and 40M rows. Compare Arrow reads, SQL, Polars and replay on a local directory.</p></a>
+<a href="#rust-ingest"><small>Report 09 ↗</small><h3>Live ingestion</h3><p>Producer, node and subscriber on one host. TCP and TLS over loopback.</p></a>
+<a href="#memory"><small>Report 10 ↗</small><h3>Node memory and keys</h3><p>How producer count and key count affect the live path on an eight-core host.</p></a>
+<a href="#rust-transport"><small>Report 11 ↗</small><h3>Transport latency</h3><p>TCP, TLS, ZeroMQ and QUIC between threads on one host.</p></a>
+<a href="#s3commits"><small>Report 12 ↗</small><h3>Conditional commits</h3><p>S3 Express metadata operations and concurrent writers using PyIceberg.</p></a>
+<a href="#s3decode"><small>Report 13 ↗</small><h3>Fetch and decode costs</h3><p>CPU, network and compression on S3 Express with four and sixteen vCPUs.</p></a>
+<a href="#bulkingest"><small>Report 14 ↗</small><h3>One upload or two?</h3><p>Direct Parquet versus Arrow IPC staging and later compaction on S3 Express.</p></a>
+<a href="#rust-build"><small>Report 15 ↗</small><h3>Building Ticklake</h3><p>Cold and incremental builds, dependency choices and compiler settings.</p></a></div></div>
 <section class="study" id="rust-questdb" hidden>
     <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
     <h1>Ticklake and QuestDB</h1><p>Network bursts, sustained writes, history, reads, durability, bars and failover. Separate two-machine and single-host runs.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-questdb/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-questdb">Browse benchmark code ↗</a></div></div>
@@ -1644,6 +1645,350 @@ about 125 MB/s, which is the disk and not the code.</p>
 </tr>
 </tbody>
 </table></div>
+</div></div></section>
+<section class="study" id="rust-mirrors" hidden>
+    <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
+    <h1>Mirrors per node</h1><p>Up to 5,000 subscribers of one node, each with its own connection. Delays, CPU, memory, a killed node and too few open files.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-mirrors/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-mirrors">Browse benchmark code ↗</a></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#rust-mirrors-1">How many mirrors a node can serve</a><a href="#rust-mirrors-2">Each receiver wants 10 keys of its own</a><a href="#rust-mirrors-3">What it comes from</a><a href="#rust-mirrors-4">Receivers that want all rows</a><a href="#rust-mirrors-5">Memory, connections and S3 when nothing is written</a><a href="#rust-mirrors-6">When something goes wrong</a><a href="#rust-mirrors-7">What was not measured</a></aside><div class="paper"><h2 id="rust-mirrors-1">How many mirrors a node can serve</h2>
+<p>one m6i.2xlarge (4 cores, 8 vCPU). One node with its usual settings (TLS, a log on the disk, tables on S3 Express) on 2 cores,
+one producer on half of a core, the receivers on the rest. A table of 5,000 keys, rows of about 41 bytes. Runs of 20 s.</p>
+<pre><code class="language-bash">cargo run --release -- case s3://bucket/testing/ticklake-&lt;run-id&gt; count=1000 want=own
+</code></pre>
+<p>A receiver is a subscription with a connection of its own, as if each were another program. A mirror is a subscription with a memory in the
+client, so the node cannot tell them apart. At the end every receiver must have had exactly the rows written for it: so it was in all runs
+but those below in which something goes wrong.</p>
+<ul>
+<li><em>Late</em>: from when a row should have been sent until a receiver had it.</li>
+<li><em>Producer</em>: how long it took to write 20 s of rows. More than 20 s means that the node could not keep up, and that everybody was late.</li>
+</ul>
+<h2 id="rust-mirrors-2">Each receiver wants 10 keys of its own</h2>
+<p>100,000 rows/s, in batches of 10 ms. Three runs with 300, 500 and 1,000 receivers, of which the
+middle one is shown, two with 200 and 400, and one with the others.</p>
+<div class="units" id="rust-mirrors-units-0">Lower is better for the median delay (p50) and for the time to write 20 s of rows. CPU is in busy cores.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-mirrors-units-0">
+<thead>
+<tr>
+  <th style="text-align:right">Receivers</th>
+  <th style="text-align:right">Late, p50</th>
+  <th style="text-align:right">Producer</th>
+  <th style="text-align:right">CPU of the node, cores</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td style="text-align:right">10 (10 s)</td>
+  <td style="text-align:right">0.7 ms</td>
+  <td style="text-align:right">keeps up</td>
+  <td style="text-align:right">0.10</td>
+</tr>
+<tr>
+  <td style="text-align:right">100</td>
+  <td style="text-align:right">1.7 ms</td>
+  <td style="text-align:right">keeps up</td>
+  <td style="text-align:right">0.58</td>
+</tr>
+<tr>
+  <td style="text-align:right">200</td>
+  <td style="text-align:right">2.9 ms</td>
+  <td style="text-align:right">keeps up</td>
+  <td style="text-align:right">1.1</td>
+</tr>
+<tr>
+  <td style="text-align:right">300</td>
+  <td style="text-align:right">4.3 ms</td>
+  <td style="text-align:right">keeps up</td>
+  <td style="text-align:right">1.6</td>
+</tr>
+<tr>
+  <td style="text-align:right">400</td>
+  <td style="text-align:right">5.6 ms</td>
+  <td style="text-align:right">keeps up</td>
+  <td style="text-align:right">2.1</td>
+</tr>
+<tr>
+  <td style="text-align:right">500</td>
+  <td style="text-align:right"><strong>0.25 s</strong></td>
+  <td style="text-align:right">20.5 s</td>
+  <td style="text-align:right">2.6</td>
+</tr>
+<tr>
+  <td style="text-align:right">1,000</td>
+  <td style="text-align:right"><strong>13 s</strong></td>
+  <td style="text-align:right"><strong>46 s</strong></td>
+  <td style="text-align:right">2.5</td>
+</tr>
+<tr>
+  <td style="text-align:right">2,000</td>
+  <td style="text-align:right"><strong>38 s</strong></td>
+  <td style="text-align:right"><strong>93 s</strong></td>
+  <td style="text-align:right">2.5</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>The limit is about 400 on this machine, and beyond it the node takes fewer rows from the producer.</strong> With 1,000 it accepts 43,000 rows/s, and
+with 2,000 it is 21,000. The node had 4 vCPU and used 2.5.</p>
+<p>It depends on batches and rows as well:</p>
+<div class="units" id="rust-mirrors-units-1">Lower is better for the median delay (p50) and for the time to write 20 s of rows. CPU is in busy cores.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-mirrors-units-1">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">Receivers</th>
+  <th style="text-align:right">Late, p50</th>
+  <th style="text-align:right">Producer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>100,000 rows/s, batches of 100 ms</td>
+  <td style="text-align:right">1,000</td>
+  <td style="text-align:right">30 ms</td>
+  <td style="text-align:right">keeps up</td>
+</tr>
+<tr>
+  <td></td>
+  <td style="text-align:right">3,000</td>
+  <td style="text-align:right">1.9 s</td>
+  <td style="text-align:right">23.6 s</td>
+</tr>
+<tr>
+  <td>1 M rows/s, batches of 10 ms</td>
+  <td style="text-align:right">100</td>
+  <td style="text-align:right">3.9 ms</td>
+  <td style="text-align:right">keeps up</td>
+</tr>
+<tr>
+  <td></td>
+  <td style="text-align:right">200</td>
+  <td style="text-align:right">7 ms</td>
+  <td style="text-align:right">keeps up</td>
+</tr>
+<tr>
+  <td></td>
+  <td style="text-align:right">300</td>
+  <td style="text-align:right">1.4 s</td>
+  <td style="text-align:right">22.8 s</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="rust-mirrors-3">What it comes from</h2>
+<p>100,000 rows/s, batches of 10 ms:</p>
+<div class="units" id="rust-mirrors-units-2">Lower is better for the median delay (p50) and for the time to write 20 s of rows. CPU is in busy cores.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-mirrors-units-2">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">Receivers</th>
+  <th style="text-align:right">Late, p50</th>
+  <th style="text-align:right">Producer</th>
+  <th style="text-align:right">CPU of the node</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>each its own 10 keys</td>
+  <td style="text-align:right">1,000</td>
+  <td style="text-align:right">13 s</td>
+  <td style="text-align:right">46 s</td>
+  <td style="text-align:right">2.5</td>
+</tr>
+<tr>
+  <td>all the <strong>same</strong> 10 keys</td>
+  <td style="text-align:right">1,000</td>
+  <td style="text-align:right">22 ms</td>
+  <td style="text-align:right">keeps up</td>
+  <td style="text-align:right">2.0</td>
+</tr>
+<tr>
+  <td>keys that have no rows</td>
+  <td style="text-align:right">1,000</td>
+  <td style="text-align:right">-</td>
+  <td style="text-align:right">keeps up</td>
+  <td style="text-align:right">0.65</td>
+</tr>
+<tr>
+  <td>keys that have no rows</td>
+  <td style="text-align:right">5,000</td>
+  <td style="text-align:right">-</td>
+  <td style="text-align:right">at its limit: 0.6 s to accept a batch</td>
+  <td style="text-align:right">1.2</td>
+</tr>
+<tr>
+  <td>each its own 10 keys, 500 connections</td>
+  <td style="text-align:right">500</td>
+  <td style="text-align:right">0.25 s</td>
+  <td style="text-align:right">20.5 s</td>
+  <td style="text-align:right">2.6</td>
+</tr>
+<tr>
+  <td>each its own 10 keys, <strong>1 connection</strong></td>
+  <td style="text-align:right">500</td>
+  <td style="text-align:right">8 ms</td>
+  <td style="text-align:right">keeps up</td>
+  <td style="text-align:right">2.2</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>What stops the producer is looking for the rows of each different selection</strong>, one after another, while the table is locked. Each selection
+costs about 23 µs for a batch of 1,000 rows. 1,000 of them take 23 ms, and a batch comes every 10 ms. Receivers that want the
+same share that work, and 1,000 of them do not delay the producer.</li>
+<li><strong>Connections cost something, and are not the limit</strong>: with 500 receivers one shared connection saved 15% of the CPU of the node.</li>
+<li><strong>Receivers without new rows cost too</strong>, because each batch wakes all of them.</li>
+</ul>
+<h2 id="rust-mirrors-4">Receivers that want all rows</h2>
+<div class="units" id="rust-mirrors-units-3">Lower is better for delay in milliseconds (ms) and CPU in busy cores. Sent data describes the load.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-mirrors-units-3">
+<thead>
+<tr>
+  <th style="text-align:right">Rows/s</th>
+  <th style="text-align:right">Receivers</th>
+  <th style="text-align:right">Sent</th>
+  <th style="text-align:right">Late, p50</th>
+  <th style="text-align:right">CPU of the node</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td style="text-align:right">100,000</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">4 MB/s</td>
+  <td style="text-align:right">0.6 ms</td>
+  <td style="text-align:right">0.08</td>
+</tr>
+<tr>
+  <td style="text-align:right">100,000</td>
+  <td style="text-align:right">30</td>
+  <td style="text-align:right">123 MB/s</td>
+  <td style="text-align:right">1.0 ms</td>
+  <td style="text-align:right">0.24</td>
+</tr>
+<tr>
+  <td style="text-align:right">100,000</td>
+  <td style="text-align:right">100</td>
+  <td style="text-align:right">410 MB/s</td>
+  <td style="text-align:right">2.0 ms</td>
+  <td style="text-align:right">0.61</td>
+</tr>
+<tr>
+  <td style="text-align:right">100,000</td>
+  <td style="text-align:right">200</td>
+  <td style="text-align:right">820 MB/s</td>
+  <td style="text-align:right">3.5 ms</td>
+  <td style="text-align:right">1.1</td>
+</tr>
+<tr>
+  <td style="text-align:right">1 M</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">41 MB/s</td>
+  <td style="text-align:right">1.7 ms</td>
+  <td style="text-align:right">0.42</td>
+</tr>
+<tr>
+  <td style="text-align:right">1 M</td>
+  <td style="text-align:right">10</td>
+  <td style="text-align:right">410 MB/s</td>
+  <td style="text-align:right">2.4 ms</td>
+  <td style="text-align:right">0.66</td>
+</tr>
+<tr>
+  <td style="text-align:right">1 M</td>
+  <td style="text-align:right">30</td>
+  <td style="text-align:right">1,230 MB/s</td>
+  <td style="text-align:right">3.5 ms</td>
+  <td style="text-align:right">1.1</td>
+</tr>
+</tbody>
+</table></div>
+<p>They have the same selection, so the CPU is no problem. Here everything is on one machine. <strong>Between machines the network would be the limit</strong>:
+1,230 MB/s is a full connection of 10 Gbit/s.</p>
+<h2 id="rust-mirrors-5">Memory, connections and S3 when nothing is written</h2>
+<div class="units" id="rust-mirrors-units-4">Lower is better in every column. Memory in MB, CPU in busy cores.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-mirrors-units-4">
+<thead>
+<tr>
+  <th style="text-align:right">Receivers</th>
+  <th style="text-align:right">Memory of the node</th>
+  <th style="text-align:right">Until all were there</th>
+  <th style="text-align:right">CPU of the node</th>
+  <th style="text-align:right">Requests to S3</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td style="text-align:right">0</td>
+  <td style="text-align:right">36 MB</td>
+  <td style="text-align:right"></td>
+  <td style="text-align:right"></td>
+  <td style="text-align:right"></td>
+</tr>
+<tr>
+  <td style="text-align:right">1,000</td>
+  <td style="text-align:right">85 MB</td>
+  <td style="text-align:right">2.7 s</td>
+  <td style="text-align:right">0.01</td>
+  <td style="text-align:right">700 a second</td>
+</tr>
+<tr>
+  <td style="text-align:right">5,000</td>
+  <td style="text-align:right">306 MB</td>
+  <td style="text-align:right">8.9 s</td>
+  <td style="text-align:right">0.05</td>
+  <td style="text-align:right">3,600 a second</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>A connection takes about 50 kB</strong> in the node.</li>
+<li><strong>Each receiver asks S3 about 0.9 times a second</strong> when rows come, and 0.7 times when not: every 2 s it reads which nodes there are and
+who owns the keys. 1,000 receivers make about 78 million requests a day.</li>
+</ul>
+<h2 id="rust-mirrors-6">When something goes wrong</h2>
+<p><strong>The node is killed</strong> and started again at once, 100,000 rows/s in batches of 100 ms:</p>
+<div class="units" id="rust-mirrors-units-5">Seconds (s) from the kill until receivers had new rows. Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-mirrors-units-5">
+<thead>
+<tr>
+  <th style="text-align:right">Receivers</th>
+  <th style="text-align:right">First with new rows</th>
+  <th style="text-align:right">Middle</th>
+  <th style="text-align:right">Last</th>
+  <th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td style="text-align:right">300</td>
+  <td style="text-align:right">12.1 s</td>
+  <td style="text-align:right">12.1 s</td>
+  <td style="text-align:right">12.1 s</td>
+  <td>one run</td>
+</tr>
+<tr>
+  <td style="text-align:right">1,000</td>
+  <td style="text-align:right">16 s</td>
+  <td style="text-align:right">23 s</td>
+  <td style="text-align:right">25 s</td>
+  <td>two runs</td>
+</tr>
+<tr>
+  <td style="text-align:right">2,000</td>
+  <td style="text-align:right">11 to 20 s</td>
+  <td style="text-align:right">15 to 35 s</td>
+  <td style="text-align:right">27 to 41 s</td>
+  <td>three runs</td>
+</tr>
+</tbody>
+</table></div>
+<p>About 10 s of it is the time until the node may take its keys again. The rest is that all come back at once and read what they missed from
+S3. The memory of the node went to 1.1 to 1.8 GB with 1,000 and more. Nobody missed a row, but then most receivers, or all,
+had some rows twice, which can happen by design after a node dies. The receivers used most of their cores then, so with more machines this may be faster.</p>
+<p><strong>Files run out.</strong> Many systems let a process open 1,024. With 1,500 receivers about 1,010 got in. The other 490 waited for as long as the test ran, without an
+error. <strong>And the node was slow for all</strong>, because it could not open files and connections of its own: 20 s of rows took 23 to 52 s to write (three runs).</p>
+<p><strong>Receivers that stop asking.</strong> 50 of them, each with another half of the keys, at 1 M rows/s: the node went from 1.2 to 3.8 GB. Each may have
+64 MB waiting, and <code>memory_bytes</code> does not count that. The producer kept up, but waited 0.8 s for a batch.</p>
+<h2 id="rust-mirrors-7">What was not measured</h2>
+<ul>
+<li>Receivers on other machines, and more than one node. Then each receiver has a connection to every node, and each node does
+only its part of the rows.</li>
+<li>1,000 receivers with equal keys used all cores of the receivers, so the node may serve more of them.</li>
+<li>From 100 receivers on, the slowest 1% of the batches often took 200 to 250 ms, for the producer too. Not with one receiver. Why is not known.</li>
+<li>The machine had another job, which was idle: 5 to 6% of the CPU was in use before each run.</li>
+</ul>
 </div></div></section>
 <section class="study" id="rust-bars" hidden>
     <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
