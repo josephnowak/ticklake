@@ -19,7 +19,7 @@ uv run --script website/build_docs.py
 
 The generator reads the default Cargo output directory, Python source and the Rust starter in the crate README. Rust re-exports appear under each public path. For changed Mermaid blocks, run `node website/doc_diagrams.cjs` before rebuilding. This step uses locally installed Chrome, playwright-core and mermaid. The deployed site only needs the generated SVGs and static site files.
 
-The [founder’s letter](why.html) expands the homepage introduction. [reliability.js](reliability.js) illustrates three failure cases without starting nodes.
+The [founder’s letter](why.html) expands the homepage introduction. [reliability.js](reliability.js) illustrates three failure cases without starting nodes. The [S3 index study](../benchmarks/rust-indexes/RESULTS.md) and [in-memory batch tests](../benchmarks/rust-matrix/RESULTS.md) measure different datasets. Keep the distinction visible in the homepage and report summaries.
 
 ## Identity
 

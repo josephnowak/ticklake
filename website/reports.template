@@ -18,12 +18,8 @@
 <p>Live batches contained 50,000 rows. Readable throughput differs from durable throughput. The burst used fresh nodes. The ordered bulk test included data generation and different network paths.</p>
 <div class="jump"><a href="#rust-questdb">All QuestDB scenarios →</a><a href="#matrixwrite">Icechunk layout study →</a></div>
 
-<h2>Matrix scans and bar calculations</h2>
-<p>On an eight-vCPU m6i.2xlarge, the batched matrix reader scanned 1,250 dates × 34,000 series × 10 random fields in 2.3 s. The first batch arrived in 0.5 s. These are medians of three runs with an in-memory object store. The previous window API took 2.8 s in the same experiment.</p>
-<p>A separate single-core test aggregated 14.5 million ticks/s into one-second OHLC, volume and count bars. It measured computation alone.</p>
-<div class="jump"><a href="#rust-matrix">Matrix scans and storage conditions →</a><a href="#rust-bars">Bar expressions and methodology →</a></div>
-<h2 id="indexes">100 indexes in one table on S3 Express</h2>
-<p>The table is partitioned by index and year. A write looks up only the series of its index, and a read skips the manifests of the others. Reading one complete 1 GB index matrix took a median of 0.64 s in both the one-index and 100-index tables.</p>
+<h2 id="indexes">Matrix scans on S3 Express</h2>
+<p>With <code>scan_matrix</code>, one full index took 0.64 s to read from either a one-index or a 100-index table. The result is a 1 GB matrix of weights. Partitioning by index and year lets Ticklake skip unrelated files.</p>
 <p>Each synthetic index spans 3,780 weekdays and 34,000 securities. The test opened a fresh table handle for each read on an eight-vCPU m6i.2xlarge. Read times are medians of five runs. The 100-index table held 1,500 files totaling 50 GB.</p>
 <div class="units" id="index-units">Elapsed seconds. Lower is better. Each read targets a single index.</div>
 <div class="sheet"><table aria-describedby="index-units"><thead><tr><th>Read</th><th>1 index</th><th>100 indexes</th></tr></thead><tbody>
@@ -33,8 +29,16 @@
 <tr><td>One security, all days</td><td>0.05 s</td><td>0.05 s</td></tr>
 <tr><td>20 securities, 20 scattered dates</td><td>0.09 s</td><td>0.29 s</td></tr>
 </tbody></table></div>
-<p>Writing all 100 indexes sequentially took 203 s, down from 341 s before lookups were narrowed. The same report compares file formats. For rounded weights on S3, a full read took 0.65 s with ordinary Parquet, 0.71 s with semi-dense Parquet and 0.34 s with Vortex. The Vortex reader skipped Iceberg snapshot and file discovery. Ticklake writes ordinary Parquet. Semi-dense files and Vortex are not part of it.</p>
-<a class="link" href="#rust-indexes">Full report and methodology →</a>
+<p>Writing all 100 indexes sequentially took 203 s after narrowing series lookups by index, down from 341 s. A separate experiment compared file formats. For rounded weights on S3, a full read took 0.65 s with ordinary Parquet, 0.71 s with semi-dense Parquet and 0.34 s with Vortex. The Vortex reader skipped Iceberg snapshot and file discovery. Ticklake uses standard Parquet.</p>
+<div class="jump"><a href="#rust-indexes">Full S3 results and methodology →</a><a href="docs.html#guide-9">Scan an index in Python or Rust →</a></div>
+<h2>In-memory matrix scans and bar calculations</h2>
+<p>On an eight-vCPU m6i.2xlarge, the batched matrix reader scanned 1,250 dates × 34,000 series × 10 random fields in 2.3 s. The first batch arrived in 0.5 s. These are medians of three runs with an in-memory object store. The previous window API took 2.8 s in the same experiment.</p>
+<p>A separate single-core test aggregated 14.5 million ticks/s into one-second OHLC, volume and count bars. It measured computation alone.</p>
+<div class="jump"><a href="#rust-matrix">In-memory batch measurements →</a><a href="#rust-bars">Bar expressions and methodology →</a></div>
+<h2 id="mirrors">Live subscriptions and mirrors</h2>
+<p>How much work can subscribers share? With 1,000 receivers requesting the same ten keys, the producer kept up and median delivery delay was 22 ms. With a different selection per receiver, median delay reached 13 s and writing 20 s of input took 46 s. Lower delay and lower write time are better.</p>
+<p>The producer targeted 100,000 rows/s in 10 ms batches. The node, producer and receivers shared one eight-vCPU m6i.2xlarge with TLS, a local disk log and S3 Express. Each receiver had its own connection. Delay runs from scheduled send to receipt. These results cover one host.</p>
+<a class="link" href="#rust-mirrors">Mirror benchmark setup, limits and recovery tests →</a>
 <h2>Icechunk and Parquet layouts</h2>
 <p>This older Python study used 5,000 dates, 34,000 quotes and eleven fields. Each variant ran on an m8i.xlarge with local disk. These four-thread medians include disk sync on write and cold-cache reads. System B used Icechunk 2.3.1 and Zarr 3.4.2.</p>
 <div class="units" id="layout-units">Elapsed time in seconds (s). Lower is better.</div>

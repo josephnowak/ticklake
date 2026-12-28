@@ -130,23 +130,24 @@ if ids:
       <section class="detail">
         <div>
           <small>Measured / Matrix scans</small>
-          <h2>From rolling windows to batches.</h2>
+          <h2>Read a 1 GB index matrix in 0.64 seconds.</h2>
         </div>
         <div>
           <p>
-            The earlier <code>scan_window</code> implementation took 2.4 s to scan 1,001 windows from S3
-            Express. It read ten decimal price fields across 34,000 series on an eight-vCPU m6i.2xlarge. Each
-            window covered 250 dates and advanced one date at a time through a 1,250-date calendar. The timing
-            covers the scan alone, before any strategy calculations.
+            Ticklake opened a table of 100 indexes on S3 Express and used <code>scan_matrix</code>
+            to read weights for one index across 34,000 securities and 3,780 weekdays. The median of
+            five reads on an eight-vCPU m6i.2xlarge was 0.64 s, the same as for a table with one index.
+            Timing includes opening the table and excludes strategy calculations.
           </p>
           <p>
-            In a separate in-memory test with random values, <code>scan_matrix</code> returned the first 1 GiB
-            batch in 0.5 s and finished in 2.3 s. Carrying 249 dates into each subsequent batch took 2.6 s
-            total. These measurements exclude strategy calculations.
+            A separate in-memory test scanned ten random fields across 34,000 series and 1,250 dates.
+            The first batch arrived in 0.5 s. The full scan took 2.3 s without overlap and 2.6 s
+            with 249 dates of overlap.
           </p>
           <div class="jump">
             <a href="docs.html#guide-9">Python and Rust examples →</a>
-            <a href="benchmarks.html#rust-matrix">Matrix measurements →</a
+            <a href="benchmarks.html#rust-indexes">S3 index scans →</a>
+            <a href="benchmarks.html#rust-matrix">Batch and overlap tests →</a
             ><a href="cluster.html#keys">Cluster IDs and locality →</a>
           </div>
         </div>

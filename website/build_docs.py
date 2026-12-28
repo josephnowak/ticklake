@@ -61,6 +61,8 @@ class Renderer(mistune.HTMLRenderer):
         number = re.match(r"\d+", fragment)
         if path == "../benchmarks/matrixwrite/RESULTS.md":
             return super().link(text, "benchmarks.html#matrixwrite", title)
+        if path == "../benchmarks/rust-indexes/RESULTS.md":
+            return super().link(text, "benchmarks.html#rust-indexes", title)
         if path == "gateway.md":
             return super().link(text, "#guide-13/send-a-point-over-http", title)
         if path == "benchmarks.html":

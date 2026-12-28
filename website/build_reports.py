@@ -21,13 +21,13 @@ REPORTS = {
         "Parallel ingestion on S3",
         "1 to 16 workers on AWS EC2 with S3 Express. Compare shared keys, disjoint keys, trading days and task sizes.",
     ),
-    "rust-matrix": (
-        "Matrix scans and batches",
-        "Batched scan_matrix in memory and earlier rolling window tests on S3 Express. Compare overlap, prefetch latency and full scans.",
-    ),
     "rust-indexes": (
-        "Many large indexes",
-        "100 indexes of 34,000 securities in one table on S3 Express. Also ordinary and semi-dense Parquet next to Vortex, from S3 and from disk.",
+        "Matrix scans on S3 Express",
+        "Read one index from a table of 100 with scan_matrix. Compare full histories, subsets and experimental file layouts.",
+    ),
+    "rust-matrix": (
+        "Matrix batches in memory",
+        "Batched scan_matrix in memory and earlier rolling window tests on S3 Express. Compare overlap, prefetch latency and full scans.",
     ),
     "rust-mirrors": (
         "Mirrors per node",
@@ -150,13 +150,13 @@ NOTES = {
         "Accepted and durable throughput in M rows/s. Higher is better. " + LATENCY,
     ],
     "parallel-ingestion": [RATE],
+    "rust-indexes": [TIME] * 5,
     "rust-matrix": [
+        TIME,
         TIME + " Smaller stored size in GB is better for equal data.",
         TIME,
         TIME,
-        TIME,
     ],
-    "rust-indexes": [TIME, TIME, TIME, TIME, TIME],
     "rust-mirrors": [
         FOLLOW,
         FOLLOW,
@@ -240,18 +240,16 @@ for key, (title, intro) in REPORTS.items():
         folder = "rust-dask"
     directory = ROOT.parent / "benchmarks" / folder
     source = display_copy((directory / name).read_text(encoding="utf-8"))
-    if key == "rust-matrix":
-        source = source.replace(
-            "`scan_window` (now `scan_matrix`)", "Earlier `scan_window` API"
-        )
+    source = source.replace("../rust-indexes/RESULTS.md", "#rust-indexes")
+    source = source.replace(
+        "../../docs/how-it-works.md#many-indexes-in-one-table",
+        "docs.html#system-6/many-indexes-in-one-table",
+    )
     html = md(source)
     if key == "parallel-ingestion":
         # Use the measured rows for all four strategies in the overview too.
         scaling = html.split("<table>", 1)[1].split("</table>", 1)[0]
     html = html.replace("../rust-questdb/RESULTS.md", "#rust-questdb")
-    html = html.replace(
-        "../../docs/", BASE.replace("/tree/", "/blob/").replace("benchmarks/", "docs/")
-    )
     html = label_tables(html, key)
     toc = []
 

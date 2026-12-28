@@ -105,7 +105,7 @@ interoperability of ordinary Iceberg tables. The study did not measure the curre
 
 ### Follow-up on S3 Express
 
-A separate [study of large indexes](../benchmarks/rust-indexes/RESULTS.md) tested 3,780 weekdays and 34,000 securities on an AWS m6i.2xlarge. With weights rounded to ten decimal places, median full-index reads took 0.65 s for ordinary Parquet, 0.71 s for semi-dense Parquet and 0.34 s for Vortex. Lower is better. The Vortex reader skipped Iceberg snapshot and file discovery. The semi-dense reader was a prototype. Ticklake continues to use ordinary Parquet.
+A separate [experimental index study](../benchmarks/rust-indexes/RESULTS.md) tested 3,780 weekdays and 34,000 securities on an AWS m6i.2xlarge. With weights rounded to ten decimal places, median full-index reads took 0.65 s for ordinary Parquet, 0.71 s for semi-dense Parquet and 0.34 s for Vortex. Lower is better. The Vortex reader skipped Iceberg snapshot and file discovery. Semi-dense and Vortex readers were experimental. Ticklake uses ordinary Parquet.
 
 ### Other limitations
 
