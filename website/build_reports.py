@@ -22,12 +22,12 @@ REPORTS = {
         "1 to 16 workers on AWS EC2 with S3 Express. Compare shared keys, disjoint keys, trading days and task sizes.",
     ),
     "rust-indexes": (
-        "Matrix scans on S3 Express",
-        "Read one index from a table of 100 with scan_matrix. Compare full histories, subsets and experimental file layouts.",
+        "34,000 securities in one read",
+        "One scan_matrix call returned the full 3,780-weekday history from S3 Express in 0.64 s. Median of five reads.",
     ),
     "rust-matrix": (
         "Matrix batches in memory",
-        "Batched scan_matrix in memory and earlier rolling window tests on S3 Express. Compare overlap, prefetch latency and full scans.",
+        "Compare first-batch latency and total scan time with different batch sizes and overlaps.",
     ),
     "rust-mirrors": (
         "Mirrors per node",
@@ -151,12 +151,7 @@ NOTES = {
     ],
     "parallel-ingestion": [RATE],
     "rust-indexes": [TIME] * 5,
-    "rust-matrix": [
-        TIME,
-        TIME + " Smaller stored size in GB is better for equal data.",
-        TIME,
-        TIME,
-    ],
+    "rust-matrix": [TIME],
     "rust-mirrors": [
         FOLLOW,
         FOLLOW,
@@ -229,6 +224,58 @@ def label_tables(html, key):
     return "".join(parts)
 
 
+def securities_report(source: str) -> str:
+    """Present current measurements from the 100-index run, retaining the raw study in Git."""
+    setup, study = source.split("## Many indexes in one table, on S3 Express")
+    results, formats = study.split("## Parquet and Vortex 0.99")
+    reads, writes = re.findall(r"^\|.*(?:\n\|.*)+", results, re.M)
+
+    def column(table: str, heading: str) -> str:
+        rows = [line.strip("|").split("|") for line in table.splitlines()]
+        at = [label.strip() for label in rows[0]].index(heading)
+        return "\n".join(f"| {r[0].strip()} | {r[at].strip()} |" for r in rows[2:])
+
+    read_times = column(reads, "100 indexes").replace(
+        "all of it (1 GB of matrix)", "34,000 securities, full history (1 GB)"
+    )
+    write_times = column(writes, "Now")
+    commands = setup[setup.index("```bash") : setup.index("**Every read")].strip()
+    return f"""## Full history and smaller selections
+
+One call to `scan_matrix` returned a 1 GB matrix in one batch. Each of the 34,000 columns represents
+a security and each of the 3,780 rows represents a weekday. The synthetic dataset spans more than
+14 years and contains 64.1 million weights. Securities have different membership periods, so some
+cells have no value.
+
+| Selection | Median read time (s) |
+|---|---:|
+{read_times}
+
+## How the scan was measured
+
+An AWS m6i.2xlarge (8 vCPUs, 30 GB) read from S3 Express. The benchmark opened the table for each
+read and timed the operation until the matrix was available. It ran each selection five times and
+checked the first result against the input. Strategy calculations were excluded.
+
+The table held 100 indexes partitioned by index and year. Each read selected one index, with a
+different index in each repetition. Its 15 yearly files hold one field of weights. The 1 GB figure
+describes the returned matrix. A single scan can issue multiple storage requests.
+[See how partitions narrow the read](docs.html#system-6/many-indexes-in-one-table).
+
+## Write measurements
+
+| Write workload | Elapsed time (s) |
+|---|---:|
+{write_times}
+
+## Reproducing the study
+
+{commands}
+
+## Parquet and Vortex 0.99
+{formats}"""
+
+
 md = mistune.create_markdown(escape=True, plugins=["table"])
 cards = []
 sections = []
@@ -240,11 +287,21 @@ for key, (title, intro) in REPORTS.items():
         folder = "rust-dask"
     directory = ROOT.parent / "benchmarks" / folder
     source = display_copy((directory / name).read_text(encoding="utf-8"))
-    source = source.replace("../rust-indexes/RESULTS.md", "#rust-indexes")
-    source = source.replace(
-        "../../docs/how-it-works.md#many-indexes-in-one-table",
-        "docs.html#system-6/many-indexes-in-one-table",
-    )
+    if key == "rust-indexes":
+        source = securities_report(source)
+    if key == "rust-matrix":
+        # Keep the original API measurements in the linked source report.
+        source = source.split("## Earlier window benchmarks")[0]
+        source = re.sub(
+            r"^\| Earlier `scan_window`.*\n|^\* The windows looked.*\n",
+            "",
+            source,
+            flags=re.M,
+        )
+        source = source.replace(
+            "[one index from a table of 100](../rust-indexes/RESULTS.md)",
+            "[the full history of 34,000 securities](#rust-indexes)",
+        )
     html = md(source)
     if key == "parallel-ingestion":
         # Use the measured rows for all four strategies in the overview too.

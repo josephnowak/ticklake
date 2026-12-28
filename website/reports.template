@@ -18,21 +18,20 @@
 <p>Live batches contained 50,000 rows. Readable throughput differs from durable throughput. The burst used fresh nodes. The ordered bulk test included data generation and different network paths.</p>
 <div class="jump"><a href="#rust-questdb">All QuestDB scenarios →</a><a href="#matrixwrite">Icechunk layout study →</a></div>
 
-<h2 id="indexes">Matrix scans on S3 Express</h2>
-<p>With <code>scan_matrix</code>, one full index took 0.64 s to read from either a one-index or a 100-index table. The result is a 1 GB matrix of weights. Partitioning by index and year lets Ticklake skip unrelated files.</p>
-<p>Each synthetic index spans 3,780 weekdays and 34,000 securities. The test opened a fresh table handle for each read on an eight-vCPU m6i.2xlarge. Read times are medians of five runs. The 100-index table held 1,500 files totaling 50 GB.</p>
-<div class="units" id="index-units">Elapsed seconds. Lower is better. Each read targets a single index.</div>
-<div class="sheet"><table aria-describedby="index-units"><thead><tr><th>Read</th><th>1 index</th><th>100 indexes</th></tr></thead><tbody>
-<tr><td>Full history</td><td>0.64 s</td><td>0.64 s</td></tr>
-<tr><td>One year</td><td>0.13 s</td><td>0.14 s</td></tr>
-<tr><td>One day</td><td>0.13 s</td><td>0.13 s</td></tr>
-<tr><td>One security, all days</td><td>0.05 s</td><td>0.05 s</td></tr>
-<tr><td>20 securities, 20 scattered dates</td><td>0.09 s</td><td>0.29 s</td></tr>
+<h2 id="indexes">34,000 securities in one read</h2>
+<p>One <code>scan_matrix</code> call read the full history from S3 Express in <b>0.64 seconds</b>. The 1 GB result spans 3,780 weekdays and 34,000 securities, with one field containing 64.1 million synthetic weights.</p>
+<p>The timer includes opening the table and returning the matrix in a single batch on an AWS m6i.2xlarge with eight vCPUs. Strategy calculations are outside the measurement.</p>
+<div class="units" id="index-units">Median of five reads in seconds. Lower is better.</div>
+<div class="sheet"><table aria-describedby="index-units"><thead><tr><th>Securities</th><th>History</th><th>Read time</th></tr></thead><tbody>
+<tr><td>34,000</td><td>Full history (3,780 weekdays)</td><td>0.64 s</td></tr>
+<tr><td>34,000</td><td>One year</td><td>0.14 s</td></tr>
+<tr><td>34,000</td><td>One day</td><td>0.13 s</td></tr>
+<tr><td>1</td><td>Full history</td><td>0.05 s</td></tr>
+<tr><td>20</td><td>20 scattered dates</td><td>0.29 s</td></tr>
 </tbody></table></div>
-<p>Writing all 100 indexes sequentially took 203 s after narrowing series lookups by index, down from 341 s. A separate experiment compared file formats. For rounded weights on S3, a full read took 0.65 s with ordinary Parquet, 0.71 s with semi-dense Parquet and 0.34 s with Vortex. The Vortex reader skipped Iceberg snapshot and file discovery. Ticklake uses standard Parquet.</p>
-<div class="jump"><a href="#rust-indexes">Full S3 results and methodology →</a><a href="docs.html#guide-9">Scan an index in Python or Rust →</a></div>
+<div class="jump"><a href="#rust-indexes">Full S3 results and methodology →</a><a href="docs.html#guide-9">Scan a matrix in Python or Rust →</a></div>
 <h2>In-memory matrix scans and bar calculations</h2>
-<p>On an eight-vCPU m6i.2xlarge, the batched matrix reader scanned 1,250 dates × 34,000 series × 10 random fields in 2.3 s. The first batch arrived in 0.5 s. These are medians of three runs with an in-memory object store. The previous window API took 2.8 s in the same experiment.</p>
+<p>On an eight-vCPU m6i.2xlarge, the batched matrix reader scanned 1,250 dates × 34,000 series × 10 random fields in 2.3 s. The first batch arrived in 0.5 s. These are medians of three runs with an in-memory object store.</p>
 <p>A separate single-core test aggregated 14.5 million ticks/s into one-second OHLC, volume and count bars. It measured computation alone.</p>
 <div class="jump"><a href="#rust-matrix">In-memory batch measurements →</a><a href="#rust-bars">Bar expressions and methodology →</a></div>
 <h2 id="mirrors">Live subscriptions and mirrors</h2>
