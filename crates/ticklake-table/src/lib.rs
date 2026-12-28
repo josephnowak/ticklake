@@ -1,5 +1,5 @@
 //! Tables of series: rows with a key and mostly a time, written as sorted Parquet files and looked up by
-//! any part of the key. Or by time and series at once, as matrices: `SeriesTable::write_matrix` and `scan`.
+//! any part of the key. Or by time and series at once, as matrices: `SeriesTable::write_matrix` and `scan_matrix`.
 
 mod bars;
 mod chunks;
@@ -30,7 +30,7 @@ pub use lookup::Lookup;
 pub use maintain::{Compaction, Orphans};
 pub use matrix::{Matrix, per_second, time_column as time_array};
 pub use measure::{Expr, Measure, Op, Pair, Program, col, count};
-pub use scan::{Batch, BatchSize, Batches, Calendar, Life, Scan};
+pub use scan::{Batch, BatchSize, Batches, Calendar, Life, MatrixScan};
 pub use series::{
     Claim, SeriesTable, newest_time, positions, rows_by_series, series_of, series_row, time_values, times_of,
 };

@@ -123,7 +123,7 @@ def test_pinned_tables_and_past_ones(lake, table):
     lake.write(table, ticks(100, 100))
     assert prices(pinned.read()) == list(range(100))
     assert prices(lake.pin(table, as_of=before).read(where={"symbol": "A"})) == list(range(0, 100, 3))
-    assert next(pinned.scan([START], series=["A"], fields=["price"], by_day=False))["price"].tolist() == [[0.0]]
+    assert next(pinned.scan_matrix([START], series=["A"], fields=["price"], by_day=False))["price"].tolist() == [[0.0]]
     with pytest.raises(ticklake.NotFound):
         lake.pin(table, as_of="2020-01-01")
 
@@ -194,7 +194,7 @@ def test_polars_pushes_conditions_down(lake, table, cached):
         ([pl.lit(end) >= when, when > START], {}, 1, 31),
         ([(symbol == "A") | (pl.col("price") == 1)], {}, None, None),
     ]:
-        frame = lake.lazy(table).filter(*filters).select("price")
+        frame = lake.scan(table).filter(*filters).select("price")
         assert not asked, "nothing happens before it is collected"
         plain = pl.from_arrow(ticks(0, 600)).filter(*filters).select("price")
         assert sorted(frame.collect()["price"]) == sorted(plain["price"])
@@ -204,9 +204,9 @@ def test_polars_pushes_conditions_down(lake, table, cached):
         # A bound is a second here, or a microsecond after one.
         seconds = [None if bound is None else -(-(bound - base) // 1_000_000) for bound in (how["from"], how["until"])]
         assert seconds == [start, until]
-    assert lake.lazy(table).head(5).collect().height == 5
-    assert lake.lazy(table).filter(symbol == "Z").collect().height == 0
-    both = lake.lazy(table).join(lake.lazy(table), on=["symbol", "time"]).select(pl.len())
+    assert lake.scan(table).head(5).collect().height == 5
+    assert lake.scan(table).filter(symbol == "Z").collect().height == 0
+    both = lake.scan(table).join(lake.scan(table), on=["symbol", "time"]).select(pl.len())
     assert both.collect(engine="streaming").item() == 600
 
 
@@ -236,10 +236,10 @@ def test_polars_and_sql_see_what_a_read_sees(lake, unique):
         order = ["time", "price"]
         whole = pl.from_arrow(lake.read("market.all")).sort(order)
         assert whole.height == (520 if unique else 1000)
-        assert lake.lazy("market.all").collect().sort(order).equals(whole)
+        assert lake.scan("market.all").collect().sort(order).equals(whole)
         assert pl.from_arrow(lake.sql("SELECT * FROM market.all")).sort(order).equals(whole)
         some = pl.col("symbol") == "B", pl.col("price") > 10_000
-        found = lake.lazy("market.all").filter(*some).select("time", "exact").collect().sort("time", "exact")
+        found = lake.scan("market.all").filter(*some).select("time", "exact").collect().sort("time", "exact")
         assert found.equals(whole.filter(*some).select("time", "exact").sort("time", "exact"))
         count = "SELECT count(*), sum(price) FROM market.all WHERE symbol = 'B' AND price > 10000"
         assert list(lake.sql(count).to_pylist()[0].values()) == [found.height, whole.filter(*some)["price"].sum()]
@@ -252,7 +252,7 @@ def test_polars_and_sql_see_what_a_read_sees(lake, unique):
         lake.create_bars("market.all", "market.bars", bars)
         feed.write(rows(520, 60, 0))
         minutes = pl.from_arrow(lake.read("market.bars")).sort("symbol", "time")
-        assert lake.lazy("market.bars").collect().sort("symbol", "time").equals(minutes)
+        assert lake.scan("market.bars").collect().sort("symbol", "time").equals(minutes)
         assert pl.from_arrow(lake.sql("SELECT * FROM market.bars ORDER BY symbol, time")).equals(minutes)
         assert minutes["count"].sum() == (580 if unique else 1060)
 

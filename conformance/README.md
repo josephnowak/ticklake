@@ -21,5 +21,5 @@ Rules:
 | `store` | object-store contract: conditional writes, ranges, listing, keys, faults |
 | `iceberg` | catalog.json, `vN.metadata.json` commits, fast append, partition replace, watermarks, lost/duplicated/dropped commits, crash after commit; golden table states (`*.golden.json`) |
 | `bulk` | matrix tables: partitions, series-/date-major order, only cells with data stored, decimal/fixed/double fields, aligned groups, replace, refused values, abort cleanup; golden layouts and exact read-back |
-| `bulk` (in `read/`) | reads: `scan` with and without lives, union with tail sources (priority, epochs, unavailable sources) |
+| `bulk` (in `read/`) | reads: `scan_matrix` with and without lives, union with tail sources (priority, epochs, unavailable sources) |
 | `writer` | ingestion acks and sequences, deferred durable acks, crash recovery with and without the log, late ticks correcting bars, time triggers |

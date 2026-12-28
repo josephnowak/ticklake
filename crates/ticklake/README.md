@@ -52,22 +52,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Live rows, through a node in this process.
     let node = lake.serve("node-1").await?;
     let mut feed = table.producer("my-feed").await?;
-    let mut live = table.rows().subscribe(Start::default()).await?;
+    let mut live = table.scan().subscribe(Start::default()).await?;
     live.next(Duration::from_millis(1)).await?; // from here on it hears of every row
     feed.write(&trades(2)?).await?;
     let new = live.next(Duration::from_secs(10)).await?.ok_or("no rows came")?;
     assert_eq!(new.num_rows(), 2);
 
-    // A read has both. `rows` prepares it, and `collect` reads. Without `with` it has all keys.
+    // A read has both. `scan` prepares it, and `collect` reads. Without `with` it has all keys.
     let rows = table
-        .rows()
+        .scan()
         .with("symbol", ["AAPL"])
         .between("1970-01-01", "1970-01-02")
         .columns(["time", "price"])
         .collect()
         .await?;
     assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 2);
-    assert_eq!(table.rows().last().await?.num_rows(), 2); // the newest row of each key
+    assert_eq!(table.scan().last().await?.num_rows(), 2); // the newest row of each key
 
     feed.flush().await?; // now all of it is on the store
     node.stop().await?;
@@ -75,7 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-A program that only uses a lake that others serve does the same without `serve`. `table.scan` reads dense grids for
+A program that only uses a lake that others serve does the same without `serve`. `table.scan_matrix` reads dense grids for
 backtests. Bars, books and older versions of a table
 are in `lake.client()`.
 

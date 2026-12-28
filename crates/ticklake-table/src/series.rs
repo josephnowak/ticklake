@@ -38,7 +38,7 @@ use crate::bars::Bars;
 use crate::encode::{batch, cores};
 use crate::grid::{Input, numbers_of, time_at, time_of};
 use crate::matrix::{self, Codec, Matrix};
-use crate::scan::{Batches, Calendar, Life, Plan, Scan};
+use crate::scan::{Batches, Calendar, Life, MatrixScan, Plan};
 use crate::spec::{column, missing};
 use crate::tail::{Data, FileRef, Piece, Selection, Tail, read_files};
 use crate::write::{Seen, arrow, arrow_schema, conform, last_of, newest, stamp, write_as};
@@ -695,22 +695,22 @@ impl SeriesTable {
 impl SeriesTable {
     // Matrices.
 
-    /// Dense grids over a calendar, batch after batch. See `Scan`.
-    pub async fn scan(&self, scan: Scan) -> Result<Batches> {
-        self.scan_with(scan, &Tail::default()).await
+    /// Dense grids over a calendar, batch after batch. See `MatrixScan`.
+    pub async fn scan_matrix(&self, scan: MatrixScan) -> Result<Batches> {
+        self.scan_matrix_with(scan, &Tail::default()).await
     }
 
     /// The same, together with a tail that was taken before.
-    pub async fn scan_with(&self, scan: Scan, tail: &Tail) -> Result<Batches> {
-        self.scan_table(self.catalog.load(&self.name).await?, scan, tail).await
+    pub async fn scan_matrix_with(&self, scan: MatrixScan, tail: &Tail) -> Result<Batches> {
+        self.scan_matrix_table(self.catalog.load(&self.name).await?, scan, tail).await
     }
 
     /// Scan a version of this table that was loaded before.
-    pub async fn scan_table(&self, table: Table, scan: Scan, tail: &Tail) -> Result<Batches> {
+    pub async fn scan_matrix_table(&self, table: Table, scan: MatrixScan, tail: &Tail) -> Result<Batches> {
         Batches::new(self.plan(table, &scan, tail).await?, scan.size, scan.overlap, scan.prefetch)
     }
 
-    async fn plan(&self, table: Table, scan: &Scan, tail: &Tail) -> Result<Plan> {
+    async fn plan(&self, table: Table, scan: &MatrixScan, tail: &Tail) -> Result<Plan> {
         let metadata = table.metadata();
         let schema = metadata.current_schema();
         let spec = TableSpec::of(metadata)?;

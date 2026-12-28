@@ -388,7 +388,7 @@ since then when the call returns. Without it, only what comes from now on.
 `write_matrix` stores a row for each cell that has a value in some field. Any table with a time will do. Values are exact or
 refused: a price that a decimal or a count of units cannot hold is an error.
 
-`scan` reads dense grids over a calendar, in batches of consecutive rows. Values are decoded straight into the grids, on all cores,
+`scan_matrix` reads dense grids over a calendar, in batches of consecutive rows. Values are decoded straight into the grids, on all cores,
 and the caller gets these grids and no copies, in Python too. If a cell has several rows, the newest wins. On a calendar of days, a
 table with finer times gives the last value of each day.
 

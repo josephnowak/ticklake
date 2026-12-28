@@ -9,7 +9,7 @@ use ticklake_core::{Component, Error, Result, SeriesKey};
 use ticklake_iceberg::{Change, Committed};
 use ticklake_node::{Client, Producer, ProducerSettings, Shared, Start, Subscription};
 use ticklake_store::CacheLimits;
-use ticklake_table::{Bars, Batches, FileRef, Load, Lookup, Scan, Selection, SeriesTable, TableSpec};
+use ticklake_table::{Bars, Batches, FileRef, Load, Lookup, MatrixScan, Selection, SeriesTable, TableSpec};
 
 use crate::{Grant, Identity, Rights, Running, Serve, cached, open_store, own_identity, serve, share};
 
@@ -151,14 +151,14 @@ impl Table {
     }
 
     /// Prepare a read, of everything unless it is narrowed. Nothing is read before `collect`, `last`, `aggregate` or `subscribe`.
-    pub fn rows(&self) -> TableRows {
-        TableRows { table: self.clone(), values: Vec::new(), from: None, until: None, columns: None }
+    pub fn scan(&self) -> TableScan {
+        TableScan { table: self.clone(), values: Vec::new(), from: None, until: None, columns: None }
     }
 
     /// Read dense grids over a calendar, a row for each time and a column for each series, batch after batch. Live rows are in
     /// them, and the whole scan sees one moment of the table.
-    pub async fn scan(&self, scan: Scan) -> Result<Batches> {
-        self.client.scan(self.name(), scan).await
+    pub async fn scan_matrix(&self, scan: MatrixScan) -> Result<Batches> {
+        self.client.scan_matrix(self.name(), scan).await
     }
 
     /// Make a table `name` that keeps bars of this one, with those of the rows that it has now. The nodes keep it up to date.
@@ -232,10 +232,10 @@ impl Time {
     }
 }
 
-/// A read that is prepared. `Table::rows` makes one.
+/// A read that is prepared. `Table::scan` makes one.
 #[derive(Clone, Debug)]
 #[must_use = "nothing is read before `collect`, `last`, `aggregate` or `subscribe`"]
-pub struct TableRows {
+pub struct TableScan {
     table: Table,
     values: Vec<(String, Vec<Component>)>,
     from: Option<Time>,
@@ -243,7 +243,7 @@ pub struct TableRows {
     columns: Option<Vec<String>>,
 }
 
-impl TableRows {
+impl TableScan {
     /// Only rows whose `column`, one of the key or of `cluster_by`, has one of these values.
     pub fn with<V: Into<Component>>(mut self, column: &str, values: impl IntoIterator<Item = V>) -> Self {
         self.values.push((column.into(), values.into_iter().map(Into::into).collect()));

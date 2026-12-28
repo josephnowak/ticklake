@@ -12,7 +12,7 @@ use ticklake_control::{Lease, Member, Members, SCHEDULER_LEASE_KEY, TableMap};
 use ticklake_core::{Error, NodeId, Result, SeriesKey, Span};
 use ticklake_iceberg::iceberg;
 use ticklake_table::{
-    Age, Bars, Batches, Chunk, Cover, Data, Lookup, Part, Piece, Scan, Selection, SeriesTable, TableSpec, Tail,
+    Age, Bars, Batches, Chunk, Cover, Data, Lookup, MatrixScan, Part, Piece, Selection, SeriesTable, TableSpec, Tail,
     Together, last_of,
 };
 use tokio::time::{Instant, sleep};
@@ -483,10 +483,10 @@ impl Client {
     }
 
     /// Dense grids over a calendar, live rows included. The whole scan sees the table as it was at this moment.
-    pub async fn scan(&self, table: &str, scan: Scan) -> Result<Batches> {
+    pub async fn scan_matrix(&self, table: &str, scan: MatrixScan) -> Result<Batches> {
         let table = self.table(table).await?;
         let tail = self.whole_tail(&table).await?;
-        table.scan_with(scan, &tail).await
+        table.scan_matrix_with(scan, &tail).await
     }
 
     /// Rows as they come in. See `Start`.
@@ -518,7 +518,7 @@ impl Pinned {
         self.series.read_table(&self.at, lookup, &self.tail).await
     }
 
-    pub async fn scan(&self, scan: Scan) -> Result<Batches> {
-        self.series.scan_table(self.at.clone(), scan, &self.tail).await
+    pub async fn scan_matrix(&self, scan: MatrixScan) -> Result<Batches> {
+        self.series.scan_matrix_table(self.at.clone(), scan, &self.tail).await
     }
 }

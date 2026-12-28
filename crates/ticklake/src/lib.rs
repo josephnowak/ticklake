@@ -19,7 +19,7 @@ use ticklake_store::{CachedStore, Ids, LocalStore, MemoryStore, SharedStore, pro
 use tokio::task::JoinHandle;
 
 pub use access::{Grant, Identity, Rights};
-pub use lake::{Lake, Options, Table, TableRows, Time};
+pub use lake::{Lake, Options, Table, TableScan, Time};
 pub use net::{Listener, TcpNetwork, without_secret};
 pub use ticklake_core::{Component, SeriesKey};
 pub use ticklake_core::{Error, Result};
@@ -29,8 +29,8 @@ pub use ticklake_node::{
 };
 pub use ticklake_store::CacheLimits;
 pub use ticklake_table::{
-    Bars, Batch, BatchSize, Batches, Calendar, FileRef, Load, Lookup, Scan, Selection, SeriesTable, TableSpec, col,
-    count,
+    Bars, Batch, BatchSize, Batches, Calendar, FileRef, Load, Lookup, MatrixScan, Selection, SeriesTable, TableSpec,
+    col, count,
 };
 /// The versions of Arrow that rows and schemas must have.
 pub use {arrow_array, arrow_schema};
