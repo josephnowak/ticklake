@@ -12,6 +12,7 @@ the machines, unless a report says otherwise. Raw outputs and data are not kept.
 | Matrices: write and scan | [rust-matrix](rust-matrix/RESULTS.md) |
 | 100 indexes of 34,000 securities in one table, and Parquet next to Vortex | [rust-indexes](rust-indexes/RESULTS.md) |
 | Folding rows into bars | [rust-bars](rust-bars/RESULTS.md) |
+| How many mirrors and subscribers a node can serve | [rust-mirrors](rust-mirrors/RESULTS.md) |
 | Memory and time of queries | [rust-scan](rust-scan/RESULTS.md) |
 | TCP, ZeroMQ and QUIC between machines | [rust-transport](rust-transport/RESULTS.md) |
 | Live rows in one process, and memory of a node | [rust-ingest](rust-ingest/RESULTS.md) |

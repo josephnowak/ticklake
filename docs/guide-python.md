@@ -471,6 +471,12 @@ with lake.mirror("market.trades", where={"option_id": [7, 8]}, start=start, rows
     assert mirror.rows([("NDX", 7)]).num_rows <= 100     # a whole identity: cluster columns first
 ```
 
+**With many strategies, share mirrors.** Open one mirror in a process, for all keys that its strategies want, and let them read from it.
+Each mirror with keys of its own is work for the node at every batch. With 100,000 rows/s in batches of 10 ms, a node on 2 cores served about
+400 of them, and with more it also took fewer rows from producers
+([measured](../benchmarks/rust-mirrors/RESULTS.md)). A node needs one open file for each program that is connected, so raise `ulimit -n` if there
+are about 1,000.
+
 **A replay** gives stored rows again in the order of time, at once or at a pace:
 
 ```python
