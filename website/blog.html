@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Engineering blog · Ticklake</title>
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="architecture.css" />
+    <link rel="stylesheet" href="pages.css" />
+    <script defer src="navigation.js"></script>
+  </head>
+  <body>
+    <header id="home"><a href="index.html">Ticklake home</a></header>
+    <main class="wrap">
+      <div class="lead">
+        <small>Ticklake / Engineering blog</small>
+        <h1>From the <em>engine room.</em></h1>
+        <p>Notes on the design decisions and experiments behind Ticklake.</p>
+      </div>
+      <div class="library">
+        <a href="#publish"
+          ><small>Data engineering</small>
+          <h3>Why the publisher gets a list of files</h3>
+          <p>What changed when 256 tasks tried to register series at once.</p></a
+        ><a href="#simulation"
+          ><small>Reliability</small>
+          <h3>When a dead node wakes up</h3>
+          <p>How a reproducible failure history helps test ownership and recovery.</p></a
+        >
+      </div>
+      <div class="reading">
+        <section id="publish">
+          <small>Field notes / Parallel ingestion</small>
+          <h2>Why the publisher gets a list of files</h2>
+          <p>
+            In our parallel ingestion experiment, each worker could upload Parquet independently. But every worker also
+            updated the same list of new series. Sixteen tasks could live with that contention. At 256
+            tasks, the extra coordination showed up in the object count.
+          </p>
+          <p>
+            We changed where registration happens. A worker writes its new keys to a file. One publisher
+            registers the combined set. On 16 m8i.xlarge workers with S3 Express, throughput in the
+            many-task case went from 81.7 to 133.1 million rows per second. The object count fell from 6,900
+            to 530.
+          </p>
+          <p>
+            That result includes generating the synthetic rows and publishing the commit. It was one run per
+            case. A job that has to decode a vendor archive has another cost to measure. And spreading a key
+            across workers can leave more files to open on its next read.
+          </p>
+          <a href="benchmarks.html#parallel-ingestion">Read the experiment →</a>
+        </section>
+        <section id="simulation">
+          <small>Field notes / Reliability</small>
+          <h2>When a dead node wakes up</h2>
+          <p>
+            A stopped process and a slow process can look identical to a scheduler. Imagine a node that
+            pauses after uploading a file, just before updating its manifest. Its keys move. Then the old
+            process wakes up and tries to publish.
+          </p>
+          <p>
+            Ticklake seals the previous node lifetime with a conditional write. The late update cannot
+            change that sealed manifest. The producer can resend the unconfirmed rows to the new owner. The
+            critical question is whether every expected row ends up in the lake exactly once.
+          </p>
+          <p>
+            Following the approach behind
+            <a href="https://tigerbeetle.com/blog/2026-08-20-protocol-aware-dst/"
+              >TigerBeetle’s deterministic simulation testing</a
+            >, we let a seed control simulated time and faults. When a history fails we can run it again.
+            The same schedule lets us check a fix without hoping to reproduce a race on physical machines.
+          </p>
+          <a href="cluster.html#testing">See how the simulator works →</a>
+        </section>
+      </div>
+    </main>
+    <footer>
+      <div class="wrap bar">
+        <a href="index.html">← Home</a><a href="cluster.html">Architecture</a><a href="#home">Top ↑</a>
+      </div>
+    </footer>
+    <a class="back-top" href="#home" aria-label="Back to top" hidden>↑</a>
+  </body>
+</html>

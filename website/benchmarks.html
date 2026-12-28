@@ -1,0 +1,5417 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Benchmarks · Ticklake</title><link rel="icon" href="mark.svg"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="architecture.css"><link rel="stylesheet" href="pages.css"><script defer src="navigation.js"></script></head>
+<body><header id="home"><a href="index.html">Ticklake home</a></header><main class="wrap"><div id="all"><div class="lead"><small>Performance lab</small><h1>Benchmarks <em>in context.</em></h1>
+<p>Choose a report for the workload, machines, storage, measurement method and limitations. The reports include earlier implementations and exploratory studies. Compare results within the same setup.</p></div>
+<h2>Parallel bulk ingestion on S3 Express</h2>
+<p>16 workers wrote 1.6 billion synthetic ticks in one commit at 133.1 million rows/s with 16 tasks per worker. Each worker ran on an AWS EC2 m8i.xlarge instance and generated 100 million ticks, so the total workload grew with the cluster.</p>
+<div class="units" id="parallel-units">Throughput in millions of rows per second (M rows/s). Higher is better.</div>
+<div class="sheet" tabindex="0"><table aria-describedby="parallel-units">
+<thead>
+<tr>
+  <th style="text-align:right">Workers</th>
+  <th style="text-align:right">Same day, own keys</th>
+  <th style="text-align:right">Same day, same keys</th>
+  <th style="text-align:right">A day each</th>
+  <th style="text-align:right">Same day, 16 tasks per worker</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">7.7</td>
+  <td style="text-align:right">8.1</td>
+  <td style="text-align:right">7.8</td>
+  <td style="text-align:right">11.1</td>
+</tr>
+<tr>
+  <td style="text-align:right">2</td>
+  <td style="text-align:right">15.5</td>
+  <td style="text-align:right">15.9</td>
+  <td style="text-align:right">15.7</td>
+  <td style="text-align:right">21.5</td>
+</tr>
+<tr>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">27.9</td>
+  <td style="text-align:right">29.8</td>
+  <td style="text-align:right">30.4</td>
+  <td style="text-align:right">37.2</td>
+</tr>
+<tr>
+  <td style="text-align:right">8</td>
+  <td style="text-align:right">56.2</td>
+  <td style="text-align:right">60.7</td>
+  <td style="text-align:right">59.2</td>
+  <td style="text-align:right">72.6</td>
+</tr>
+<tr>
+  <td style="text-align:right">16</td>
+  <td style="text-align:right"><strong>112.9</strong></td>
+  <td style="text-align:right"><strong>119.4</strong></td>
+  <td style="text-align:right"><strong>117.4</strong></td>
+  <td style="text-align:right"><strong>133.1</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>Rates are in millions of rows per second. Timing included data generation, staging and publication in the same zone as the bucket. Each configuration ran once. Source-file decoding and S3 Standard were outside this test.</p>
+<a class="link" href="#parallel-ingestion">Read the parallel ingestion report and inspect the code →</a>
+<h2>Ticklake vs QuestDB 10.4</h2><p>The first three rows used two m6idn.2xlarge machines, S3 Express for Ticklake and local NVMe for QuestDB. The last two used one m6i.2xlarge with local storage.</p>
+<div class="units" id="comparison-units">Higher is better for millions of rows per second (M rows/s). Lower is better for median latency (p50) in milliseconds.</div>
+<div class="sheet"><table aria-describedby="comparison-units"><thead><tr><th>Workload</th><th>Ticklake</th><th>QuestDB</th></tr></thead><tbody>
+<tr><td>300M ordered ticks · bulk</td><td>12.8M rows/s</td><td>6.1M rows/s</td></tr>
+<tr><td>4 producers · readable · 4 s burst</td><td>25.0M rows/s</td><td>5.8M rows/s</td></tr>
+<tr><td>4 producers · readable · 30 s</td><td>8.1M rows/s</td><td>4.6M rows/s</td></tr>
+<tr><td>Last row for one key · recent · p50</td><td>0.16 ms</td><td>1.2 ms</td></tr>
+<tr><td>One key over an hour · table · p50</td><td>5.5 ms</td><td>2.5 ms</td></tr></tbody></table></div>
+<p>Live batches contained 50,000 rows. Readable throughput differs from durable throughput. The burst used fresh nodes. The ordered bulk test included data generation and different network paths.</p>
+<div class="jump"><a href="#rust-questdb">All QuestDB scenarios →</a><a href="#matrixwrite">Icechunk layout study →</a></div>
+
+<h2>Matrix scans and bar calculations</h2>
+<p>On an eight-vCPU m6i.2xlarge, the batched matrix reader scanned 1,250 dates × 34,000 series × 10 random fields in 2.3 s. The first batch arrived in 0.5 s. These are medians of three runs with an in-memory object store. The previous window API took 2.8 s in the same experiment.</p>
+<p>A separate single-core test aggregated 14.5 million ticks/s into one-second OHLC, volume and count bars. It measured computation alone.</p>
+<div class="jump"><a href="#rust-matrix">Matrix scans and storage conditions →</a><a href="#rust-bars">Bar expressions and methodology →</a></div>
+<h2 id="indexes">Research preview · 100 indexes on S3 Express</h2>
+<p>The experimental many-indexes branch partitions weights by index and year. It narrows series lookups and skips unrelated manifests. Reading one complete 1 GB index matrix took a median of 0.64 s in both the one-index and 100-index tables.</p>
+<p>Each synthetic index spans 3,780 weekdays and 34,000 securities. The test opened a fresh table handle for each read on an eight-vCPU m6i.2xlarge. Read times are medians of five runs. The 100-index table held 1,500 files totaling 50 GB.</p>
+<div class="units" id="index-units">Elapsed seconds. Lower is better. Each read targets a single index.</div>
+<div class="sheet"><table aria-describedby="index-units"><thead><tr><th>Read</th><th>1 index</th><th>100 indexes</th></tr></thead><tbody>
+<tr><td>Full history</td><td>0.64 s</td><td>0.64 s</td></tr>
+<tr><td>One year</td><td>0.13 s</td><td>0.14 s</td></tr>
+<tr><td>One day</td><td>0.13 s</td><td>0.13 s</td></tr>
+<tr><td>One security, all days</td><td>0.05 s</td><td>0.05 s</td></tr>
+<tr><td>20 securities, 20 scattered dates</td><td>0.09 s</td><td>0.29 s</td></tr>
+</tbody></table></div>
+<p>Writing all 100 indexes sequentially took 203 s after the experimental changes, down from 341 s. The branch also compared formats. For rounded weights on S3, a full read took 0.65 s with ordinary Parquet, 0.71 s with semi-dense Parquet and 0.34 s with Vortex. The Vortex reader skipped Iceberg snapshot and file discovery. These are experimental results outside the main release.</p>
+<a class="link" href="https://github.com/josephnowak/ticklake/blob/88e3096965de20167460540ecca5d3881ac996af/benchmarks/rust-indexes/RESULTS.md">Full branch report and methodology →</a>
+<h2>Icechunk and Parquet layouts</h2>
+<p>This older Python study used 5,000 dates, 34,000 quotes and eleven fields. Each variant ran on an m8i.xlarge with local disk. These four-thread medians include disk sync on write and cold-cache reads. System B used Icechunk 2.3.1 and Zarr 3.4.2.</p>
+<div class="units" id="layout-units">Elapsed time in seconds (s). Lower is better.</div>
+<div class="sheet"><table aria-describedby="layout-units"><thead><tr><th>Prototype</th><th>Write</th><th>Read</th></tr></thead><tbody>
+<tr><td>System B · Icechunk</td><td>30.7 s</td><td>42.8 s</td></tr>
+<tr><td>Aligned Parquet · C-order input</td><td>50.7 s</td><td>45.3 s</td></tr>
+<tr><td>Semi-dense Parquet</td><td>37.8 s</td><td>41.8 s</td></tr></tbody></table></div>
+<p>The study predates the Rust writer. It cannot establish a direct comparison between Ticklake and Icechunk for distributed S3 ingestion.</p><a class="link" href="#matrixwrite">See variants and validation →</a>
+<p><a class="link" href="docs.html#system-3/why-semidense-files-help-financial-workloads">Why we deferred semi-dense files for financial matrices →</a></p>
+<h2>How we test</h2><p>The Rust harnesses exercise the engine and Python drivers coordinate workloads, generate synthetic data and measure client-visible results. Each report identifies which code was used. Historical Python studies retain the findings without their runners. Reliability is tested separately with <a class="link" style="margin:0;display:inline" href="cluster.html#testing">TigerBeetle-style deterministic simulation</a>.</p><h2>All measurements</h2><div class="library"><a href="#rust-questdb"><small>Report 01 ↗</small><h3>Ticklake and QuestDB</h3><p>Network bursts, sustained writes, history, reads, durability, bars and failover. Separate two-machine and single-host runs.</p></a>
+<a href="#parallel-ingestion"><small>Report 02 ↗</small><h3>Parallel ingestion on S3</h3><p>1 to 16 workers on AWS EC2 with S3 Express. Compare shared keys, disjoint keys, trading days and task sizes.</p></a>
+<a href="#rust-matrix"><small>Report 03 ↗</small><h3>Matrix scans and batches</h3><p>Batched scan_matrix in memory and earlier rolling window tests on S3 Express. Compare overlap, prefetch latency and full scans.</p></a>
+<a href="#rust-bars"><small>Report 04 ↗</small><h3>Bar expressions</h3><p>Single-core aggregation of four million ticks, including weighted prices and custom arithmetic. Network and storage excluded.</p></a>
+<a href="#matrixwrite"><small>Report 05 ↗</small><h3>Icechunk and Parquet layouts</h3><p>Historical Python experiment on local disk. System B used Icechunk and Zarr. These are prototype layouts, not the current Rust engine.</p></a>
+<a href="#rust-scan"><small>Report 06 ↗</small><h3>Query CPU and memory</h3><p>10M and 40M rows. Compare Arrow reads, SQL, Polars and replay on a local directory.</p></a>
+<a href="#rust-ingest"><small>Report 07 ↗</small><h3>Live ingestion</h3><p>Producer, node and subscriber on one host. TCP and TLS over loopback.</p></a>
+<a href="#memory"><small>Report 08 ↗</small><h3>Node memory and keys</h3><p>How producer count and key count affect the live path on an eight-core host.</p></a>
+<a href="#rust-transport"><small>Report 09 ↗</small><h3>Transport latency</h3><p>TCP, TLS, ZeroMQ and QUIC between threads on one host.</p></a>
+<a href="#s3commits"><small>Report 10 ↗</small><h3>Conditional commits</h3><p>S3 Express metadata operations and concurrent writers using PyIceberg.</p></a>
+<a href="#s3decode"><small>Report 11 ↗</small><h3>Fetch and decode costs</h3><p>CPU, network and compression on S3 Express with four and sixteen vCPUs.</p></a>
+<a href="#bulkingest"><small>Report 12 ↗</small><h3>One upload or two?</h3><p>Direct Parquet versus Arrow IPC staging and later compaction on S3 Express.</p></a>
+<a href="#rust-build"><small>Report 13 ↗</small><h3>Building Ticklake</h3><p>Cold and incremental builds, dependency choices and compiler settings.</p></a></div></div>
+<section class="study" id="rust-questdb" hidden>
+    <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
+    <h1>Ticklake and QuestDB</h1><p>Network bursts, sustained writes, history, reads, durability, bars and failover. Separate two-machine and single-host runs.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-questdb/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-questdb">Browse benchmark code ↗</a></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#rust-questdb-1">Live rows and history into Ticklake and into QuestDB</a><a href="#rust-questdb-2">Between two machines</a><a href="#rust-questdb-3">Many receivers</a><a href="#rust-questdb-4">With bars</a><a href="#rust-questdb-5">A cluster whose nodes die</a><a href="#rust-questdb-6">History</a><a href="#rust-questdb-7">Transports</a><a href="#rust-questdb-8">Ticklake over TCP, TLS, ZeroMQ and QUIC</a><a href="#rust-questdb-9">What this found</a><a href="#rust-questdb-10">On one machine, before</a><a href="#rust-questdb-11">As fast as it goes: 5,000 keys in no order, 2 values</a><a href="#rust-questdb-12">The same promise: synced to the disk before the answer</a><a href="#rust-questdb-13">Reads</a><a href="#rust-questdb-14">A mirror</a><a href="#rust-questdb-15">A batch every 1, 10, 100 or 1,000 ms</a><a href="#rust-questdb-16">Publishing to S3, and how often</a><a href="#rust-questdb-17">What this found</a></aside><div class="paper"><h2 id="rust-questdb-1">Live rows and history into Ticklake and into QuestDB</h2>
+<p>The first two parts are the ones to go by: two machines, both without waiting for answers. What follows them was measured before,
+on one machine, when a producer of Ticklake still waited for each batch.</p>
+<h2 id="rust-questdb-2">Between two machines</h2>
+<p><code>network.py</code>. Two m6idn.2xlarge (8 vCPU) in us-east-2a: one has the server, the other the producers and receivers.
+Ticklake has its tables on S3 Express, QuestDB 10.4.0 on the local NVMe disk (360 MB/s). QuestDB runs as it does by default,
+<code>nosync</code>, so it does not wait for its disk. No TLS. Neither client waits for answers: <code>ahead</code> is set in Ticklake, and
+QuestDB sends from a buffer. Million rows per second, bursts of 4 s, the median of 3 runs. &quot;Before&quot; is the same day, before
+small writes were made cheap, and with <code>ahead</code> at 128 batches. Now it is not limited by a number, but by 32 MB, as QuestDB is by
+bytes. How much of the difference with batches of 100 comes from that was not measured.</p>
+<div class="units" id="rust-questdb-units-0">Throughput in millions of rows per second (M rows/s). Higher is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-0">
+<thead>
+<tr>
+  <th>Producers, rows per batch</th>
+  <th style="text-align:right">Ticklake accepted and readable (M rows/s)</th>
+  <th style="text-align:right">Before (M rows/s)</th>
+  <th style="text-align:right">QuestDB accepted (M rows/s)</th>
+  <th style="text-align:right">QuestDB readable (M rows/s)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>1, 100</td>
+  <td style="text-align:right">9.1</td>
+  <td style="text-align:right">4.6</td>
+  <td style="text-align:right"><strong>11.8</strong></td>
+  <td style="text-align:right"><strong>11.8</strong></td>
+</tr>
+<tr>
+  <td>1, 1,000</td>
+  <td style="text-align:right"><strong>10.2</strong></td>
+  <td style="text-align:right">7.4</td>
+  <td style="text-align:right">10.1</td>
+  <td style="text-align:right">10.0</td>
+</tr>
+<tr>
+  <td>1, 10,000</td>
+  <td style="text-align:right">9.0</td>
+  <td style="text-align:right">8.9</td>
+  <td style="text-align:right"><strong>9.8</strong></td>
+  <td style="text-align:right"><strong>9.8</strong></td>
+</tr>
+<tr>
+  <td>1, 50,000</td>
+  <td style="text-align:right"><strong>10.1</strong></td>
+  <td style="text-align:right">9.4</td>
+  <td style="text-align:right">9.3</td>
+  <td style="text-align:right">9.3</td>
+</tr>
+<tr>
+  <td>4, 100</td>
+  <td style="text-align:right"><strong>24.3</strong></td>
+  <td style="text-align:right">10.9</td>
+  <td style="text-align:right">9.0</td>
+  <td style="text-align:right">4.9</td>
+</tr>
+<tr>
+  <td>4, 10,000</td>
+  <td style="text-align:right"><strong>24.4</strong></td>
+  <td style="text-align:right">14.7</td>
+  <td style="text-align:right">16.2</td>
+  <td style="text-align:right">7.3</td>
+</tr>
+<tr>
+  <td>4, 50,000</td>
+  <td style="text-align:right"><strong>25.0</strong></td>
+  <td style="text-align:right">17.0</td>
+  <td style="text-align:right">13.3</td>
+  <td style="text-align:right">5.8</td>
+</tr>
+</tbody>
+</table></div>
+<p>The last row of Ticklake is of 3 fresh nodes (25.0, 27.9 and 13.8). On a node whose memory the rows of the cases before had filled
+it was 13.0: then a producer waits for files.</p>
+<p>For 30 s, batches of 50,000 (2 runs of Ticklake, one of QuestDB):</p>
+<div class="units" id="rust-questdb-units-1">Throughput in millions of rows per second (M rows/s). Higher is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-1">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">Ticklake accepted and readable (M rows/s)</th>
+  <th style="text-align:right">Ticklake on S3 (M rows/s)</th>
+  <th style="text-align:right">QuestDB accepted (M rows/s)</th>
+  <th style="text-align:right">QuestDB readable (M rows/s)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>1 producer</td>
+  <td style="text-align:right"><strong>6.6</strong></td>
+  <td style="text-align:right">5.9</td>
+  <td style="text-align:right">6.3</td>
+  <td style="text-align:right">6.3</td>
+</tr>
+<tr>
+  <td>4 producers</td>
+  <td style="text-align:right"><strong>8.1</strong></td>
+  <td style="text-align:right">5.9</td>
+  <td style="text-align:right">6.4</td>
+  <td style="text-align:right">4.6</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>One producer is as fast as one of QuestDB, whatever the size of its batches. Several are faster.</li>
+<li>Ticklake published 5.9 million rows/s to S3 Express with either producer count during these 30-second runs.
+With four producers, rows became readable at 8.1 million rows/s, so publication lagged behind ingestion.
+On an ordinary network disk (110 MB/s) QuestDB took 4.3 and 3.6 million rows/s instead.</li>
+<li>CPU of the client per million rows, batches of 100: 0.09 s for Ticklake (0.32 before) and 0.06 s for QuestDB. Of the server:
+0.37 to 0.43 s, and 0.39 to 0.60 s.</li>
+</ul>
+<p>A batch at the end of each window, one producer. Milliseconds, p50, the median of 2 runs of 10 s (of 3 for QuestDB, before):</p>
+<div class="units" id="rust-questdb-units-2">Median latency (p50) in milliseconds. Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-2">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">Ticklake accepted</th>
+  <th style="text-align:right">Ticklake seen</th>
+  <th style="text-align:right">QuestDB accepted</th>
+  <th style="text-align:right">QuestDB seen</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>1 M rows/s, every 10 ms</td>
+  <td style="text-align:right">1.5</td>
+  <td style="text-align:right"><strong>2.2</strong></td>
+  <td style="text-align:right"><strong>1.3</strong></td>
+  <td style="text-align:right">3.3</td>
+</tr>
+<tr>
+  <td>the same with 10 receivers</td>
+  <td style="text-align:right">1.6</td>
+  <td style="text-align:right">2.9</td>
+  <td style="text-align:right">-</td>
+  <td style="text-align:right">-</td>
+</tr>
+<tr>
+  <td>100,000 rows/s, every ms</td>
+  <td style="text-align:right">0.29</td>
+  <td style="text-align:right"><strong>0.33</strong></td>
+  <td style="text-align:right">0.29</td>
+  <td style="text-align:right">1.6</td>
+</tr>
+</tbody>
+</table></div>
+<p>The p99 is 160 to 340 ms for both, and it is that of the network: a packet every ms, without any server, was held back for up to
+236 ms several times in 30 s, on two pairs of machines. None was lost.</p>
+<h3 id="rust-questdb-3">Many receivers</h3>
+<p>One machine, a million rows per second in batches of 10 ms, every receiver gets all rows over a connection of its own:</p>
+<div class="units" id="rust-questdb-units-3">Lower is better for median latency (ms) and CPU seconds per million rows.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-3">
+<thead>
+<tr>
+  <th>Receivers</th>
+  <th style="text-align:right">Seen, p50</th>
+  <th style="text-align:right">CPU of the node per million rows</th>
+  <th style="text-align:right">the same if rows are encoded for each</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>1</td>
+  <td style="text-align:right">1.3 ms</td>
+  <td style="text-align:right">0.33 s</td>
+  <td style="text-align:right">0.34 s</td>
+</tr>
+<tr>
+  <td>10</td>
+  <td style="text-align:right">1.6 ms</td>
+  <td style="text-align:right">0.45 s</td>
+  <td style="text-align:right">0.59 s</td>
+</tr>
+<tr>
+  <td>30</td>
+  <td style="text-align:right">2.3 ms</td>
+  <td style="text-align:right">0.70 s</td>
+  <td style="text-align:right">1.22 s</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="rust-questdb-4">With bars</h2>
+<p><code>ticks+bars</code>: the node also keeps bars of a second (open, high, low, close, volume, count) of 5,000 keys, on the same two
+kinds of machines as above. At the end every row was in a bar. Million rows per second, accepted and readable, the median of 3
+bursts of 4 s; for 30 s one run each.</p>
+<div class="units" id="rust-questdb-units-4">Throughput in millions of rows per second (M rows/s). Higher is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-4">
+<thead>
+<tr>
+  <th>Producers, rows per batch</th>
+  <th style="text-align:right">Without bars (M rows/s)</th>
+  <th style="text-align:right">With bars (M rows/s)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>1, 100</td>
+  <td style="text-align:right">9.8</td>
+  <td style="text-align:right">9.8</td>
+</tr>
+<tr>
+  <td>1, 10,000</td>
+  <td style="text-align:right">8.7</td>
+  <td style="text-align:right">9.0</td>
+</tr>
+<tr>
+  <td>4, 100</td>
+  <td style="text-align:right"><strong>23.8</strong></td>
+  <td style="text-align:right">13.3</td>
+</tr>
+<tr>
+  <td>4, 50,000, for 30 s</td>
+  <td style="text-align:right">7.9</td>
+  <td style="text-align:right">7.4</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>Bars are folded by one core. A burst of several producers is faster than that, and waits when 256 MB of rows are behind. What
+lasts is limited by writing files, with and without bars.</li>
+<li>CPU of the node per million rows: 0.39 to 0.41 s without bars, 0.45 to 0.51 s with them.</li>
+<li>At a million rows per second a row is seen after 2.5 ms (p50, 2 runs) in both cases.</li>
+<li>The numbers without bars are also the first since producers can choose never to wait and keys can become free: that cost no speed.</li>
+</ul>
+<h2 id="rust-questdb-5">A cluster whose nodes die</h2>
+<p><code>cluster.py</code>. Three nodes on three m6idn.2xlarge and the clients on a fourth, tables on S3 Express. Four producers
+with 4,000 keys, bars of a second, a live, a durable and a bars subscriber, and a reader. <code>kill</code> is SIGKILL, and the dead node had no
+log on disk. The longest time in milliseconds that anybody waited, in the 16 s after each event:</p>
+<div class="units" id="rust-questdb-units-5">Rows/s is the input rate. All four wait times are in milliseconds. Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-5">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">Rows/s</th>
+  <th style="text-align:right">A write was accepted</th>
+  <th style="text-align:right">A row was seen</th>
+  <th style="text-align:right">A bar was seen</th>
+  <th style="text-align:right">Two reads of a key</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Kill a node</td>
+  <td style="text-align:right">200,000</td>
+  <td style="text-align:right">5,777</td>
+  <td style="text-align:right">5,777</td>
+  <td style="text-align:right">5,616</td>
+  <td style="text-align:right">2,091</td>
+</tr>
+<tr>
+  <td>Kill a node</td>
+  <td style="text-align:right">1,000,000</td>
+  <td style="text-align:right">6,003</td>
+  <td style="text-align:right">6,723</td>
+  <td style="text-align:right">6,567</td>
+  <td style="text-align:right">1,738</td>
+</tr>
+<tr>
+  <td>Kill the node that leads</td>
+  <td style="text-align:right">200,000</td>
+  <td style="text-align:right">14,091</td>
+  <td style="text-align:right">14,091</td>
+  <td style="text-align:right">13,934</td>
+  <td style="text-align:right">11,341</td>
+</tr>
+<tr>
+  <td>Kill the node that leads</td>
+  <td style="text-align:right">1,000,000</td>
+  <td style="text-align:right">15,093</td>
+  <td style="text-align:right">15,094</td>
+  <td style="text-align:right">15,216</td>
+  <td style="text-align:right">14,526</td>
+</tr>
+<tr>
+  <td>Stop a node well, start it 20 s later</td>
+  <td style="text-align:right">200,000</td>
+  <td style="text-align:right">6,493</td>
+  <td style="text-align:right">6,493</td>
+  <td style="text-align:right">6,182</td>
+  <td style="text-align:right">780</td>
+</tr>
+<tr>
+  <td>Start a node again</td>
+  <td style="text-align:right">both</td>
+  <td style="text-align:right">1,228</td>
+  <td style="text-align:right">1,528</td>
+  <td style="text-align:right">1,029</td>
+  <td style="text-align:right">1,068</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>Nothing was lost and nothing counted twice</strong>: 29.9 million rows in the first run and 89.5 million in the second, each once in
+Iceberg and once at the durable subscriber. All 601,000 and 360,000 bars had all of their rows, through the nodes, in Iceberg
+alone and at the follower. No read failed.</li>
+<li>The benchmark sends all producers' rows to all keys, so everybody waits for the keys of the dead node.</li>
+<li>The leader takes longer, because first its lease has to end, and only then somebody else can give its keys away.</li>
+<li>Each event was measured once at each rate. S3 Standard was not measured.</li>
+</ul>
+<h2 id="rust-questdb-6">History</h2>
+<p><code>rust-questdb bulk</code>, the same two machines. 300 million ticks of 30 days and 5,000 keys, five columns, prices that move by
+cents. Ticklake loads them in one commit, from the machine that also makes the rows (which takes 5 s alone). QuestDB gets them over
+the network, and the time is until all can be read. One run each.</p>
+<div class="units" id="rust-questdb-units-6">Higher is better for millions of rows/s. Lower is better for seconds and stored GB at equal row counts.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-6">
+<thead>
+<tr>
+  <th></th>
+  <th>Order</th>
+  <th style="text-align:right">Seconds</th>
+  <th style="text-align:right">M rows/s</th>
+  <th style="text-align:right">Stored</th>
+  <th style="text-align:right">Files</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Ticklake, S3, 8 GB of memory</td>
+  <td>by time</td>
+  <td style="text-align:right"><strong>23.4</strong></td>
+  <td style="text-align:right"><strong>12.8</strong></td>
+  <td style="text-align:right"><strong>1.64 GB</strong></td>
+  <td style="text-align:right">30</td>
+</tr>
+<tr>
+  <td>Ticklake, local disk, 8 GB</td>
+  <td>by time</td>
+  <td style="text-align:right">23.6</td>
+  <td style="text-align:right">12.7</td>
+  <td style="text-align:right">1.64 GB</td>
+  <td style="text-align:right">30</td>
+</tr>
+<tr>
+  <td>Ticklake, S3, 2 GB</td>
+  <td>by time</td>
+  <td style="text-align:right">40.9</td>
+  <td style="text-align:right">7.3</td>
+  <td style="text-align:right">1.64 GB</td>
+  <td style="text-align:right">30</td>
+</tr>
+<tr>
+  <td>Ticklake, S3, 8 GB</td>
+  <td>none</td>
+  <td style="text-align:right">32.6</td>
+  <td style="text-align:right"><strong>9.2</strong></td>
+  <td style="text-align:right">2.04 GB</td>
+  <td style="text-align:right">83</td>
+</tr>
+<tr>
+  <td>QuestDB, 1 connection</td>
+  <td>by time</td>
+  <td style="text-align:right">49.0</td>
+  <td style="text-align:right">6.1</td>
+  <td style="text-align:right">5.1 GB</td>
+  <td style="text-align:right"></td>
+</tr>
+<tr>
+  <td>QuestDB, 4 connections</td>
+  <td>by time</td>
+  <td style="text-align:right">67.5</td>
+  <td style="text-align:right">4.4</td>
+  <td style="text-align:right">6.8 GB</td>
+  <td style="text-align:right"></td>
+</tr>
+<tr>
+  <td>QuestDB, 4 connections, 100 M rows</td>
+  <td>none</td>
+  <td style="text-align:right">137.3</td>
+  <td style="text-align:right">0.73</td>
+  <td style="text-align:right">5.5 GB</td>
+  <td style="text-align:right"></td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>The memory that Ticklake really used was at most 3.0, 1.7 and 4.4 GB.</li>
+<li>Two things made it fast: rows are divided by partition with a hash and not with a sort (4.4 to 11.3 M rows/s on the Jupyter
+host for rows in no order), and the series of a file are looked up once.</li>
+<li>QuestDB must sort rows that come in no order into its table. Its stored size includes what is left of its log.</li>
+<li>Not measured: many processes at once, S3 Standard, and imports of files by QuestDB itself (<code>COPY</code>).</li>
+</ul>
+<h2 id="rust-questdb-7">Transports</h2>
+<h3 id="rust-questdb-8">Ticklake over TCP, TLS, ZeroMQ and QUIC</h3>
+<p>The same node, client and messages, carried by something else (<code>src/wires.rs</code>). QUIC is UDP with order, repetition and
+encryption: bare UDP has none of them, and no message of more than 64 kB. Bursts on two m6in.2xlarge, delays on the
+machines above, medians of 3 runs:</p>
+<div class="units" id="rust-questdb-units-7">Higher is better for rows/s (M = million). Lower is better for latency in milliseconds (ms). Lower CPU seconds per million rows is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-7">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">TCP</th>
+  <th style="text-align:right">TCP with TLS</th>
+  <th style="text-align:right">ZeroMQ</th>
+  <th style="text-align:right">QUIC</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>1 producer, batches of 100, M rows/s</td>
+  <td style="text-align:right">3.9</td>
+  <td style="text-align:right">4.0</td>
+  <td style="text-align:right"><strong>4.7</strong></td>
+  <td style="text-align:right">3.5</td>
+</tr>
+<tr>
+  <td>1 producer, batches of 10,000</td>
+  <td style="text-align:right">7.8</td>
+  <td style="text-align:right">8.2</td>
+  <td style="text-align:right">8.1</td>
+  <td style="text-align:right">4.4</td>
+</tr>
+<tr>
+  <td>1 producer, batches of 50,000</td>
+  <td style="text-align:right"><strong>10.1</strong></td>
+  <td style="text-align:right">8.6</td>
+  <td style="text-align:right">10.0</td>
+  <td style="text-align:right">3.7</td>
+</tr>
+<tr>
+  <td>4 producers, batches of 50,000</td>
+  <td style="text-align:right"><strong>15.9</strong></td>
+  <td style="text-align:right">15.8</td>
+  <td style="text-align:right">15.4</td>
+  <td style="text-align:right">8.8</td>
+</tr>
+<tr>
+  <td>Seen, 1 M rows/s every 10 ms, p50</td>
+  <td style="text-align:right"><strong>3.0 ms</strong></td>
+  <td style="text-align:right">3.2 ms</td>
+  <td style="text-align:right">3.2 ms</td>
+  <td style="text-align:right">4.7 ms</td>
+</tr>
+<tr>
+  <td>Seen, 100,000 rows/s every ms, p50</td>
+  <td style="text-align:right"><strong>0.30 ms</strong></td>
+  <td style="text-align:right">0.33 ms</td>
+  <td style="text-align:right">0.37 ms</td>
+  <td style="text-align:right">0.37 ms</td>
+</tr>
+<tr>
+  <td>CPU of the node, 100,000 rows/s every ms, s per million</td>
+  <td style="text-align:right"><strong>1.4</strong></td>
+  <td style="text-align:right">1.6</td>
+  <td style="text-align:right">2.2</td>
+  <td style="text-align:right">2.3</td>
+</tr>
+</tbody>
+</table></div>
+<p>ZeroMQ, TCP and TLS are the same within what two runs differ, because the node and not the network is the limit. QUIC costs about
+half of the speed: it encrypts and counts each packet in the program and not in the system.</p>
+<h3 id="rust-questdb-9">What this found</h3>
+<ul>
+<li>Producers waited for each answer. One producer took 1.1 M rows/s in batches of 100 on one machine, then 4.6, and 12.7 since a
+small write only queues its rows.</li>
+<li>Half of the CPU of a producer, and a third of that of a node, went into looking up the keys of rows.</li>
+<li>A subscriber asked the store every two seconds who is there, and rows waited for that: about 200 ms on S3.</li>
+<li>A subscriber that lost its place, and could not get another at once, never asked again.</li>
+<li>The wait of 12 s below is mended: a producer waits for one segment.</li>
+</ul>
+<p>Not measured: several nodes, producers on many machines, other sizes of machines, S3 Standard.</p>
+<h2 id="rust-questdb-10">On one machine, before</h2>
+<p>On the Jupyter host (m6i.2xlarge, 8 vCPU, a disk that writes 143 MB/s). QuestDB 10.4.0 with its own Java and
+jemalloc, and <code>questdb-rs</code> 7.3 with its column sender (QWP over WebSocket). <code>run.sh</code> starts one server at a time as its own
+process; the producers are on the same machine. Both get the same rows from the same program, without TLS. A row has a key,
+an underlying, a time that goes on, and values.</p>
+<ul>
+<li><strong>Accepted</strong>: Ticklake, a node has the rows in memory, and the producer keeps them until they are in the store. QuestDB, they
+are in its log, but nobody has told the disk (<code>nosync</code>, its default).</li>
+<li><strong>Durable</strong>: Ticklake, in the store (synced files, or S3). QuestDB, on the disk (<code>adaptive</code>, <code>request_durable_ack=local</code>).</li>
+<li><strong>Readable</strong>: Ticklake, at once when accepted. QuestDB, when the log was applied to the table.</li>
+</ul>
+<p>The two &quot;durable&quot; are not the same work: a file in Parquet against a log. For the same promise see the next section.</p>
+<p>Million rows per second. Bursts of 3 s; the median of 3 runs of Ticklake, of 2 of QuestDB <code>nosync</code>, and one of <code>adaptive</code>.
+QuestDB varied much between runs, up to twice.</p>
+<h2 id="rust-questdb-11">As fast as it goes: 5,000 keys in no order, 2 values</h2>
+<div class="units" id="rust-questdb-units-8">Throughput in millions of rows per second (M rows/s). Higher is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-8">
+<thead>
+<tr>
+  <th>Producers, rows per batch</th>
+  <th style="text-align:right">Ticklake accepted and readable (M rows/s)</th>
+  <th style="text-align:right">Ticklake durable (M rows/s)</th>
+  <th style="text-align:right">QuestDB accepted (M rows/s)</th>
+  <th style="text-align:right">QuestDB readable (M rows/s)</th>
+  <th style="text-align:right">QuestDB durable (M rows/s)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>1, 100</td>
+  <td style="text-align:right">1.08</td>
+  <td style="text-align:right">0.97</td>
+  <td style="text-align:right"><strong>10.3</strong></td>
+  <td style="text-align:right"><strong>10.3</strong></td>
+  <td style="text-align:right">-</td>
+</tr>
+<tr>
+  <td>1, 1,000</td>
+  <td style="text-align:right">3.33</td>
+  <td style="text-align:right"><strong>2.58</strong></td>
+  <td style="text-align:right"><strong>11.7</strong></td>
+  <td style="text-align:right"><strong>11.7</strong></td>
+  <td style="text-align:right">1.72</td>
+</tr>
+<tr>
+  <td>1, 10,000</td>
+  <td style="text-align:right">4.86</td>
+  <td style="text-align:right"><strong>3.71</strong></td>
+  <td style="text-align:right"><strong>6.4</strong></td>
+  <td style="text-align:right"><strong>6.4</strong></td>
+  <td style="text-align:right">1.60</td>
+</tr>
+<tr>
+  <td>1, 50,000</td>
+  <td style="text-align:right">5.78</td>
+  <td style="text-align:right"><strong>4.42</strong></td>
+  <td style="text-align:right"><strong>13.1</strong></td>
+  <td style="text-align:right"><strong>13.0</strong></td>
+  <td style="text-align:right">1.59</td>
+</tr>
+<tr>
+  <td>4, 100</td>
+  <td style="text-align:right">2.03</td>
+  <td style="text-align:right"><strong>1.63</strong></td>
+  <td style="text-align:right"><strong>11.1</strong></td>
+  <td style="text-align:right"><strong>3.1</strong></td>
+  <td style="text-align:right">0.93</td>
+</tr>
+<tr>
+  <td>4, 1,000</td>
+  <td style="text-align:right">6.49</td>
+  <td style="text-align:right"><strong>4.84</strong></td>
+  <td style="text-align:right"><strong>18.0</strong></td>
+  <td style="text-align:right">4.7</td>
+  <td style="text-align:right">1.03</td>
+</tr>
+<tr>
+  <td>4, 10,000</td>
+  <td style="text-align:right"><strong>11.4</strong></td>
+  <td style="text-align:right"><strong>6.78</strong></td>
+  <td style="text-align:right">9.2</td>
+  <td style="text-align:right">3.7</td>
+  <td style="text-align:right">0.90</td>
+</tr>
+<tr>
+  <td>4, 50,000</td>
+  <td style="text-align:right">12.7</td>
+  <td style="text-align:right"><strong>5.78</strong></td>
+  <td style="text-align:right"><strong>13.3</strong></td>
+  <td style="text-align:right">8.1</td>
+  <td style="text-align:right">1.16</td>
+</tr>
+</tbody>
+</table></div>
+<p>Longer (25 s for Ticklake; 6 and 9 s for QuestDB, whose disk was too small for more), batches of 50,000:</p>
+<div class="units" id="rust-questdb-units-9">Throughput in millions of rows per second (M rows/s). Higher is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-9">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">Ticklake accepted (M rows/s)</th>
+  <th style="text-align:right">Ticklake durable (M rows/s)</th>
+  <th style="text-align:right">QuestDB accepted (M rows/s)</th>
+  <th style="text-align:right">QuestDB readable (M rows/s)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>1 producer</td>
+  <td style="text-align:right">5.77</td>
+  <td style="text-align:right">5.55</td>
+  <td style="text-align:right">6.58</td>
+  <td style="text-align:right">6.57</td>
+</tr>
+<tr>
+  <td>4 producers</td>
+  <td style="text-align:right">6.82</td>
+  <td style="text-align:right">6.50</td>
+  <td style="text-align:right">6.92</td>
+  <td style="text-align:right">2.87</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>One producer is where QuestDB wins, by far with small batches: it sends without waiting for answers. Ours has one batch on its
+way at a time.</li>
+<li>Several producers write the same times, which QuestDB must merge. So its rows are readable late.</li>
+<li>What Ticklake takes for longer than its memory lasts is what it can publish: about 6 to 7 M rows/s, and not the 12 of a burst.</li>
+<li>The durable mode of QuestDB is limited by this disk: it writes the rows twice and not compressed. A faster disk helps it.
+Groups of 10 and 200 ms (<code>cairo.adaptive.commit.group.window</code>) changed nothing.</li>
+<li>CPU of the server: 0.4 s per million rows for Ticklake from 1,000 rows per batch on, and 0.5 to 1.5 s for QuestDB.</li>
+</ul>
+<h2 id="rust-questdb-12">The same promise: synced to the disk before the answer</h2>
+<p>A node with its log (<code>Serve::log</code>, off by default then, and now on by default) against QuestDB <code>adaptive</code> with <code>request_durable_ack=local</code> (off by default
+too). Both sync groups of batches. 4 s, the median of 2 runs, million rows per second:</p>
+<div class="units" id="rust-questdb-units-10">Throughput in millions of rows per second (M rows/s). Higher is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-10">
+<thead>
+<tr>
+  <th>Producers, rows per batch</th>
+  <th style="text-align:right">Ticklake with its log (M rows/s)</th>
+  <th style="text-align:right">QuestDB <code>adaptive</code> (M rows/s)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>1, 1,000</td>
+  <td style="text-align:right">0.28</td>
+  <td style="text-align:right"><strong>1.50</strong></td>
+</tr>
+<tr>
+  <td>1, 50,000</td>
+  <td style="text-align:right"><strong>3.29</strong></td>
+  <td style="text-align:right">1.46</td>
+</tr>
+<tr>
+  <td>4, 10,000</td>
+  <td style="text-align:right"><strong>3.31</strong></td>
+  <td style="text-align:right">1.05</td>
+</tr>
+<tr>
+  <td>4, 50,000</td>
+  <td style="text-align:right"><strong>3.20</strong></td>
+  <td style="text-align:right">1.05</td>
+</tr>
+</tbody>
+</table></div>
+<p>3.2 M rows/s of 44 bytes is all that this disk can write. With small batches a single producer waits for a sync each time.
+Without those settings neither syncs. Then QuestDB can lose what it accepted if the machine goes down. A node that dies loses what it had
+not published, but the producer still has those rows and sends them again, as long as it lives.</p>
+<h2 id="rust-questdb-13">Reads</h2>
+<p>10 M rows of 5,000 keys in one hour, about 2,000 per key, on the local disk and all in the memory of the system. All rows
+come to the client. p50 / p99 in ms, of 50 to 100 questions (5 for everything). &quot;Live&quot;: a million rows per second come
+in meanwhile. In QuestDB the key is an indexed symbol, in Ticklake it is asked for by itself, without its underlying.</p>
+<div class="units" id="rust-questdb-units-11">Latency in milliseconds (ms), median / 99th percentile (p50 / p99). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-11">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">Ticklake</th>
+  <th style="text-align:right">live</th>
+  <th style="text-align:right">QuestDB</th>
+  <th style="text-align:right">live</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Last row of a key, from the memory of the node</td>
+  <td style="text-align:right"><strong>0.16 / 1.2</strong></td>
+  <td style="text-align:right"><strong>0.23 / 9.7</strong></td>
+  <td style="text-align:right">1.2 / 7.4</td>
+  <td style="text-align:right">0.70 / 6.2</td>
+</tr>
+<tr>
+  <td>Last row of all 5,000 keys, same</td>
+  <td style="text-align:right"><strong>0.31 / 0.71</strong></td>
+  <td style="text-align:right"><strong>0.33 / 1.3</strong></td>
+  <td style="text-align:right">4.5 / 32.6</td>
+  <td style="text-align:right">5.1 / 10.6</td>
+</tr>
+<tr>
+  <td>A key, last minute, same</td>
+  <td style="text-align:right"><strong>0.39 / 0.57</strong></td>
+  <td style="text-align:right"><strong>0.80 / 1.7</strong></td>
+  <td style="text-align:right">1.3 / 22.4</td>
+  <td style="text-align:right">1.5 / 5.9</td>
+</tr>
+<tr>
+  <td>A key, the whole hour, same</td>
+  <td style="text-align:right"><strong>0.42 / 3.5</strong></td>
+  <td style="text-align:right"><strong>0.90 / 1.6</strong></td>
+  <td style="text-align:right">2.5 / 5.6</td>
+  <td style="text-align:right">2.4 / 4.8</td>
+</tr>
+<tr>
+  <td>A key, last minute, from the table</td>
+  <td style="text-align:right">5.4 / 9.8</td>
+  <td style="text-align:right">10.5 / 12.9</td>
+  <td style="text-align:right"><strong>1.3 / 22.4</strong></td>
+  <td style="text-align:right"><strong>1.5 / 5.9</strong></td>
+</tr>
+<tr>
+  <td>A key, the whole hour, from the table</td>
+  <td style="text-align:right">5.5 / 5.7</td>
+  <td style="text-align:right">15.1 / 32.2</td>
+  <td style="text-align:right"><strong>2.5 / 5.6</strong></td>
+  <td style="text-align:right"><strong>2.4 / 4.8</strong></td>
+</tr>
+<tr>
+  <td>Everything</td>
+  <td style="text-align:right"><strong>236 / 326</strong></td>
+  <td style="text-align:right">-</td>
+  <td style="text-align:right">309 / 713</td>
+  <td style="text-align:right">-</td>
+</tr>
+</tbody>
+</table></div>
+<p>&quot;From the memory&quot; is <code>recent</code>, which has only what the node still holds: here all, else the last seconds or minutes. &quot;From the
+table&quot; is <code>read</code>: files, and what is not published. It opens the metadata of the table first. After a compaction it took
+7.6 and 12.4 ms: one large file in place of many small ones, so more is read for a key. Not measured on S3 here.</p>
+<h2 id="rust-questdb-14">A mirror</h2>
+<p>The 100 newest rows of each of the 5,000 keys in the memory of the client. QuestDB has nothing like it.</p>
+<div class="units" id="rust-questdb-units-12">Latency in milliseconds (ms), median / 99th percentile (p50 / p99). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-12">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">p50 / p99</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>One row, from the producer until the mirror has it</td>
+  <td style="text-align:right">0.12 / 0.19 ms</td>
+</tr>
+<tr>
+  <td>Age of the newest rows, with a million rows per second in batches of 10 ms</td>
+  <td style="text-align:right">3.1 / 13.4 ms</td>
+</tr>
+<tr>
+  <td>Rows of a key, out of the mirror</td>
+  <td style="text-align:right">0.014 / 0.033 ms</td>
+</tr>
+<tr>
+  <td>Last row of every key, out of the mirror</td>
+  <td style="text-align:right">0.09 / 1.9 ms</td>
+</tr>
+</tbody>
+</table></div>
+<p>Before this run a mirror cut each batch into pieces, one per key, and was 2.7 <strong>seconds</strong> behind under that load.</p>
+<h2 id="rust-questdb-15">A batch every 1, 10, 100 or 1,000 ms</h2>
+<p>One producer that gives away at the end of each window what came in it. Milliseconds from the end of the window, p50 / p99. The
+oldest row has waited for the window as well. &quot;Seen&quot;: a subscriber of Ticklake has the rows, or a client that asks QuestDB for
+its newest time every millisecond finds them. Ticklake: the median of 3 runs; QuestDB: one.</p>
+<div class="units" id="rust-questdb-units-13">Latency in milliseconds (ms), median / 99th percentile (p50 / p99). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-13">
+<thead>
+<tr>
+  <th>Rows per second</th>
+  <th>Window</th>
+  <th style="text-align:right">Ticklake accepted</th>
+  <th style="text-align:right">Ticklake seen</th>
+  <th style="text-align:right">QuestDB accepted</th>
+  <th style="text-align:right">QuestDB seen</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>100,000</td>
+  <td>1 ms</td>
+  <td style="text-align:right">0.22 / 0.29</td>
+  <td style="text-align:right"><strong>0.26 / 0.34</strong></td>
+  <td style="text-align:right">0.32 / 9.97</td>
+  <td style="text-align:right">2.13 / 17.3</td>
+</tr>
+<tr>
+  <td></td>
+  <td>10 ms</td>
+  <td style="text-align:right">0.57 / 0.93</td>
+  <td style="text-align:right"><strong>0.67 / 1.04</strong></td>
+  <td style="text-align:right">0.40 / 3.06</td>
+  <td style="text-align:right">1.91 / 12.3</td>
+</tr>
+<tr>
+  <td></td>
+  <td>100 ms</td>
+  <td style="text-align:right">2.81 / 4.09</td>
+  <td style="text-align:right"><strong>3.18 / 4.46</strong></td>
+  <td style="text-align:right">1.48 / 4.85</td>
+  <td style="text-align:right">3.39 / 10.8</td>
+</tr>
+<tr>
+  <td></td>
+  <td>1 s</td>
+  <td style="text-align:right">17.1 / 17.6</td>
+  <td style="text-align:right">20.4 / 22.6</td>
+  <td style="text-align:right">9.54 / 10.7</td>
+  <td style="text-align:right"><strong>12.8 / 13.7</strong></td>
+</tr>
+<tr>
+  <td>1,000,000</td>
+  <td>1 ms</td>
+  <td style="text-align:right">0.44 / 5.98</td>
+  <td style="text-align:right"><strong>0.51 / 6.21</strong></td>
+  <td style="text-align:right">0.32 / 28.7</td>
+  <td style="text-align:right">1.60 / 32.7</td>
+</tr>
+<tr>
+  <td></td>
+  <td>10 ms</td>
+  <td style="text-align:right">2.00 / 5.18</td>
+  <td style="text-align:right"><strong>2.32 / 5.90</strong></td>
+  <td style="text-align:right">1.08 / 3.14</td>
+  <td style="text-align:right">2.32 / 5.80</td>
+</tr>
+<tr>
+  <td></td>
+  <td>100 ms</td>
+  <td style="text-align:right">16.2 / 30.4</td>
+  <td style="text-align:right">20.3 / 36.9</td>
+  <td style="text-align:right">9.03 / 12.1</td>
+  <td style="text-align:right"><strong>11.6 / 14.6</strong></td>
+</tr>
+<tr>
+  <td></td>
+  <td>1 s</td>
+  <td style="text-align:right">174 / 185</td>
+  <td style="text-align:right">244 / 250</td>
+  <td style="text-align:right">89 / 98</td>
+  <td style="text-align:right"><strong>103 / 112</strong></td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>Up to a million rows per second a window of 1 ms is enough, and a longer one only makes rows older. What it saves is CPU
+of the node: at 100,000 rows per second 1.6 s per million rows with 1 ms, 0.73 with 10 ms, 0.48 with 100 ms.</li>
+<li>For the greatest speed batches of 10,000 to 50,000 rows are best. Of 200,000 they are no faster.</li>
+<li>QuestDB uses about 6 of the 8 cores as soon as rows come, also without anybody who asks, and half a core when nothing happens.
+A node uses 0.07 cores for 100,000 rows per second in windows of 10 ms, and none when nothing happens.</li>
+<li>In its durable mode QuestDB does not keep up with 100,000 rows per second in windows of 10 ms here. With 100 ms it answers
+in 68 ms.</li>
+</ul>
+<h2 id="rust-questdb-16">Publishing to S3, and how often</h2>
+<p>S3 Express in the same zone, against the disk. 20 s with 4 producers and batches of 50,000; one run each. &quot;Seen&quot; is with one
+producer of a million rows per second and windows of 10 ms.</p>
+<div class="units" id="rust-questdb-units-14">Accepted and durable throughput in M rows/s. Higher is better. Latency in milliseconds (ms), median / 99th percentile (p50 / p99). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-14">
+<thead>
+<tr>
+  <th>Publish after</th>
+  <th></th>
+  <th style="text-align:right">Accepted</th>
+  <th style="text-align:right">Durable</th>
+  <th style="text-align:right">Seen, p50 / p99</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>250 ms or 64 MB</td>
+  <td>disk</td>
+  <td style="text-align:right">6.69</td>
+  <td style="text-align:right">6.59</td>
+  <td style="text-align:right">2.4 / 5.8</td>
+</tr>
+<tr>
+  <td></td>
+  <td>S3</td>
+  <td style="text-align:right">6.26</td>
+  <td style="text-align:right">6.17</td>
+  <td style="text-align:right">2.4 / 6.0</td>
+</tr>
+<tr>
+  <td>1 s or 64 MB (the default)</td>
+  <td>disk</td>
+  <td style="text-align:right">6.61</td>
+  <td style="text-align:right">6.30</td>
+  <td style="text-align:right">2.4 / 15.5</td>
+</tr>
+<tr>
+  <td></td>
+  <td>S3</td>
+  <td style="text-align:right">6.34</td>
+  <td style="text-align:right">6.07</td>
+  <td style="text-align:right">2.4 / 11.8</td>
+</tr>
+<tr>
+  <td>5 s or 512 MB</td>
+  <td>disk</td>
+  <td style="text-align:right">6.44</td>
+  <td style="text-align:right">5.28</td>
+  <td style="text-align:right">2.5 / 12.0</td>
+</tr>
+<tr>
+  <td></td>
+  <td>S3</td>
+  <td style="text-align:right">6.18</td>
+  <td style="text-align:right">5.14</td>
+  <td style="text-align:right">2.5 / 70.4</td>
+</tr>
+<tr>
+  <td>15 s or 2 GB</td>
+  <td>disk</td>
+  <td style="text-align:right">4.24</td>
+  <td style="text-align:right">2.69</td>
+  <td style="text-align:right">-</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>S3 costs 3 to 6% of the speed, and nothing of the usual latency.</li>
+<li>To publish less often is worse: there is more to do at once, and live rows wait for a core meanwhile. 250 ms is as fast as 1 s,
+but makes four times as many files and requests.</li>
+<li>15 s on S3 was not measured: the time of the run was over.</li>
+</ul>
+<h2 id="rust-questdb-17">What this found</h2>
+<ul>
+<li><strong>Memory was not shared between tables.</strong> A node could only drop published rows of the table that was being written. Once
+other tables had filled its memory, that table published each batch by itself: 0.5 M rows/s in place of 12 with few keys,
+and 0.02 in place of 1.1 with wide rows. Now the oldest published rows of any table leave.</li>
+<li><strong>Too many rows make a producer wait for long at once.</strong> When the memory is full of rows that are not published, the next batch
+waits until all of them are. In the run of 10 keys a write waited for about 12 s. Mended since.</li>
+<li><strong>A producer has one batch on its way.</strong> This is what remains between 1 and 10 M rows/s with batches of 100.</li>
+</ul>
+<p>Not measured: producers and servers on machines of their own, several nodes, S3 Standard, a faster disk for QuestDB, and
+QuestDB with its table on object storage, which is in its Enterprise version only.</p>
+</div></div></section>
+<section class="study" id="parallel-ingestion" hidden>
+    <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
+    <h1>Parallel ingestion on S3</h1><p>1 to 16 workers on AWS EC2 with S3 Express. Compare shared keys, disjoint keys, trading days and task sizes.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-dask/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-dask">Browse benchmark code ↗</a></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#parallel-ingestion-1">Bulk writes from parallel workers</a><a href="#parallel-ingestion-2">What this found</a></aside><div class="paper"><h2 id="parallel-ingestion-1">Bulk writes from parallel workers</h2>
+<p>1 to 16 workers on AWS EC2 instances of type m8i.xlarge (4 vCPU, 16 GiB), and the table on S3 Express in the same zone.
+<strong>Every worker makes 100 million ticks</strong> (key, time, price, size, exchange: 36 bytes each) and stages them, so 16 workers write 1.6
+billion rows. Then one process publishes the files of all in one commit. The time is from the start of the first worker to the end
+of the commit, and includes making the rows (3 s of one core for each 100 million). One run each. After each run a count found every
+row once.</p>
+<div class="units" id="parallel-ingestion-units-0">Throughput in millions of rows per second (M rows/s). Higher is better.</div><div class="sheet" tabindex="0"><table aria-describedby="parallel-ingestion-units-0">
+<thead>
+<tr>
+  <th style="text-align:right">Workers</th>
+  <th style="text-align:right">Same day, own keys (M rows/s)</th>
+  <th style="text-align:right">Same day, same keys (M rows/s)</th>
+  <th style="text-align:right">A day each (M rows/s)</th>
+  <th style="text-align:right">Same day, 16 tasks per worker (M rows/s)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">7.7</td>
+  <td style="text-align:right">8.1</td>
+  <td style="text-align:right">7.8</td>
+  <td style="text-align:right">11.1</td>
+</tr>
+<tr>
+  <td style="text-align:right">2</td>
+  <td style="text-align:right">15.5</td>
+  <td style="text-align:right">15.9</td>
+  <td style="text-align:right">15.7</td>
+  <td style="text-align:right">21.5</td>
+</tr>
+<tr>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">27.9</td>
+  <td style="text-align:right">29.8</td>
+  <td style="text-align:right">30.4</td>
+  <td style="text-align:right">37.2</td>
+</tr>
+<tr>
+  <td style="text-align:right">8</td>
+  <td style="text-align:right">56.2</td>
+  <td style="text-align:right">60.7</td>
+  <td style="text-align:right">59.2</td>
+  <td style="text-align:right">72.6</td>
+</tr>
+<tr>
+  <td style="text-align:right">16</td>
+  <td style="text-align:right"><strong>112.9</strong></td>
+  <td style="text-align:right"><strong>119.4</strong></td>
+  <td style="text-align:right"><strong>117.4</strong></td>
+  <td style="text-align:right"><strong>133.1</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>Million rows per second. For 16 workers that is 12 to 14 s.</p>
+<ul>
+<li><strong>The speed grows with the machines</strong>, also if all write the same partition. They share nothing until the commit, which takes 0.2 s,
+and 2 s for 256 tasks with 1.3 million new keys.</li>
+<li><strong>Several tasks at once use a worker better than one large one</strong>: 4 at a time on 4 cores. With 2 GB for each, a worker used 2 GB in
+all, and with one task of 6 GB it used 6.</li>
+<li><strong>How the rows are divided matters for reads.</strong> To read all rows of one key took 140 ms if one worker had the key (20,000 rows in one
+file), and 314 ms if all 16 had it (319,000 rows in 16 of the files), before any compaction.</li>
+</ul>
+<h2 id="parallel-ingestion-2">What this found</h2>
+<p>Each worker added its new keys to the list of series by itself. That was no problem for 16 tasks, but 256 of them came in each
+other's way: 16 workers reached 81.7 million rows per second, and not 133.1, and left 6,900 objects behind and not 530. Now a worker
+only writes its keys to a file, and <code>publish</code> adds all of them at once.</p>
+<p>Not measured: more than 16 workers, S3 Standard, larger machines, tables with unique rows, and sources that must be read and decoded
+first.</p>
+</div></div></section>
+<section class="study" id="rust-matrix" hidden>
+    <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
+    <h1>Matrix scans and batches</h1><p>Batched scan_matrix in memory and earlier rolling window tests on S3 Express. Compare overlap, prefetch latency and full scans.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-matrix/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-matrix">Browse benchmark code ↗</a></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#rust-matrix-1">Matrices in Rust: results</a><a href="#rust-matrix-2">5,000 dates x 34,000 series x 10 fields (13.6 GB), AWS EC2 m8i.xlarge (4 vCPU, 16 GiB), in-memory object store</a><a href="#rust-matrix-3">1,250 dates x 34,000 series x 10 fields (3.4 GB), Jupyter host m6i.2xlarge (8 vCPU)</a><a href="#rust-matrix-4">scan_matrix in batches, and the windows that it replaced</a><a href="#rust-matrix-5">What made the difference</a></aside><div class="paper"><h2 id="rust-matrix-1">Matrices in Rust: results</h2>
+<p><code>run.sh</code>. Each series lives over 10 to 90% of
+the dates and 2% of its values are missing, so about half of the cells have a value. &quot;Random&quot; values are doubles
+that nothing compresses. &quot;Prices&quot; are <code>decimal(18, 2)</code> that move by cents. Rates count all cells as float64, with
+the empty ones. Zstd level 1, partitions by year, one write for each 270 dates, one file or more for each write
+and year.</p>
+<h2 id="rust-matrix-2">5,000 dates x 34,000 series x 10 fields (13.6 GB), AWS EC2 m8i.xlarge (4 vCPU, 16 GiB), in-memory object store</h2>
+<div class="units" id="rust-matrix-units-0">Elapsed time in seconds (s). Lower is better. Smaller stored size in GB is better for equal data.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-matrix-units-0">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">Random, 4 cores</th>
+  <th style="text-align:right">Prices, 4 cores</th>
+  <th style="text-align:right">Random, 1 core</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Write</td>
+  <td style="text-align:right">13.6 s</td>
+  <td style="text-align:right">13.4 s</td>
+  <td style="text-align:right">24.9 s</td>
+</tr>
+<tr>
+  <td>Read, one whole field at a time</td>
+  <td style="text-align:right">7.8 s</td>
+  <td style="text-align:right">5.5 s</td>
+  <td style="text-align:right">19.6 s</td>
+</tr>
+<tr>
+  <td>Earlier <code>scan_window</code> API, all fields, 4,751 windows of 250 dates</td>
+  <td style="text-align:right">11.1 s</td>
+  <td style="text-align:right">8.2 s</td>
+  <td style="text-align:right">23.5 s</td>
+</tr>
+<tr>
+  <td>Read 50 series, all fields</td>
+  <td style="text-align:right">1.1 s</td>
+  <td style="text-align:right">0.7 s</td>
+  <td style="text-align:right">3.2 s</td>
+</tr>
+<tr>
+  <td>Stored</td>
+  <td style="text-align:right">6.34 GB</td>
+  <td style="text-align:right">0.99 GB</td>
+  <td style="text-align:right">6.34 GB</td>
+</tr>
+</tbody>
+</table></div>
+<p>The columns for the series and the date take 7.3 MB of the 6.34 GB (0.1%).</p>
+<p><strong>On the disk of that machine</strong> the write took 61 s and the reads of whole fields 47 s, with 1 or 4 cores alike:
+about 125 MB/s, which is the disk and not the code.</p>
+<h2 id="rust-matrix-3">1,250 dates x 34,000 series x 10 fields (3.4 GB), Jupyter host m6i.2xlarge (8 vCPU)</h2>
+<div class="units" id="rust-matrix-units-1">Elapsed time in seconds (s). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-matrix-units-1">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">Memory, random</th>
+  <th style="text-align:right">S3 Express, random</th>
+  <th style="text-align:right">S3 Express, prices</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Write, with the commit</td>
+  <td style="text-align:right">3.3 s</td>
+  <td style="text-align:right">6.8 s</td>
+  <td style="text-align:right">5.5 s</td>
+</tr>
+<tr>
+  <td>Read, one whole field at a time</td>
+  <td style="text-align:right">1.8 s</td>
+  <td style="text-align:right">3.0 s</td>
+  <td style="text-align:right">1.9 s</td>
+</tr>
+<tr>
+  <td>Earlier <code>scan_window</code> API, all fields</td>
+  <td style="text-align:right">2.9 s</td>
+  <td style="text-align:right">3.6 s</td>
+  <td style="text-align:right">2.4 s</td>
+</tr>
+<tr>
+  <td>Read 50 series, all fields</td>
+  <td style="text-align:right">0.3 s</td>
+  <td style="text-align:right">1.1 s</td>
+  <td style="text-align:right">0.6 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>The run with prices on S3 compared every value with what was written.</p>
+<h2 id="rust-matrix-4"><code>scan_matrix</code> in batches, and the windows that it replaced</h2>
+<p>1,250 dates x 34,000 series x 10 fields (3.4 GB) of random values, m6i.2xlarge (8 vCPU), in-memory object store. Middle of three
+runs, by <code>matrix_speed</code> in the test <code>all</code> of <code>ticklake-table</code>.</p>
+<div class="units" id="rust-matrix-units-2">Elapsed time in seconds (s). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-matrix-units-2">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">All dates</th>
+  <th style="text-align:right">The first batch</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Before: <code>scan_window</code>, 1,001 windows of 250 dates</td>
+  <td style="text-align:right">2.8 s</td>
+  <td style="text-align:right"></td>
+</tr>
+<tr>
+  <td><code>scan_matrix</code>, batches of 1 GiB (4 of them)</td>
+  <td style="text-align:right"><strong>2.3 s</strong></td>
+  <td style="text-align:right">0.5 s</td>
+</tr>
+<tr>
+  <td>The same, and each begins with 249 dates of the one before</td>
+  <td style="text-align:right">2.6 s</td>
+  <td style="text-align:right">0.5 s</td>
+</tr>
+<tr>
+  <td>Batches of 250 dates (5), and 249 before them</td>
+  <td style="text-align:right">3.5 s</td>
+  <td style="text-align:right">0.4 s</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>The windows looked at every value to find out which series they had. <code>scan_matrix</code> has the same columns in each batch.</li>
+<li>249 dates more in three batches are 2 GB that are copied from the batch before, which took 0.3 s. They are not decoded again.</li>
+<li>Batches with a fixed number of dates do not end where files do. Files with dates in two batches are decoded twice.</li>
+</ul>
+<h2 id="rust-matrix-5">What made the difference</h2>
+<div class="units" id="rust-matrix-units-3">Elapsed time in seconds (s). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-matrix-units-3">
+<thead>
+<tr>
+  <th>Change</th>
+  <th style="text-align:right">Before</th>
+  <th style="text-align:right">After</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Encode row groups on all cores, and not files; no dictionary for values that are mostly different (and no MD5 of each file in the store of the measurement)</td>
+  <td style="text-align:right">write 9.8 s</td>
+  <td style="text-align:right">3.4 s</td>
+</tr>
+<tr>
+  <td>Clear the grids on all cores</td>
+  <td style="text-align:right">read 2.7 s, scan 4.1 s</td>
+  <td style="text-align:right">1.8 s, 2.9 s</td>
+</tr>
+</tbody>
+</table></div>
+</div></div></section>
+<section class="study" id="rust-bars" hidden>
+    <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
+    <h1>Bar expressions</h1><p>Single-core aggregation of four million ticks, including weighted prices and custom arithmetic. Network and storage excluded.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-bars/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-bars">Browse benchmark code ↗</a></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#rust-bars-1">Folding rows into bars</a></aside><div class="paper"><h2 id="rust-bars-1">Folding rows into bars</h2>
+<p>m6i.2xlarge (8 vCPU), one core. 4 million ticks of 5,000 keys in batches of 10,000 go into bars of a second, as a node
+does it with each batch that it accepted. Only the folding is measured, without network, log or store. Middle of three runs:</p>
+<pre><code class="language-bash">cargo test --release --workspace --test all bar_speed -- --ignored --nocapture
+</code></pre>
+<div class="units" id="rust-bars-units-0">Throughput in millions of rows per second (M rows/s). Higher is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-bars-units-0">
+<thead>
+<tr>
+  <th>Fields</th>
+  <th style="text-align:right">Before expressions (M rows/s)</th>
+  <th style="text-align:right">With expressions (M rows/s)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>open, high, low, close, volume, count</td>
+  <td style="text-align:right">11.5 M rows/s</td>
+  <td style="text-align:right"><strong>14.5 M rows/s</strong></td>
+</tr>
+<tr>
+  <td>and the weighted mean</td>
+  <td style="text-align:right">10.6</td>
+  <td style="text-align:right">13.6</td>
+</tr>
+<tr>
+  <td>and <code>(price * size).sum()</code></td>
+  <td style="text-align:right"></td>
+  <td style="text-align:right">13.3</td>
+</tr>
+<tr>
+  <td>and <code>price.max() - price.min()</code></td>
+  <td style="text-align:right"></td>
+  <td style="text-align:right">14.4</td>
+</tr>
+<tr>
+  <td>and <code>price.mean()</code> and <code>price.std()</code></td>
+  <td style="text-align:right"></td>
+  <td style="text-align:right">12.9</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>A definition becomes a program first, in which each column, expression and aggregation is there once. <code>max - min</code> has nothing new
+to compute for a row.</li>
+<li>There is one loop for each kind of aggregation, and before every row asked which one it was. Columns of doubles without nulls are
+not copied any more.</li>
+<li>The same ticks in a read, where they are not sorted by key, take 1.1 M rows/s on one core, before and after. Files are sorted by
+key, so this is the worst case.</li>
+</ul>
+<p>Not measured: folding on several cores, and a whole cluster since this change.</p>
+</div></div></section>
+<section class="study" id="matrixwrite" hidden>
+    <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
+    <h1>Icechunk and Parquet layouts</h1><p>Historical Python experiment on local disk. System B used Icechunk and Zarr. These are prototype layouts, not the current Rust engine.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/matrixwrite/RESULTS.md">Original report ↗</a><span>Historical study · scripts not retained</span></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#matrixwrite-1">Dense backtest matrices: write and read-back cost, Ticklake layout vs System B</a><a href="#matrixwrite-2">Setup</a><a href="#matrixwrite-3">Results (full2 run, median of 3 runs; t1 = 1 thread, t4 = 4 threads)</a><a href="#matrixwrite-4">Write</a><a href="#matrixwrite-5">Read-back (full matrix of every variable, one variable per read)</a><a href="#matrixwrite-6">Observations</a><a href="#matrixwrite-7">Issues found during the run</a><a href="#matrixwrite-8">Not done</a></aside><div class="paper"><h2 id="matrixwrite-1">Dense backtest matrices: write and read-back cost, Ticklake layout vs System B</h2>
+<p>Aligned field tables per 270-date partition, sorted by (quote, date) inside a partition; only the first field file
+stores quote and date. Code:
+<code>common.py</code> (synthetic data, timers), <code>variants.py</code> (writers and readers), <code>bench.py</code> (one measured process),
+<code>vm_run.sh</code> (VM driver), <code>build_src.py</code> and <code>launch.sh</code> (upload and instance launch), <code>aggregate.py</code> (medians, tables).
+Raw records: <code>results.json</code>. VM logs: <code>logs/full2-*.log</code> (the reported run). <code>logs/superseded-sparse-bug/</code> holds the
+first full run, which had a sparse-index bug (see &quot;Issues found&quot;); it is not used here.</p>
+<h2 id="matrixwrite-2">Setup</h2>
+<ul>
+<li>AWS EC2, region <code>us-east-2</code>, one <code>m8i.xlarge</code> VM per variant (4 vCPU, 16 GiB, kernel
+7.0.0-1018-aws), 150 GB local disk, no S3. Software environment <code>py314</code>
+(Python 3.14.5); the benchmark venv on the VM has numpy 2.5.5, pyarrow 26.0.1, zarr 3.4.2, icechunk 2.3.1.</li>
+<li>Data: 5,000 dates x 34,000 quotes, 10 dense float64 variables (<code>v0..v9</code>) and one sparse variable (<code>w</code>), C-order
+in memory, seeded (<code>SEED = 20261213</code>), generated one 270-date partition and one variable at a time, so the whole
+dataset (15.2 GB raw) never sits in RAM. Each quote lives over one contiguous interval of 10-90% of the dates at a
+random start, with 2% random NaNs inside its life. Non-NaN density: 83.17M of 170M cells (49.0%) for every dense variable.
+The sparse variable <code>w</code> has 500 non-NaN quotes per date (2.5M cells), and its index membership changes by 50 quotes
+per calendar month (a fixed 500-quote set otherwise).</li>
+<li>Partitions: 19 partitions of 270 dates (the last one has 80 dates).</li>
+<li>Variants: <code>A</code> System B through its own code (one transaction, one <code>upsert</code> per partition, publish);
+<code>B</code> Ticklake aligned from a C-order source (<code>ravel(order=&quot;F&quot;)</code> copy, NaN to Arrow null, zstd Parquet);
+<code>BF</code> the same from F-ordered blocks (<code>asfortranarray</code> before the timed window, reported separately);
+<code>C</code> semi-dense aligned (per partition, the dense group keeps the quotes with any non-NaN value in the partition,
+and the sparse group keeps its own quote set); <code>DLOOP</code> quote-by-quote long tables, Python loop over the columns;
+<code>DVEC</code> the same with <code>np.nonzero</code> over the transposed block. Variant <code>E</code> (Rust, arrow-rs) was not attempted.</li>
+<li>Threads: 1 thread = <code>taskset -c 0</code> plus <code>pyarrow.set_cpu_count(1)</code> and <code>set_io_thread_count(1)</code>, and System B's
+<code>IoConfig(threads=1, write_threads=1, load_threads=1, async_concurrency=1)</code>; 4 threads = all four CPUs with the same
+settings at 4. NumPy's own BLAS/threads are not involved (no BLAS calls in these paths).</li>
+<li>Protocol: each measured step is a fresh process. Each variant was run 3 times at each thread count (write, then read
+in the same VM). Medians are reported. Before every read the page cache was dropped (<code>drop_caches</code> succeeded in all
+read runs; the VM runs as root). <code>os.sync()</code> is inside the write time for every variant.</li>
+<li>Timing: &quot;wall&quot; is the sum of the timed windows. Data generation, digests and the expected-digest file are outside the
+windows. The transposition in <code>B</code> sits inside the write window and is also reported as its own component. The
+<code>asfortranarray</code> in <code>BF</code> is outside the windows (as the brief asks) and is reported alone.</li>
+<li>Peak RSS: <code>VmHWM</code> is reset (<code>/proc/self/clear_refs</code>) at the start of each window and the maximum over the windows is
+kept. The synthetic partition (about 0.8 GB) is alive during every write, and the output matrix (1.36 GB per variable) is
+alive during every read, so these are included. Base RSS at the start of the windows is in <code>results.json</code> (<code>base_rss_mb</code>).</li>
+<li>Exactness: during the write run each variable's full float64 matrix is hashed (SHA-256 of the bytes, NaN positions
+included) and stored. Every read rebuilds the full matrix of one variable and compares its hash. <code>B</code> also checks the
+quote and date columns of every partition against the axes (outside the timer). <code>A</code> is checked the same way and also
+compares the returned axes.</li>
+</ul>
+<h2 id="matrixwrite-3">Results (full2 run, median of 3 runs; <code>t1</code> = 1 thread, <code>t4</code> = 4 threads)</h2>
+<h3 id="matrixwrite-4">Write</h3>
+<div class="units" id="matrixwrite-units-0">Lower is better for elapsed seconds (s), peak memory (MB) and storage (GB).</div><div class="sheet" tabindex="0"><table aria-describedby="matrixwrite-units-0">
+<thead>
+<tr>
+  <th>variant</th>
+  <th style="text-align:right">threads</th>
+  <th style="text-align:right">wall s</th>
+  <th>components inside the wall (s)</th>
+  <th style="text-align:right">peak RSS MB</th>
+  <th style="text-align:right">bytes on disk</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>A System B</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">32.3</td>
+  <td>upsert 20.9, sync 11.3, publish 0.2</td>
+  <td style="text-align:right">1805</td>
+  <td style="text-align:right">7.45 GB</td>
+</tr>
+<tr>
+  <td>A System B</td>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">30.7</td>
+  <td>upsert 20.1, sync 10.4, publish 0.2</td>
+  <td style="text-align:right">2803</td>
+  <td style="text-align:right">7.45 GB</td>
+</tr>
+<tr>
+  <td>B aligned, C-order</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">48.0</td>
+  <td>write 43.0 (of which transpose 5.3), sync 4.9</td>
+  <td style="text-align:right">1172</td>
+  <td style="text-align:right">6.88 GB</td>
+</tr>
+<tr>
+  <td>B aligned, C-order</td>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">50.7</td>
+  <td>write 42.5 (transpose 5.2), sync 7.9</td>
+  <td style="text-align:right">1173</td>
+  <td style="text-align:right">6.88 GB</td>
+</tr>
+<tr>
+  <td>BF aligned, F-order</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">44.6</td>
+  <td>write 37.7, sync 7.0 (asfortranarray 5.4, outside the wall)</td>
+  <td style="text-align:right">1110</td>
+  <td style="text-align:right">6.88 GB</td>
+</tr>
+<tr>
+  <td>BF aligned, F-order</td>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">45.2</td>
+  <td>write 37.6, sync 7.6 (asfortranarray 5.4, outside the wall)</td>
+  <td style="text-align:right">1112</td>
+  <td style="text-align:right">6.88 GB</td>
+</tr>
+<tr>
+  <td>C semi-dense</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">39.4</td>
+  <td>write 29.5 (transpose 3.4), select 0.9, sync 9.0</td>
+  <td style="text-align:right">1104</td>
+  <td style="text-align:right">6.72 GB</td>
+</tr>
+<tr>
+  <td>C semi-dense</td>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">37.8</td>
+  <td>write 29.4 (transpose 3.3), select 0.9, sync 7.6</td>
+  <td style="text-align:right">1104</td>
+  <td style="text-align:right">6.72 GB</td>
+</tr>
+<tr>
+  <td>DLOOP quote loop</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">72.4</td>
+  <td>write 66.5 (loop 24.7, assemble 8.1), sync 5.6</td>
+  <td style="text-align:right">1339</td>
+  <td style="text-align:right">6.85 GB</td>
+</tr>
+<tr>
+  <td>DLOOP quote loop</td>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">72.6</td>
+  <td>write 66.0 (loop 24.6, assemble 8.0), sync 7.0</td>
+  <td style="text-align:right">1335</td>
+  <td style="text-align:right">6.85 GB</td>
+</tr>
+<tr>
+  <td>DVEC vectorised</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">58.1</td>
+  <td>write 49.7 (nonzero 7.1, gather 10.4, assemble 0.1), sync 8.5</td>
+  <td style="text-align:right">1277</td>
+  <td style="text-align:right">6.85 GB</td>
+</tr>
+<tr>
+  <td>DVEC vectorised</td>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">57.4</td>
+  <td>write 50.0 (nonzero 7.1, gather 10.5, assemble 0.1), sync 7.4</td>
+  <td style="text-align:right">1278</td>
+  <td style="text-align:right">6.85 GB</td>
+</tr>
+</tbody>
+</table></div>
+<p>Raw float64 size of the 11 matrices: 15.2 GB. Non-NaN values only, compressed: 6.7 to 7.5 GB.</p>
+<h3 id="matrixwrite-5">Read-back (full matrix of every variable, one variable per read)</h3>
+<div class="units" id="matrixwrite-units-1">Lower is better for elapsed seconds (s), peak memory (MB) and storage (GB). Verification should pass for all fields.</div><div class="sheet" tabindex="0"><table aria-describedby="matrixwrite-units-1">
+<thead>
+<tr>
+  <th>variant</th>
+  <th style="text-align:right">threads</th>
+  <th style="text-align:right">total s (11 variables)</th>
+  <th style="text-align:right">of which pivot / scatter s</th>
+  <th style="text-align:right">peak RSS MB</th>
+  <th style="text-align:center">verified</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>A System B reader</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">43.6</td>
+  <td style="text-align:right">none (reader returns the matrix)</td>
+  <td style="text-align:right">1554</td>
+  <td style="text-align:center">yes, 11/11</td>
+</tr>
+<tr>
+  <td>A System B reader</td>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">42.8</td>
+  <td style="text-align:right">none</td>
+  <td style="text-align:right">1818</td>
+  <td style="text-align:center">yes, 11/11</td>
+</tr>
+<tr>
+  <td>B aligned: reshape(Q, n).T</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">45.5</td>
+  <td style="text-align:right">5.8 (reshape and transposing copy)</td>
+  <td style="text-align:right">2085</td>
+  <td style="text-align:center">yes, 11/11</td>
+</tr>
+<tr>
+  <td>B aligned</td>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">45.3</td>
+  <td style="text-align:right">5.8</td>
+  <td style="text-align:right">2207</td>
+  <td style="text-align:center">yes, 11/11</td>
+</tr>
+<tr>
+  <td>C semi-dense: place columns</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">41.9</td>
+  <td style="text-align:right">2.5 (column placement)</td>
+  <td style="text-align:right">2340</td>
+  <td style="text-align:center">yes, 11/11</td>
+</tr>
+<tr>
+  <td>C semi-dense</td>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">41.8</td>
+  <td style="text-align:right">2.5</td>
+  <td style="text-align:right">2384</td>
+  <td style="text-align:center">yes, 11/11</td>
+</tr>
+<tr>
+  <td>DLOOP: scatter (quote, date, value)</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">107.0</td>
+  <td style="text-align:right">71.1 (searchsorted and scatter)</td>
+  <td style="text-align:right">1979</td>
+  <td style="text-align:center">yes, 11/11</td>
+</tr>
+<tr>
+  <td>DLOOP</td>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">98.3</td>
+  <td style="text-align:right">67.6</td>
+  <td style="text-align:right">2038</td>
+  <td style="text-align:center">yes, 11/11</td>
+</tr>
+<tr>
+  <td>DVEC: scatter</td>
+  <td style="text-align:right">1</td>
+  <td style="text-align:right">84.3</td>
+  <td style="text-align:right">48.8</td>
+  <td style="text-align:right">1975</td>
+  <td style="text-align:center">yes, 11/11</td>
+</tr>
+<tr>
+  <td>DVEC</td>
+  <td style="text-align:right">4</td>
+  <td style="text-align:right">78.1</td>
+  <td style="text-align:right">47.8</td>
+  <td style="text-align:right">2040</td>
+  <td style="text-align:center">yes, 11/11</td>
+</tr>
+</tbody>
+</table></div>
+<p>Read time without the pivot (Parquet or icechunk read): A 43.6, B 39.7, C 39.4, DLOOP 35.9, DVEC 35.5 (1 thread).
+Per variable at 1 thread, first dense variable <code>v0</code> and sparse <code>w</code>: A 4.2 s and 1.6 s; B 4.7 s and 1.2 s; C 4.5 s and 0.2 s;
+DLOOP 10.4 s and 0.3 s; DVEC 8.4 s and 0.3 s.</p>
+<p>Byte-level notes: <code>B</code>, <code>BF</code> and the 2-D equivalent of <code>C</code> store the same non-null values; the bytes differ only through the
+codec (icechunk uses blosc lz4 with bitshuffle; Parquet uses zstd at the pyarrow default level).</p>
+<h2 id="matrixwrite-6">Observations</h2>
+<ol>
+<li><strong>Writing the aligned layout is not faster than System B's writer here.</strong> At one thread, System B writes in 32.3 s
+and Ticklake aligned in 48.0 s, for the same values. System B's files are 8% bigger (7.45 GB vs 6.88 GB), because it
+uses lz4 and Parquet uses zstd. The codec is not matched, so this is a difference of the whole stack, not of the layout.
+Inside the aligned writer, most of the cost is the Arrow conversion and zstd encoding of 1.36 GB per variable (write window minus transposition, about 38 s); this was not split further.</li>
+<li><strong>Transposition is a small cost, and the F-order path does not save it.</strong> The C-order to F-order copy costs about
+5.3 s for 11 variables (about 11% of the aligned write). <code>asfortranarray</code> on the same blocks costs 5.4 s. The F-order
+variant (<code>BF</code>) is 3.4 s faster than the C-order one at one thread, and the gap is the transposition moved outside the
+timed window. So a producer that can write F-order saves about 5 s per run, and nothing more.</li>
+<li><strong>Semi-dense keeps the layout and cuts the work roughly by the axis reduction.</strong> The dense group keeps 18,311 of 34,000
+quotes per partition on average (a quote's life of 10-90% of the dates leaves most quotes alive in a partition), and the
+sparse group keeps 1,100 (500 members plus 50 turnover a month over 13 months). Write is 29.5 s vs 43.0 s (write
+window, transposition included on both sides), read is 41.9 s vs 45.5 s, and the pivot falls from 5.8 s to 2.5 s. Bytes fall only 2%
+(6.72 GB vs 6.88 GB), because the all-null rows compress to almost nothing in Parquet. The sparse variable is read in
+0.2 s instead of 1.2 s.</li>
+<li><strong>Quote-by-quote is the slowest option on both sides.</strong> The Python loop costs 24.7 s and the assembly 8.1 s, so <code>DLOOP</code>
+writes in 72 s (1.5x the aligned writer). Reads take 107 s, of which 71 s is the scatter into the matrix (2.3x the
+aligned read). The vectorised <code>DVEC</code> removes the loop (the nonzero and gather together cost 17.6 s) and writes in 58 s; its
+read is still 84 s, because the scatter with <code>searchsorted</code> over 83M long rows dominates. The long tables are 0.4% smaller
+than the aligned files (6.85 GB vs 6.88 GB). Long files do not save much here: the same cells are stored, and the
+sorted quote and date columns are cheap to encode (not measured separately).</li>
+<li><strong>Reads: the aligned layout is a reshape plus one copy.</strong> <code>B</code> builds each matrix with one transposing copy (5.8 s for
+11 variables), and the storage reader (<code>A</code>) is the fastest read at one thread (43.6 s) with no pivot at all. The
+semi-dense layout gives the fastest aligned read.</li>
+<li><strong>Four threads changed nothing.</strong> Every write is within 6% of its one-thread time and the dense-scatter reads improve
+by 7-8%; <code>B</code> at four threads is slightly slower. The likely reason (not measured separately): the transposition, the NaN mask and the
+scatter are single-threaded NumPy, each Parquet file has one to three columns so pyarrow cannot encode in parallel,
+and System B writes one large chunk per batch array. The parallel path that would help is column-parallel encoding
+(one file per variable is already the case, so the next step would be several files written at once).</li>
+<li><strong>Memory.</strong> Every writer holds the 11 synthetic blocks of one partition (about 0.8 GB), which is why all write peaks are
+1.1 to 1.3 GB, except <code>A</code> (1.8 to 2.8 GB, the icechunk and zarr buffers). Every reader holds the 1.36 GB output matrix.
+Above that, <code>A</code> uses about 0.2 GB, <code>B</code> about 0.7 GB, <code>DLOOP</code> about 0.6 GB, and <code>C</code> about 1.0 GB. The extra in <code>C</code> is not
+explained (the allocation pattern and pyarrow's pool are candidates, not measured).</li>
+<li><strong>Run-to-run spread</strong> was small: write wall times vary by at most 3 s across the three runs, reads by at most 2 s.</li>
+</ol>
+<h2 id="matrixwrite-7">Issues found during the run</h2>
+<ul>
+<li>A sparse-index bug in the generator (<code>datetime64</code> cast of int64 day numbers, so each date was its own month) made the
+sparse membership churn daily, and inflated the semi-dense sparse axis to about 11,000 quotes. The dense data were not
+affected. The first full run (<code>logs/superseded-sparse-bug/</code>) was discarded and rerun after the fix. The fixed sparse
+axis is 1,100 quotes per partition. The fix also makes both sides of each turnover draw from the same pre-turnover state.</li>
+<li>The first pilot VM stalled after the upload (before the authentication fix), and was stopped. A second pilot failed on
+CRLF line endings in <code>vm_run.sh</code> (fixed). The third pilot passed and was used for the aggregator check.</li>
+<li>The run scripts first pointed at the scratchpad directory, which is no longer available; the upload directory was moved
+to a clean folder outside the repository.</li>
+</ul>
+<h2 id="matrixwrite-8">Not done</h2>
+<ul>
+<li>Variant <code>E</code> (Rust, arrow-rs) was optional and was not attempted.</li>
+<li>No S3, so the results are for local disk only (the page cache was dropped before reads).</li>
+<li>Only <code>pq.write_table</code> defaults were used (zstd default level, default row group size). Other codec settings or row group
+sizes would change the byte and timing results and were not tested.</li>
+<li>Synthetic data only, with the NaN pattern described above. Real backtests may have a different density and sparsity.</li>
+</ul>
+</div></div></section>
+<section class="study" id="rust-scan" hidden>
+    <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
+    <h1>Query CPU and memory</h1><p>10M and 40M rows. Compare Arrow reads, SQL, Polars and replay on a local directory.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-scan/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-scan">Browse benchmark code ↗</a></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#rust-scan-1">What a query costs, and whom</a></aside><div class="paper"><h2 id="rust-scan-1">What a query costs, and whom</h2>
+<p><code>scan.py</code> on the build server (8 cores, 30 GB, a <strong>local directory</strong> and not S3). Trades of 20 days and 5,000
+keys, and a node with 50,000 to 350,000 live rows. Each query ran once in a process of its own. A process that only imports
+Ticklake needs 97 MB.</p>
+<div class="units" id="rust-scan-units-0">Lower is better for elapsed seconds, memory in MB and node CPU seconds. M = million input rows.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-scan-units-0">
+<thead>
+<tr>
+  <th>Query</th>
+  <th>10 M rows</th>
+  <th></th>
+  <th>40 M rows</th>
+  <th></th>
+  <th>CPU of the node, 40 M</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>read into memory (<code>lake.read</code>)</td>
+  <td>0.76 s</td>
+  <td>521 MB</td>
+  <td>2.45 s</td>
+  <td>1,699 MB</td>
+  <td>0.09 s</td>
+</tr>
+<tr>
+  <td>group all, SQL</td>
+  <td>0.27 s</td>
+  <td>193 MB</td>
+  <td>0.50 s</td>
+  <td>239 MB</td>
+  <td>0.12 s</td>
+</tr>
+<tr>
+  <td>group all, Polars streaming</td>
+  <td>0.28 s</td>
+  <td>373 MB</td>
+  <td>0.53 s</td>
+  <td>925 MB</td>
+  <td>0.00 s</td>
+</tr>
+<tr>
+  <td>replay all</td>
+  <td>1.65 s</td>
+  <td>244 MB</td>
+  <td>6.71 s</td>
+  <td>568 MB</td>
+  <td>0.06 s</td>
+</tr>
+<tr>
+  <td>one key, SQL</td>
+  <td>0.22 s</td>
+  <td>168 MB</td>
+  <td>0.20 s</td>
+  <td>165 MB</td>
+  <td>0.02 s</td>
+</tr>
+<tr>
+  <td>one key, Polars</td>
+  <td>0.22 s</td>
+  <td>180 MB</td>
+  <td>0.22 s</td>
+  <td>220 MB</td>
+  <td>0.01 s</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>The node does next to nothing, whatever the query reads: it only gives the rows that it has not published. The numbers of
+its CPU have a grain of about 0.01 s and include the producer, which runs in the same process.</li>
+<li>SQL needs about the same memory for four times the data. A replay needs that of one day.</li>
+<li>Polars takes more for more data, but not because of Ticklake: its own <code>scan_parquet</code> of 5 and 20 files of 2 M rows took 310
+and 600 MB for the same query, and through Ticklake's kind of source 333 and 592 MB.</li>
+</ul>
+<p>Not measured: S3, where the time is mostly that of requests.</p>
+</div></div></section>
+<section class="study" id="rust-ingest" hidden>
+    <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
+    <h1>Live ingestion</h1><p>Producer, node and subscriber on one host. TCP and TLS over loopback.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-ingest/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-ingest">Browse benchmark code ↗</a></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#rust-ingest-1">Live rows in Rust: first numbers</a></aside><div class="paper"><h2 id="rust-ingest-1">Live rows in Rust: first numbers</h2>
+<p><code>cargo test --release -p ticklake --test cluster ingest_speed -- --ignored --nocapture</code>, on the Jupyter host
+(m6i.2xlarge, 8 vCPU). Producer, node and subscriber are in one process and talk over TCP and TLS on loopback. One producer
+sends one batch after another and waits for each. A row is an underlying, an option, a time and a number. With <code>TICKLAKE_LAKE</code>
+the same runs on S3.</p>
+<div class="units" id="rust-ingest-units-0">Higher is better for rows/s (M = million). Lower is better for latency in milliseconds (ms).</div><div class="sheet" tabindex="0"><table aria-describedby="rust-ingest-units-0">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">Directory</th>
+  <th style="text-align:right">S3 Express</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>1 row per batch, received</td>
+  <td style="text-align:right">10,300 rows/s</td>
+  <td style="text-align:right">11,300 rows/s</td>
+</tr>
+<tr>
+  <td>100 rows per batch, received</td>
+  <td style="text-align:right">382,000 rows/s</td>
+  <td style="text-align:right">364,000 rows/s</td>
+</tr>
+<tr>
+  <td>10,000 rows per batch, received</td>
+  <td style="text-align:right">1,159,000 rows/s</td>
+  <td style="text-align:right">1,140,000 rows/s</td>
+</tr>
+<tr>
+  <td>10,000 rows per batch, until all are in the store</td>
+  <td style="text-align:right">782,000 rows/s</td>
+  <td style="text-align:right">763,000 rows/s</td>
+</tr>
+<tr>
+  <td>A batch of 1 row (p50 / p99)</td>
+  <td style="text-align:right">0.10 / 0.14 ms</td>
+  <td style="text-align:right">0.09 / 0.13 ms</td>
+</tr>
+<tr>
+  <td>From a producer to a subscriber (p50 / p99)</td>
+  <td style="text-align:right">1.3 / 1.4 ms</td>
+  <td style="text-align:right">1.3 / 1.5 ms</td>
+</tr>
+<tr>
+  <td>Read one series of 40, 10 M rows in the table (p50)</td>
+  <td style="text-align:right">775 ms</td>
+  <td style="text-align:right">835 ms</td>
+</tr>
+</tbody>
+</table></div>
+<p>This is a baseline and not a result. What is known to cost: a producer has one batch on its way, the node looks for a series by going through all rows in its memory,
+and each batch is checked, converted and copied more than once. The read was measured before nodes left out rows that
+Iceberg has.</p>
+</div></div></section>
+<section class="study" id="memory" hidden>
+    <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
+    <h1>Node memory and keys</h1><p>How producer count and key count affect the live path on an eight-core host.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-ingest/MEMORY.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-ingest">Browse benchmark code ↗</a></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#memory-1">The live path with many keys</a></aside><div class="paper"><h2 id="memory-1">The live path with many keys</h2>
+<p><code>cargo run --release -p ticklake --example memory -- 5000 4</code>, on the build server (8 cores). Producers, node and
+receivers are in <strong>one process</strong> and talk over TCP and TLS on loopback, so they share the cores. A row is an option, its
+underlying, a time, a price and a size, 5,000 keys in no order. The lake is a local directory. One run each.</p>
+<div class="units" id="memory-units-0">Higher is better for rows/s (M = million). Lower is better for latency in milliseconds (ms).</div><div class="sheet" tabindex="0"><table aria-describedby="memory-units-0">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">Before</th>
+  <th style="text-align:right">After</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>A row from a producer to the node (p50 / p99)</td>
+  <td style="text-align:right">0.109 / 0.175 ms</td>
+  <td style="text-align:right">0.091 / 0.126 ms</td>
+</tr>
+<tr>
+  <td>A row from a producer to a receiver</td>
+  <td style="text-align:right">1.285 / 1.501 ms</td>
+  <td style="text-align:right">0.172 / 0.217 ms</td>
+</tr>
+<tr>
+  <td>1 producer, batches of 100 rows</td>
+  <td style="text-align:right">0.26 M rows/s</td>
+  <td style="text-align:right">0.97 M rows/s</td>
+</tr>
+<tr>
+  <td>1 producer, batches of 10,000</td>
+  <td style="text-align:right">0.51 M rows/s</td>
+  <td style="text-align:right">3.95 M rows/s</td>
+</tr>
+<tr>
+  <td>4 producers, batches of 10,000</td>
+  <td style="text-align:right">2.41 M rows/s</td>
+  <td style="text-align:right">5.41 M rows/s</td>
+</tr>
+<tr>
+  <td>The same, until all is in the store</td>
+  <td style="text-align:right">0.61 M rows/s</td>
+  <td style="text-align:right">4.68 M rows/s</td>
+</tr>
+<tr>
+  <td>1 producer and 4 receivers of everything: out</td>
+  <td style="text-align:right">1.63 M rows/s</td>
+  <td style="text-align:right">10.14 M rows/s</td>
+</tr>
+<tr>
+  <td>A segment of 1 M rows</td>
+  <td style="text-align:right">616 ms</td>
+  <td style="text-align:right">118 ms</td>
+</tr>
+</tbody>
+</table></div>
+<p>Before this there was no question to the memory alone. With 3.5 GB of rows in it (p50 / p99):</p>
+<div class="units" id="memory-units-1">Latency in milliseconds (ms), median / 99th percentile (p50 / p99). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="memory-units-1">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right"></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>The last row of one key</td>
+  <td style="text-align:right">0.14 / 0.20 ms</td>
+</tr>
+<tr>
+  <td>The last row of each of the 5,000 keys</td>
+  <td style="text-align:right">0.86 / 1.21 ms</td>
+</tr>
+<tr>
+  <td>All rows of one key in memory</td>
+  <td style="text-align:right">3.2 / 4.4 ms</td>
+</tr>
+</tbody>
+</table></div>
+<p>The segment &quot;before&quot; was timed in between, after its sort and its encoder had changed already; 461 of the 616 ms were the
+splitter of <code>iceberg-rust</code>, which makes a value for each row.</p>
+<p>What it was: a key built for every row, several times on its way. A timer of no time at all, which takes a millisecond.
+Sizes that counted the memory of a message once for each column, so a node thought that it was full.</p>
+<p>What limits it now: a producer has one batch on its way at a time. Producers and receivers were on
+the same cores.</p>
+</div></div></section>
+<section class="study" id="rust-transport" hidden>
+    <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
+    <h1>Transport latency</h1><p>TCP, TLS, ZeroMQ and QUIC between threads on one host.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-transport/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-transport">Browse benchmark code ↗</a></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#rust-transport-1">ZeroMQ and the transport of the nodes</a><a href="#rust-transport-2">Between two machines</a></aside><div class="paper"><h2 id="rust-transport-1">ZeroMQ and the transport of the nodes</h2>
+<p><code>cargo run --release</code> here, on the Jupyter host (8 vCPU), over loopback between threads of one process. The mean
+of two runs. libzmq as the crate <code>zmq</code> 0.10 builds it, which has no CURVE: so there is no encrypted ZeroMQ here. &quot;There and
+back&quot; is one message and an answer of 2 bytes, p50. &quot;TCP, 8 kB&quot; collects as many bytes for one call of the system as
+ZeroMQ does; &quot;TCP&quot; collects 256 kB, as a node does.</p>
+<div class="units" id="rust-transport-units-0">Higher is better for messages/s (M = million) and GB/s. Lower is better for round-trip time in microseconds (µs).</div><div class="sheet" tabindex="0"><table aria-describedby="rust-transport-units-0">
+<thead>
+<tr>
+  <th>Message</th>
+  <th></th>
+  <th style="text-align:right">ZeroMQ</th>
+  <th style="text-align:right">TCP, 8 kB</th>
+  <th style="text-align:right">TCP</th>
+  <th style="text-align:right">TCP with TLS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>200 B</td>
+  <td>messages/s</td>
+  <td style="text-align:right">1.4 M</td>
+  <td style="text-align:right">8.8 M</td>
+  <td style="text-align:right">14.3 M</td>
+  <td style="text-align:right">7.8 M</td>
+</tr>
+<tr>
+  <td></td>
+  <td>there and back</td>
+  <td style="text-align:right">48 µs</td>
+  <td style="text-align:right">28 µs</td>
+  <td style="text-align:right">31 µs</td>
+  <td style="text-align:right">34 µs</td>
+</tr>
+<tr>
+  <td>5 kB</td>
+  <td>GB/s</td>
+  <td style="text-align:right">1.05</td>
+  <td style="text-align:right">1.53</td>
+  <td style="text-align:right">6.17</td>
+  <td style="text-align:right">2.54</td>
+</tr>
+<tr>
+  <td></td>
+  <td>there and back</td>
+  <td style="text-align:right">49 µs</td>
+  <td style="text-align:right">29 µs</td>
+  <td style="text-align:right">29 µs</td>
+  <td style="text-align:right">35 µs</td>
+</tr>
+<tr>
+  <td>450 kB</td>
+  <td>GB/s</td>
+  <td style="text-align:right">3.73</td>
+  <td style="text-align:right">6.63</td>
+  <td style="text-align:right">7.64</td>
+  <td style="text-align:right">2.27</td>
+</tr>
+<tr>
+  <td></td>
+  <td>there and back</td>
+  <td style="text-align:right">144 µs</td>
+  <td style="text-align:right">82 µs</td>
+  <td style="text-align:right">87 µs</td>
+  <td style="text-align:right">191 µs</td>
+</tr>
+</tbody>
+</table></div>
+<p>One sender and four receivers of everything, all receivers together:</p>
+<div class="units" id="rust-transport-units-1">Higher is better for GB/s. Lower is better for dropped messages (%).</div><div class="sheet" tabindex="0"><table aria-describedby="rust-transport-units-1">
+<thead>
+<tr>
+  <th>Message</th>
+  <th style="text-align:right">ZeroMQ PUB/SUB</th>
+  <th style="text-align:right">Dropped</th>
+  <th style="text-align:right">TCP, a connection for each</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>200 B</td>
+  <td style="text-align:right">0.45 GB/s</td>
+  <td style="text-align:right">92%</td>
+  <td style="text-align:right">5.5 GB/s</td>
+</tr>
+<tr>
+  <td>5 kB</td>
+  <td style="text-align:right">0.77 GB/s</td>
+  <td style="text-align:right">99%</td>
+  <td style="text-align:right">16.3 GB/s</td>
+</tr>
+<tr>
+  <td>450 kB</td>
+  <td style="text-align:right">4.8 GB/s</td>
+  <td style="text-align:right">96%</td>
+  <td style="text-align:right">15.6 GB/s</td>
+</tr>
+</tbody>
+</table></div>
+<p>ZeroMQ is TCP with more steps, and this measures the steps:</p>
+<ul>
+<li>Each message goes through a queue to a thread of ZeroMQ, and through another one on the other side. That wakes a thread
+twice more on each way, which is what a small message waits for.</li>
+<li>Each message has its own memory and its own place in the queue. With 200 bytes that costs more than sending them.</li>
+<li>It collects 8 kB for a call of the system. For 5 kB this is most of the difference; ours collects more.</li>
+<li>All connections share one thread of ZeroMQ, unless one asks for more.</li>
+</ul>
+<p>A PUB socket also drops what a receiver cannot take, and nobody is told: a mirror would have gaps. A node tells the
+subscriber, who then reads the table again.</p>
+<h2 id="rust-transport-2">Between two machines</h2>
+<p><code>rust-transport serve IP</code> and <code>rust-transport to IP</code>, blocking sockets, two m6idn.2xlarge in one zone. GB/s of one connection, and
+there and back, p50. UDP is bare: lost packets stay lost.</p>
+<div class="units" id="rust-transport-units-2">Each pair shows GB/s (higher is better), then median round-trip time (µs or ms, lower is better). Lower UDP loss (%) is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-transport-units-2">
+<thead>
+<tr>
+  <th>Message</th>
+  <th style="text-align:right">TCP</th>
+  <th style="text-align:right">ZeroMQ</th>
+  <th style="text-align:right">UDP</th>
+  <th style="text-align:right">UDP lost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>200 B</td>
+  <td style="text-align:right">1.08, 101 µs</td>
+  <td style="text-align:right">0.31, 98 µs</td>
+  <td style="text-align:right">0.13, 52 µs</td>
+  <td style="text-align:right">4.2%</td>
+</tr>
+<tr>
+  <td>5 kB</td>
+  <td style="text-align:right">1.05, 99 µs</td>
+  <td style="text-align:right">1.19, 100 µs</td>
+  <td style="text-align:right">0.99, 55 µs</td>
+  <td style="text-align:right">0%</td>
+</tr>
+<tr>
+  <td>450 kB</td>
+  <td style="text-align:right">1.07, 379 µs</td>
+  <td style="text-align:right">1.01, 384 µs</td>
+  <td style="text-align:right">0.99, 375 µs</td>
+  <td style="text-align:right">0.2%</td>
+</tr>
+<tr>
+  <td>2.2 MB</td>
+  <td style="text-align:right">1.17, 1.85 ms</td>
+  <td style="text-align:right">1.02, 2.13 ms</td>
+  <td style="text-align:right">0.94, 2.21 ms</td>
+  <td style="text-align:right">0.1%</td>
+</tr>
+</tbody>
+</table></div>
+<p>Here the network is the limit, about 10 Gbit/s for one connection, and from 5 kB on all are about equal. What ZeroMQ does more
+only shows with tiny messages. Ticklake over each of them: <a href="#rust-questdb">rust-questdb</a>.</p>
+<p>Not measured: more threads for ZeroMQ, and <code>ipc://</code>.</p>
+</div></div></section>
+<section class="study" id="s3commits" hidden>
+    <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
+    <h1>Conditional commits</h1><p>S3 Express metadata operations and concurrent writers using PyIceberg.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/s3commits/RESULTS.md">Original report ↗</a><span>Historical study · scripts not retained</span></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#s3commits-1">Commits on S3</a><a href="#s3commits-2">S3 conditional writes</a><a href="#s3commits-3">Concurrent Iceberg commits</a><a href="#s3commits-4">Committers = 1 (completed)</a><a href="#s3commits-5">Committers = 4, 8, 16 (not completed)</a><a href="#s3commits-6">DuckDB read</a></aside><div class="paper"><h2 id="s3commits-1">Commits on S3</h2>
+<p>Measured on S3 Express, with pyiceberg from one machine. Conditional writes behave as needed. Several processes that
+commit to one table at once block each other, so Ticklake lets one process commit to a table at a time.</p>
+<h2 id="s3commits-2">S3 conditional writes</h2>
+<p>Semantics (all as the design requires):</p>
+<ul>
+<li>(a) <code>PutObject</code> with <code>If-None-Match: *</code> on an existing key: <strong>HTTP 412 PreconditionFailed</strong>. The body stayed <code>v1</code>. On a new key it succeeds (200).</li>
+<li>(b) <code>PutObject</code> with <code>If-Match: &lt;etag&gt;</code>: succeeds (200) with the current etag, and fails with <strong>412</strong> with a stale etag. The body stayed <code>v2</code> after the failed write. <code>If-Match</code> on a missing key returns 404 NoSuchKey (not 412), so a CAS on a missing key must use <code>If-None-Match</code>.</li>
+</ul>
+<p>Latency, 300 sequential operations each, from the host:</p>
+<div class="units" id="s3commits-units-0">Latency in milliseconds (ms). Lower is better at each percentile and for the maximum.</div><div class="sheet" tabindex="0"><table aria-describedby="s3commits-units-0">
+<thead>
+<tr>
+  <th>Operation</th>
+  <th style="text-align:right">p50 ms</th>
+  <th style="text-align:right">p99 ms</th>
+  <th style="text-align:right">max ms</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Unconditional PUT (success)</td>
+  <td style="text-align:right">10.7</td>
+  <td style="text-align:right">24.0</td>
+  <td style="text-align:right">40.1</td>
+</tr>
+<tr>
+  <td><code>If-None-Match: *</code> create (success)</td>
+  <td style="text-align:right">8.6</td>
+  <td style="text-align:right">20.0</td>
+  <td style="text-align:right">185.0</td>
+</tr>
+<tr>
+  <td><code>If-None-Match: *</code> on existing key (412)</td>
+  <td style="text-align:right">16.3</td>
+  <td style="text-align:right">142.3</td>
+  <td style="text-align:right">237.3</td>
+</tr>
+<tr>
+  <td><code>If-Match</code> CAS chain (success, 0 failures)</td>
+  <td style="text-align:right">7.6</td>
+  <td style="text-align:right">9.1</td>
+  <td style="text-align:right">9.4</td>
+</tr>
+</tbody>
+</table></div>
+<p>General-purpose bucket: not tested. No general-purpose bucket is documented in the repo.</p>
+<p>Conclusion: conditional writes work on S3 Express with the expected 412 semantics. Conditional PUTs are about as fast as unconditional ones (p50 ~8 to 11 ms). The 412 path is slower at the tail (p99 142 ms), so retries cost more than successes.</p>
+<h2 id="s3commits-3">Concurrent Iceberg commits</h2>
+<p>The committer is a pyiceberg <code>MetastoreCatalog</code> subclass. <code>commit_table</code> probes <code>v(N+1)</code> (a stale base raises <code>CommitFailedException</code>, and pyiceberg rebases and retries), stages the update with pyiceberg's own manifests, snapshot and metadata, writes <code>v(N+1).metadata.json</code> with <code>If-None-Match: *</code> (412 raises <code>CommitFailedException</code>), then updates <code>version-hint.text</code>. Each commit appends 1,000 rows.</p>
+<h3 id="s3commits-4">Committers = 1 (completed)</h3>
+<div class="units" id="s3commits-units-1">Higher is better for commits/s. Lower is better for elapsed time (s), latency (ms), retries and failures. Counts check completeness.</div><div class="sheet" tabindex="0"><table aria-describedby="s3commits-units-1">
+<thead>
+<tr>
+  <th>Metric</th>
+  <th style="text-align:right">Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Commits</td>
+  <td style="text-align:right">200 of 200 (0 failed, 0 retries)</td>
+</tr>
+<tr>
+  <td>Wall time</td>
+  <td style="text-align:right">34.4 s</td>
+</tr>
+<tr>
+  <td>Throughput</td>
+  <td style="text-align:right">5.8 commits/s</td>
+</tr>
+<tr>
+  <td>Commit latency p50 / p99 / max</td>
+  <td style="text-align:right">162 ms / 416 ms / 446 ms</td>
+</tr>
+<tr>
+  <td>Final version</td>
+  <td style="text-align:right">v200 (equals commits)</td>
+</tr>
+<tr>
+  <td>Snapshots</td>
+  <td style="text-align:right">200</td>
+</tr>
+<tr>
+  <td>Data files in final metadata, missing in S3</td>
+  <td style="text-align:right">200, 0</td>
+</tr>
+<tr>
+  <td>Rows: metadata, pyiceberg StaticTable scan</td>
+  <td style="text-align:right">200,000 and 200,000 (expected 200,000)</td>
+</tr>
+<tr>
+  <td>Final <code>metadata.json</code> size</td>
+  <td style="text-align:right">149,672 bytes</td>
+</tr>
+</tbody>
+</table></div>
+<p>No commit was lost.</p>
+<h3 id="s3commits-5">Committers = 4, 8, 16 (not completed)</h3>
+<ul>
+<li>A first run was started for 1, 4, 8 and 16 committers. Level 1 finished. Level 4 was killed partway by a kernel restart (SIGINT to the child process group), so that run has no result. The restart was my mistake: the child was not started in its own session.</li>
+<li>The rerun for 4, 8 and 16 ran in its own session. After about 45 minutes, level 4 had produced no result. The log held about 1,000 pyiceberg &quot;Commit failed due to a concurrent update, retrying&quot; lines, with a maximum of 19 attempts on one commit. Progress was very slow, so I stopped the run (SIGTERM to the process group). Levels 8 and 16 were never started.</li>
+<li>Interpretation (not measured): with 4 or more committers, every commit conflicts with most others. Each attempt rewrites the full manifest list and metadata, which grows with the number of snapshots (200 snapshots after level 1). That makes retries expensive, and a 1-vCPU host adds CPU contention. The design's assumption that commits to one table are cheap under contention does not hold for this naive pyiceberg loop. A real design needs one of: per-writer commits batched into fewer, larger commits; a single fast-append per promotion cycle (section 2.7 already does this); or snapshot expiry to keep metadata small. Commit throughput at 4+ committers could not be measured here.</li>
+</ul>
+<h3 id="s3commits-6">DuckDB read</h3>
+<p>on <code>v200.metadata.json</code> of the level-1 table: <strong>failed</strong>. DuckDB 1.5.6 httpfs returned HTTP 404 on the Express object, the same failure earlier rounds saw with Polars. A DuckDB read of Express tables needs a different path (the earlier fix for Polars was the <code>aws_s3_express</code> option; the DuckDB equivalent was not tried).</p>
+</div></div></section>
+<section class="study" id="s3decode" hidden>
+    <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
+    <h1>Fetch and decode costs</h1><p>CPU, network and compression on S3 Express with four and sixteen vCPUs.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/s3decode/RESULTS.md">Original report ↗</a><span>Historical study · scripts not retained</span></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#s3decode-1">S3 Express read + decode benchmark (m8i.xlarge and m8i.4xlarge)</a><a href="#s3decode-2">1. Setup</a><a href="#s3decode-3">Problems found and fixed during the run (affecting how to read the tables)</a><a href="#s3decode-4">2. Findings</a><a href="#s3decode-5">2.1 Fetch only (bytes to memory, baseline a)</a><a href="#s3decode-6">2.2 Copy versus no copy (diagnostic, results/diag-*.out, 2 reps)</a><a href="#s3decode-7">2.3 Decode with fetch (pipelined, b) and decode only from RAM (c)</a><a href="#s3decode-8">2.4 CPU per GB, fetch versus decode</a><a href="#s3decode-9">3. Throughput at NIC speed (model)</a><a href="#s3decode-10">4. TLS and kernel offload estimate</a><a href="#s3decode-11">5. Conclusions</a><a href="#s3decode-12">6. Caveats</a><a href="#s3decode-13">7. Files</a><a href="#s3decode-14">8. Generated tables (from results/summary.md)</a><a href="#s3decode-15">(a) fetch only: config sweep (medians, range)</a><a href="#s3decode-16">(a&#x27;) fetch only, all datasets, per VM and config (median over datasets of the per-dataset median)</a><a href="#s3decode-17">(b) fetch + decode pipelined (config C=16, 4 MB) vs (c) decode only from RAM</a><a href="#s3decode-18">CPU-seconds per GB split (per compressed GB, and per decoded GB)</a><a href="#s3decode-19">Dataset sizes (median over runs)</a><a href="#s3decode-20">9. Throughput model output (model.py)</a></aside><div class="paper"><h2 id="s3decode-1">S3 Express read + decode benchmark (m8i.xlarge and m8i.4xlarge)</h2>
+<p>Question: at NIC speed, does decompression and decoding make the CPU the bottleneck on 4 and on 16 vCPUs, and how much CPU would a TLS or kernel offload free?</p>
+<p>Short answer: <strong>yes, decode is the CPU bottleneck on 4 vCPUs</strong> for every compressed format. Fetch alone already costs about 2.7 CPU-s per GB with the bytes-to-memory baseline, so 4 vCPUs cannot reach 12.5 Gbps even for fetch alone. On 16 vCPUs the paper budget would reach NIC speed for the zstd formats, but the measured decode did not scale with cores (about 2.4 to 8 vCPUs busy), so the 16-vCPU rate is set by the harness and decode parallelism, not by the NIC. <strong>TLS is almost free to offload</strong>: AES-GCM is about 0.06 CPU-s per GB, about 2% of the fetch cost. <strong>The copy into memory is the expensive part</strong>: about 1.3 CPU-s per GB, half of the fetch cost. Removing it would raise the 4-vCPU decoded rate by 30 to 45 percent in the model.</p>
+<h2 id="s3decode-2">1. Setup</h2>
+<div class="units" id="s3decode-units-0">Test configuration. Sizes and counts describe the inputs.</div><div class="sheet" tabindex="0"><table aria-describedby="s3decode-units-0">
+<thead>
+<tr>
+  <th>item</th>
+  <th>value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Store</td>
+  <td>S3 Express One Zone, us-east-2, zone use2-az1</td>
+</tr>
+<tr>
+  <td>Prefix</td>
+  <td><code>testing/s3decode-RUN_ID/</code> (5 formats x 2 tables x 30 or 8 parts, 190 objects, 4.14 GB stored)</td>
+</tr>
+<tr>
+  <td>Data</td>
+  <td>synthetic random walks, deterministic seeds. <strong>long</strong>: 30 parts x 1,000 quotes x 3,000 dates = 90 M rows (quote int64, date, value float64; sorted by quote, date). <strong>wide</strong>: 8 parts x 1,000 quote columns x 10,000 dates = 80,000 rows x 8,000 columns. Decoded (Arrow) size: long 1.80 to 1.83 GB, wide 0.64 GB.</td>
+</tr>
+<tr>
+  <td>Formats</td>
+  <td>Parquet zstd (pyarrow defaults, <code>compression=&quot;zstd&quot;</code>); Parquet ticks + DELTA_BINARY_PACKED + zstd (value as int64 ticks = price x 1e4, <code>use_dictionary=False</code>); Parquet uncompressed (<code>compression=&quot;none&quot;</code>); Vortex default (<code>vortex.io.write_to</code>); Vortex compact (<code>VortexWriteOptions.compact()</code>). vortex-data 0.96.0, pyarrow 26.0.1, obstore 0.12.1, Python 3.14.5.</td>
+</tr>
+<tr>
+  <td>VMs</td>
+  <td>m8i.xlarge (4 vCPU, 16.5 GB, Xeon 6975P-C, 12.5 Gbps nominal = 1.56 GB/s); m8i.4xlarge (16 vCPU, up to 25 Gbps = 3.1 GB/s). AWS EC2, region us-east-2, software env <code>s3decode-py314b</code> (conda Python 3.14.5 + pip pins).</td>
+</tr>
+<tr>
+  <td>Runs</td>
+  <td>3 VMs per type x 3 internal repetitions per measurement (9 samples per cell), VMs launched in parallel 60 s apart. Medians and min-max ranges in the tables.</td>
+</tr>
+<tr>
+  <td>Worker setup</td>
+  <td>AWS EC2 (1 scheduler + 3 workers per VM type, shut down after use). Each measurement is a task that runs <code>s3dec_worker.py</code> in a subprocess on its worker, so the CPU accounting is per process.</td>
+</tr>
+<tr>
+  <td>Fetch</td>
+  <td>obstore <code>get_range_async</code> on ranges of 4 or 16 MB with 16 or 64 requests in flight, objects assembled into a <code>bytearray</code> (bytes to memory). Up to 8 objects in progress.</td>
+</tr>
+<tr>
+  <td>Pipeline (b)</td>
+  <td>fetch and decode overlap: each object is decoded in a thread as soon as it is complete. Parquet: <code>pq.read_table</code> from an in-memory buffer, <code>use_threads=True</code>, pyarrow CPU count = vCPUs. Vortex: <code>vortex.open_readable</code> on a read-only in-memory buffer, <code>to_arrow().read_all()</code>.</td>
+</tr>
+<tr>
+  <td>Decode-only (c)</td>
+  <td>the same decode on a RAM copy of the objects (loaded outside the timed section), single loop, no network.</td>
+</tr>
+<tr>
+  <td>CPU accounting</td>
+  <td>process CPU time (user + sys, includes the obstore/tokio threads and pyarrow/vortex threads) divided by GB; system-wide utilisation from <code>/proc/stat</code> deltas (total and per core).</td>
+</tr>
+<tr>
+  <td>Units</td>
+  <td>GB = 1e9 bytes. comp = bytes as stored, dec = Arrow <code>nbytes</code> of the decoded table.</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="s3decode-3">Problems found and fixed during the run (affecting how to read the tables)</h3>
+<ol>
+<li><strong>pyarrow was single-threaded in the first run.</strong> instance images set <code>OMP_NUM_THREADS=1</code>, which pyarrow uses as its default CPU count, so every Parquet decode ran on one core. The first full run is kept under <code>results/v1-omp1-threads1/</code> and is <strong>superseded</strong>. The tables below are from the corrected run, where the worker calls <code>pa.set_cpu_count(vCPUs)</code> and every record carries <code>pa_cpu_count</code> (16 on the 4xlarge VMs, 4 on the xlarge VMs).</li>
+<li><strong>S3 Express needs the zonal endpoint with virtual-hosted style.</strong> <code>S3Store(..., s3_express=True, virtual_hosted_style_request=True)</code>.</li>
+<li><strong>Plain HTTP is not available for this bucket.</strong> <code>http://s3express-use2-az1...</code> failed with a transport error after 10 retries, so the TLS-off fetch could not be measured directly. TLS is estimated from AES-GCM throughput instead (section 4).</li>
+<li><strong>perf is not installed on the instance images</strong> (<code>perf</code> not found), so no perf split was possible. The estimate uses <code>openssl speed</code> instead.</li>
+<li><strong>The pipeline does not overlap well in this harness.</strong> Pipelined throughput (b) is close to the sum of the separate fetch (a) and decode (c) times, so (b) is a lower bound on what overlapping would give. The model (section 4) uses the separate measurements.</li>
+</ol>
+<h2 id="s3decode-4">2. Findings</h2>
+<h3 id="s3decode-5">2.1 Fetch only (bytes to memory, baseline a)</h3>
+<div class="units" id="s3decode-units-1">Throughput in GB/s. Higher is better. CPU seconds per GB. Lower is better for the same workload. Busy vCPUs describe resource use.</div><div class="sheet" tabindex="0"><table aria-describedby="s3decode-units-1">
+<thead>
+<tr>
+  <th>VM</th>
+  <th>config (in-flight, range)</th>
+  <th>comp GB/s (median)</th>
+  <th>CPU-s per comp GB</th>
+  <th>vCPUs busy</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>16, 4 MB (best)</td>
+  <td>0.81</td>
+  <td>2.69</td>
+  <td>2.15 of 4</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>64, 16 MB</td>
+  <td>0.70</td>
+  <td>2.72</td>
+  <td>1.90</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>16, 4 MB (best)</td>
+  <td>0.92</td>
+  <td>2.43</td>
+  <td>2.21 of 16</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>64, 16 MB</td>
+  <td>0.71</td>
+  <td>2.31</td>
+  <td>1.66</td>
+</tr>
+</tbody>
+</table></div>
+<p>Fetch-only uses about 2.2 vCPUs (not the NIC limit) on both VM types. An earlier run reached 1.54 GB/s on the same VM type, so this harness is not NIC-bound, and its copy path is the limit (next section).</p>
+<h3 id="s3decode-6">2.2 Copy versus no copy (diagnostic, <code>results/diag-*.out</code>, 2 reps)</h3>
+<div class="units" id="s3decode-units-2">Throughput in GB/s. Higher is better. CPU seconds per GB. Lower is better for the same workload. Busy vCPUs describe resource use.</div><div class="sheet" tabindex="0"><table aria-describedby="s3decode-units-2">
+<thead>
+<tr>
+  <th>variant</th>
+  <th>xlarge GB/s</th>
+  <th>xlarge CPU-s/GB</th>
+  <th>4xlarge GB/s</th>
+  <th>4xlarge CPU-s/GB</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>copy into bytearray, 16 x 4 MB (baseline)</td>
+  <td>0.85 to 0.87</td>
+  <td>2.38 to 2.40</td>
+  <td>0.96 to 0.98</td>
+  <td>2.34 to 2.42</td>
+</tr>
+<tr>
+  <td>no copy (drop the bytes), 16 x 4 MB</td>
+  <td>1.00 to 1.50</td>
+  <td>1.33 to 1.50</td>
+  <td>1.04 to 1.82</td>
+  <td>1.58 to 1.77</td>
+</tr>
+<tr>
+  <td>no copy, 64 x 16 MB</td>
+  <td>1.04 to 1.51</td>
+  <td>1.34 to 1.36</td>
+  <td>1.79 to 1.83</td>
+  <td>1.58 to 1.75</td>
+</tr>
+<tr>
+  <td>whole object (get + bytes), 16 in flight</td>
+  <td>1.48 to 1.49</td>
+  <td>1.50 to 1.62</td>
+  <td>1.52 to 1.73</td>
+  <td>1.46 to 1.50</td>
+</tr>
+</tbody>
+</table></div>
+<p>The copy into the <code>bytearray</code> costs about 1.0 to 1.3 CPU-s per GB, about half of the fetch CPU. Without it the fetch reaches 1.5 to 1.8 GB/s on these VMs. The no-copy path still includes obstore's own buffer handling, so the copy-free floor is not measured exactly.</p>
+<h3 id="s3decode-7">2.3 Decode with fetch (pipelined, b) and decode only from RAM (c)</h3>
+<p>Medians over 9 samples. comp GB/s is compressed input per second, dec GB/s is decoded Arrow per second. CPU-s per comp GB includes the fetch in (b).</p>
+<div class="units" id="s3decode-units-3">Throughput in GB/s. Higher is better. CPU seconds per GB. Lower is better for the same workload. Busy vCPUs describe resource use.</div><div class="sheet" tabindex="0"><table aria-describedby="s3decode-units-3">
+<thead>
+<tr>
+  <th>VM</th>
+  <th>format</th>
+  <th>table</th>
+  <th>(b) comp GB/s</th>
+  <th>(b) dec GB/s</th>
+  <th>(b) CPU-s/comp GB</th>
+  <th>(c) comp GB/s</th>
+  <th>(c) dec GB/s</th>
+  <th>(c) CPU-s/comp GB</th>
+  <th>(c) vCPUs busy</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>xlarge</td>
+  <td>Parquet zstd</td>
+  <td>long</td>
+  <td>0.40</td>
+  <td>1.51</td>
+  <td>6.12</td>
+  <td>0.69</td>
+  <td>2.57</td>
+  <td>3.31</td>
+  <td>2.29</td>
+</tr>
+<tr>
+  <td>xlarge</td>
+  <td>Parquet zstd</td>
+  <td>wide</td>
+  <td>0.51</td>
+  <td>0.60</td>
+  <td>5.63</td>
+  <td>1.17</td>
+  <td>1.38</td>
+  <td>2.85</td>
+  <td>3.33</td>
+</tr>
+<tr>
+  <td>xlarge</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>long</td>
+  <td>0.39</td>
+  <td>3.54</td>
+  <td>6.72</td>
+  <td>0.71</td>
+  <td>6.43</td>
+  <td>3.97</td>
+  <td>2.87</td>
+</tr>
+<tr>
+  <td>xlarge</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>wide</td>
+  <td>0.39</td>
+  <td>1.42</td>
+  <td>6.37</td>
+  <td>0.76</td>
+  <td>2.75</td>
+  <td>3.60</td>
+  <td>2.72</td>
+</tr>
+<tr>
+  <td>xlarge</td>
+  <td>Parquet uncompressed</td>
+  <td>long</td>
+  <td>0.69</td>
+  <td>1.44</td>
+  <td>3.61</td>
+  <td>3.61</td>
+  <td>7.46</td>
+  <td>0.86</td>
+  <td>3.11</td>
+</tr>
+<tr>
+  <td>xlarge</td>
+  <td>Parquet uncompressed</td>
+  <td>wide</td>
+  <td>0.70</td>
+  <td>0.58</td>
+  <td>3.59</td>
+  <td>3.18</td>
+  <td>2.65</td>
+  <td>0.85</td>
+  <td>2.70</td>
+</tr>
+<tr>
+  <td>xlarge</td>
+  <td>Vortex default</td>
+  <td>long</td>
+  <td>0.56</td>
+  <td>2.44</td>
+  <td>4.48</td>
+  <td>2.65</td>
+  <td>11.49</td>
+  <td>1.06</td>
+  <td>2.87</td>
+</tr>
+<tr>
+  <td>xlarge</td>
+  <td>Vortex default</td>
+  <td>wide</td>
+  <td>0.37</td>
+  <td>0.96</td>
+  <td>4.42</td>
+  <td>0.65</td>
+  <td>1.68</td>
+  <td>1.62</td>
+  <td>1.05</td>
+</tr>
+<tr>
+  <td>xlarge</td>
+  <td>Vortex compact</td>
+  <td>long</td>
+  <td>0.27</td>
+  <td>2.40</td>
+  <td>10.85</td>
+  <td>0.49</td>
+  <td>4.27</td>
+  <td>6.86</td>
+  <td>3.34</td>
+</tr>
+<tr>
+  <td>xlarge</td>
+  <td>Vortex compact</td>
+  <td>wide</td>
+  <td>0.20</td>
+  <td>0.67</td>
+  <td>6.85</td>
+  <td>0.24</td>
+  <td>0.82</td>
+  <td>4.34</td>
+  <td>1.03</td>
+</tr>
+<tr>
+  <td>4xlarge</td>
+  <td>Parquet zstd</td>
+  <td>long</td>
+  <td>0.47</td>
+  <td>1.75</td>
+  <td>5.44</td>
+  <td>0.82</td>
+  <td>3.05</td>
+  <td>2.94</td>
+  <td>2.37</td>
+</tr>
+<tr>
+  <td>4xlarge</td>
+  <td>Parquet zstd</td>
+  <td>wide</td>
+  <td>0.77</td>
+  <td>0.91</td>
+  <td>5.68</td>
+  <td>2.64</td>
+  <td>3.11</td>
+  <td>3.07</td>
+  <td>8.12</td>
+</tr>
+<tr>
+  <td>4xlarge</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>long</td>
+  <td>0.47</td>
+  <td>4.21</td>
+  <td>6.38</td>
+  <td>0.88</td>
+  <td>7.95</td>
+  <td>3.63</td>
+  <td>3.21</td>
+</tr>
+<tr>
+  <td>4xlarge</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>wide</td>
+  <td>0.49</td>
+  <td>1.78</td>
+  <td>7.53</td>
+  <td>1.03</td>
+  <td>3.71</td>
+  <td>4.98</td>
+  <td>5.09</td>
+</tr>
+<tr>
+  <td>4xlarge</td>
+  <td>Parquet uncompressed</td>
+  <td>long</td>
+  <td>0.84</td>
+  <td>1.73</td>
+  <td>3.29</td>
+  <td>4.44</td>
+  <td>9.19</td>
+  <td>0.78</td>
+  <td>3.42</td>
+</tr>
+<tr>
+  <td>4xlarge</td>
+  <td>Parquet uncompressed</td>
+  <td>wide</td>
+  <td>0.87</td>
+  <td>0.72</td>
+  <td>3.58</td>
+  <td>4.44</td>
+  <td>3.70</td>
+  <td>1.15</td>
+  <td>5.14</td>
+</tr>
+<tr>
+  <td>4xlarge</td>
+  <td>Vortex default</td>
+  <td>long</td>
+  <td>0.61</td>
+  <td>2.65</td>
+  <td>5.30</td>
+  <td>3.21</td>
+  <td>13.91</td>
+  <td>1.69</td>
+  <td>5.42</td>
+</tr>
+<tr>
+  <td>4xlarge</td>
+  <td>Vortex default</td>
+  <td>wide</td>
+  <td>0.39</td>
+  <td>1.00</td>
+  <td>4.21</td>
+  <td>0.56</td>
+  <td>1.46</td>
+  <td>1.90</td>
+  <td>1.06</td>
+</tr>
+<tr>
+  <td>4xlarge</td>
+  <td>Vortex compact</td>
+  <td>long</td>
+  <td>0.40</td>
+  <td>3.50</td>
+  <td>12.12</td>
+  <td>1.02</td>
+  <td>8.97</td>
+  <td>8.03</td>
+  <td>8.33</td>
+</tr>
+<tr>
+  <td>4xlarge</td>
+  <td>Vortex compact</td>
+  <td>wide</td>
+  <td>0.20</td>
+  <td>0.67</td>
+  <td>6.74</td>
+  <td>0.23</td>
+  <td>0.77</td>
+  <td>4.55</td>
+  <td>1.03</td>
+</tr>
+</tbody>
+</table></div>
+<p>Decode alone (c) keeps only about 2.3 to 2.4 vCPUs busy on the zstd Parquet long tables, on both VM types (wide zstd: 3.3 on xlarge, 8.1 on 4xlarge). Going from 4 to 16 vCPUs raised Parquet zstd long decode only from 2.57 to 3.05 dec GB/s. Vortex default long decode scaled from 11.5 to 13.9 GB/s. The decode does not scale with cores in this harness; the cause was not isolated (pyarrow column and row-group parallelism is the first suspect).</p>
+<h3 id="s3decode-8">2.4 CPU per GB, fetch versus decode</h3>
+<div class="units" id="s3decode-units-4">CPU seconds per GB. Lower is better for the same workload. Decode share (%) describes the split of CPU time.</div><div class="sheet" tabindex="0"><table aria-describedby="s3decode-units-4">
+<thead>
+<tr>
+  <th>format</th>
+  <th>table</th>
+  <th>fetch CPU-s/comp GB (4 vCPU)</th>
+  <th>decode CPU-s/comp GB (4 vCPU)</th>
+  <th>decode CPU-s/dec GB (4 vCPU)</th>
+  <th>decode share of CPU per comp GB</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Parquet zstd</td>
+  <td>long</td>
+  <td>2.71</td>
+  <td>3.31</td>
+  <td>0.88</td>
+  <td>55 %</td>
+</tr>
+<tr>
+  <td>Parquet zstd</td>
+  <td>wide</td>
+  <td>2.74</td>
+  <td>2.85</td>
+  <td>2.41</td>
+  <td>51 %</td>
+</tr>
+<tr>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>long</td>
+  <td>2.65</td>
+  <td>3.97</td>
+  <td>0.44</td>
+  <td>60 %</td>
+</tr>
+<tr>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>wide</td>
+  <td>2.71</td>
+  <td>3.60</td>
+  <td>1.00</td>
+  <td>57 %</td>
+</tr>
+<tr>
+  <td>Parquet uncompressed</td>
+  <td>long</td>
+  <td>2.69</td>
+  <td>0.86</td>
+  <td>0.42</td>
+  <td>24 %</td>
+</tr>
+<tr>
+  <td>Parquet uncompressed</td>
+  <td>wide</td>
+  <td>2.69</td>
+  <td>0.85</td>
+  <td>1.02</td>
+  <td>24 %</td>
+</tr>
+<tr>
+  <td>Vortex default</td>
+  <td>long</td>
+  <td>2.67</td>
+  <td>1.06</td>
+  <td>0.24</td>
+  <td>28 %</td>
+</tr>
+<tr>
+  <td>Vortex default</td>
+  <td>wide</td>
+  <td>2.67</td>
+  <td>1.62</td>
+  <td>0.63</td>
+  <td>38 %</td>
+</tr>
+<tr>
+  <td>Vortex compact</td>
+  <td>long</td>
+  <td>2.73</td>
+  <td>6.86</td>
+  <td>0.78</td>
+  <td>72 %</td>
+</tr>
+<tr>
+  <td>Vortex compact</td>
+  <td>wide</td>
+  <td>2.68</td>
+  <td>4.34</td>
+  <td>1.27</td>
+  <td>62 %</td>
+</tr>
+</tbody>
+</table></div>
+<p>Fetch CPU per GB is nearly the same on both VM types (2.4 to 2.7) and does not depend on the format.</p>
+<h2 id="s3decode-9">3. Throughput at NIC speed (model)</h2>
+<p>Model (<code>model.py</code>): CPU-bound comp GB/s = vCPUs / (fetch CPU + decode CPU) per comp GB, capped by the NIC (1.56 GB/s on 4 vCPU, 3.1 GB/s on 16 vCPU). &quot;nocopy&quot; uses the no-copy fetch CPU from section 2.2 (1.35 CPU-s/GB on xlarge, 1.66 on 4xlarge). &quot;minus TLS&quot; also subtracts the AES-GCM estimate (0.059 CPU-s/GB). The 16-vCPU rows assume decode CPU per GB holds at 16 cores, which the decode measurement above contradicts, so they are upper bounds.</p>
+<div class="units" id="s3decode-units-5">Estimated throughput in GB/s. Higher is better.</div><div class="sheet" tabindex="0"><table aria-describedby="s3decode-units-5">
+<thead>
+<tr>
+  <th>VM</th>
+  <th>format</th>
+  <th>table</th>
+  <th>comp GB/s limit (copy)</th>
+  <th>dec GB/s (copy)</th>
+  <th>dec GB/s (nocopy)</th>
+  <th>dec GB/s (nocopy minus TLS)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>4 vCPU</td>
+  <td>Parquet zstd</td>
+  <td>long</td>
+  <td>0.66</td>
+  <td>2.49</td>
+  <td>3.22</td>
+  <td>3.26</td>
+</tr>
+<tr>
+  <td>4 vCPU</td>
+  <td>Parquet zstd</td>
+  <td>wide</td>
+  <td>0.72</td>
+  <td>0.84</td>
+  <td>1.13</td>
+  <td>1.14</td>
+</tr>
+<tr>
+  <td>4 vCPU</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>long</td>
+  <td>0.60</td>
+  <td>5.43</td>
+  <td>6.77</td>
+  <td>6.84</td>
+</tr>
+<tr>
+  <td>4 vCPU</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>wide</td>
+  <td>0.63</td>
+  <td>2.28</td>
+  <td>2.91</td>
+  <td>2.95</td>
+</tr>
+<tr>
+  <td>4 vCPU</td>
+  <td>Parquet uncompressed</td>
+  <td>long</td>
+  <td>1.13</td>
+  <td>2.33</td>
+  <td>3.23</td>
+  <td>3.23</td>
+</tr>
+<tr>
+  <td>4 vCPU</td>
+  <td>Parquet uncompressed</td>
+  <td>wide</td>
+  <td>1.13</td>
+  <td>0.94</td>
+  <td>1.30</td>
+  <td>1.30</td>
+</tr>
+<tr>
+  <td>4 vCPU</td>
+  <td>Vortex default</td>
+  <td>long</td>
+  <td>1.07</td>
+  <td>4.65</td>
+  <td>6.77</td>
+  <td>6.77</td>
+</tr>
+<tr>
+  <td>4 vCPU</td>
+  <td>Vortex default</td>
+  <td>wide</td>
+  <td>0.93</td>
+  <td>2.42</td>
+  <td>3.50</td>
+  <td>3.57</td>
+</tr>
+<tr>
+  <td>4 vCPU</td>
+  <td>Vortex compact</td>
+  <td>long</td>
+  <td>0.42</td>
+  <td>3.65</td>
+  <td>4.27</td>
+  <td>4.30</td>
+</tr>
+<tr>
+  <td>4 vCPU</td>
+  <td>Vortex compact</td>
+  <td>wide</td>
+  <td>0.57</td>
+  <td>1.96</td>
+  <td>2.41</td>
+  <td>2.44</td>
+</tr>
+<tr>
+  <td>16 vCPU (upper bound)</td>
+  <td>Parquet zstd</td>
+  <td>long</td>
+  <td>2.98 (NIC 3.1)</td>
+  <td>11.17</td>
+  <td>11.70</td>
+  <td>11.70</td>
+</tr>
+<tr>
+  <td>16 vCPU (upper bound)</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>long</td>
+  <td>2.61</td>
+  <td>23.47</td>
+  <td>27.19</td>
+  <td>27.50</td>
+</tr>
+<tr>
+  <td>16 vCPU (upper bound)</td>
+  <td>Parquet uncompressed</td>
+  <td>long</td>
+  <td>3.12 (NIC)</td>
+  <td>6.46</td>
+  <td>6.46</td>
+  <td>6.46</td>
+</tr>
+<tr>
+  <td>16 vCPU (upper bound)</td>
+  <td>Vortex default</td>
+  <td>long</td>
+  <td>3.12 (NIC)</td>
+  <td>13.54</td>
+  <td>13.54</td>
+  <td>13.54</td>
+</tr>
+<tr>
+  <td>16 vCPU (upper bound)</td>
+  <td>Vortex compact</td>
+  <td>long</td>
+  <td>1.52</td>
+  <td>13.33</td>
+  <td>14.46</td>
+  <td>14.55</td>
+</tr>
+</tbody>
+</table></div>
+<p>Measured on 16 vCPU for comparison (section 2.3): Parquet zstd long 0.82 comp GB/s (c), 3.05 dec GB/s; Vortex default long 3.21 comp GB/s, 13.91 dec GB/s. The model's zstd 16-vCPU rows are far above these measurements.</p>
+<h2 id="s3decode-10">4. TLS and kernel offload estimate</h2>
+<ul>
+<li><strong>TLS crypto.</strong> <code>openssl speed -evp aes-128-gcm</code> on the VM: 16.96 GB/s per core (AES-256-GCM 14.7 GB/s). That is 0.059 CPU-s per GB for AES-128-GCM, about 2% of the measured 2.4 to 2.7 CPU-s per GB fetch cost. At NIC speed on 4 vCPU (1.56 GB/s) it frees about 0.09 vCPU, which changes the model by about 1 percent. This is a lower bound for TLS: it excludes TLS record handling, the kernel socket receive copy, and the bytes-to-memory copy.</li>
+<li><strong>Kernel or user-space copy.</strong> Copy-free fetch costs about 1.35 CPU-s per GB instead of 2.7. A NIC or kernel path that avoids the copies into user memory would free about 1.3 CPU-s per GB, which is about 2 vCPUs at NIC speed on 4 vCPU. The model gives +29 percent (Parquet zstd long: 2.49 to 3.22 dec GB/s), +38 percent (Parquet uncompressed wide: 0.94 to 1.30), and +46 percent (Vortex default long: 4.65 to 6.77).</li>
+<li><strong>Does this change the achievable decoded GB/s?</strong> Yes for the fetch-bound formats, by roughly 30 to 45 percent on 4 vCPU. TLS offload alone does not change it.</li>
+</ul>
+<h2 id="s3decode-11">5. Conclusions</h2>
+<ol>
+<li><strong>4 vCPU: decode is the bottleneck.</strong> Fetch alone (bytes to memory) costs 2.7 CPU-s per GB, so 4 vCPUs cannot carry more than about 1.5 GB/s even with no decode (the copy-path fetch measured 0.81 GB/s with 2.2 vCPUs busy, so the harness fetch itself was not CPU-limited). Adding decode CPU caps the pipeline at 0.6 to 0.7 comp GB/s for the zstd Parquet and compact Vortex formats (2.3 to 5.4 dec GB/s), well below the 1.56 GB/s NIC rate. Uncompressed Parquet and default Vortex keep more CPU budget (1.1 comp GB/s), so they are closer to the NIC, but the measured pipeline reached only 0.7 comp GB/s on xlarge.</li>
+<li><strong>16 vCPU: the NIC is not reached in this harness.</strong> The paper budget (fetch plus decode CPU per GB against 16 cores) would allow about 2.6 to 3 comp GB/s for the zstd formats, but the measured decode scaled poorly (Parquet zstd long 2.6 to 3.0 dec GB/s from 4 to 16 vCPU) and the copy-path fetch plateaued at 0.9 GB/s. Decode parallelism and the copy path, not the NIC, limit the 16-vCPU rate here.</li>
+<li><strong>Formats.</strong> Per decoded GB, Vortex default is cheapest (0.24 CPU-s on long), then Parquet ticks+DELTA (0.44); Vortex compact is the most expensive per compressed GB (6.9 on xlarge long, 8.0 on 4xlarge long). Per compressed GB, uncompressed formats are cheapest to decode but move 2 to 4 times the bytes.</li>
+<li><strong>TLS offload</strong> frees about 0.06 CPU-s per GB (about 2% of fetch CPU), so it does not change the achievable rate. <strong>Copy avoidance</strong> is the offload that matters: about 1.3 CPU-s per GB, roughly 30 to 45 percent more decoded GB/s on 4 vCPU.</li>
+</ol>
+<h2 id="s3decode-12">6. Caveats</h2>
+<ul>
+<li>Synthetic data with random-walk prices. Compression ratios depend on the data; the ratios in the tables are for this data.</li>
+<li>No perf split and no measured TLS-off fetch (plain HTTP refused). TLS share is the AES-GCM estimate only.</li>
+<li>The pipelined (b) numbers are close to the sum of the separate fetch and decode times, so they are a lower bound.</li>
+<li>The 16-vCPU model rows are upper bounds (see section 3). The measured decode did not scale with cores.</li>
+<li>The first full run is superseded (pyarrow single-threaded via <code>OMP_NUM_THREADS=1</code>), kept in <code>results/v1-omp1-threads1/</code>.</li>
+</ul>
+<h2 id="s3decode-13">7. Files</h2>
+<ul>
+<li><code>s3dec_worker.py</code>: data generation, fetch, decode, measurement, diagnostics (runs on the VMs via <code>python -c</code>).</li>
+<li><code>launch_host.py</code>: launcher, runs on the Jupyter host.</li>
+<li><code>analyze.py</code>, <code>model.py</code>: summaries and model on the laptop. Raw records: <code>results/bench-*.out</code>; diagnostics: <code>results/diag-*.out</code>; probe: <code>results/probe-xlarge.out</code>.</li>
+<li><code>results/summary.md</code> (generated tables), <code>results/model.md</code>.</li>
+<li><code>env-py314.yml</code>, <code>requirements-worker.txt</code>: software environment pins.</li>
+</ul>
+<h2 id="s3decode-14">8. Generated tables (from <code>results/summary.md</code>)</h2>
+<p>records: 1080  VMs: ['m8i.4xlarge', 'm8i.xlarge']  runs: [('m8i.4xlarge', 1), ('m8i.4xlarge', 2), ('m8i.4xlarge', 3), ('m8i.xlarge', 1), ('m8i.xlarge', 2), ('m8i.xlarge', 3)]</p>
+<h2 id="s3decode-15">(a) fetch only: config sweep (medians, range)</h2>
+<div class="units" id="s3decode-units-6">Throughput in GB/s. Higher is better. CPU seconds per GB. Lower is better for the same workload. Busy vCPUs describe resource use. Utilization describes CPU load.</div><div class="sheet" tabindex="0"><table aria-describedby="s3decode-units-6">
+<thead>
+<tr>
+  <th>VM</th>
+  <th>fmt</th>
+  <th>table</th>
+  <th>C</th>
+  <th>range MB</th>
+  <th>comp GB/s</th>
+  <th>range</th>
+  <th>CPU-s/GB</th>
+  <th>vCPUs busy</th>
+  <th>util total</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_zstd</td>
+  <td>long</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.834</td>
+  <td>0.63-0.85</td>
+  <td>2.7110</td>
+  <td>2.16</td>
+  <td>0.588</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_ticks_delta_zstd</td>
+  <td>long</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.818</td>
+  <td>0.74-0.85</td>
+  <td>2.6496</td>
+  <td>2.13</td>
+  <td>0.583</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_raw</td>
+  <td>long</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.847</td>
+  <td>0.81-0.87</td>
+  <td>2.6896</td>
+  <td>2.25</td>
+  <td>0.605</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>vx_default</td>
+  <td>long</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.832</td>
+  <td>0.76-0.86</td>
+  <td>2.6723</td>
+  <td>2.20</td>
+  <td>0.591</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>vx_compact</td>
+  <td>long</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.792</td>
+  <td>0.73-0.83</td>
+  <td>2.7257</td>
+  <td>2.11</td>
+  <td>0.557</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_zstd</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.809</td>
+  <td>0.69-0.84</td>
+  <td>2.7401</td>
+  <td>2.17</td>
+  <td>0.579</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_ticks_delta_zstd</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.788</td>
+  <td>0.58-0.82</td>
+  <td>2.7121</td>
+  <td>2.10</td>
+  <td>0.559</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_raw</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.823</td>
+  <td>0.80-0.85</td>
+  <td>2.6909</td>
+  <td>2.20</td>
+  <td>0.585</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>vx_default</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.805</td>
+  <td>0.76-0.84</td>
+  <td>2.6734</td>
+  <td>2.11</td>
+  <td>0.567</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>vx_compact</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.796</td>
+  <td>0.75-0.81</td>
+  <td>2.6756</td>
+  <td>2.13</td>
+  <td>0.575</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_zstd</td>
+  <td>long</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.615</td>
+  <td>0.60-0.64</td>
+  <td>2.5672</td>
+  <td>1.62</td>
+  <td>0.445</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_ticks_delta_zstd</td>
+  <td>long</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.631</td>
+  <td>0.61-0.66</td>
+  <td>2.5024</td>
+  <td>1.58</td>
+  <td>0.436</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_raw</td>
+  <td>long</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.764</td>
+  <td>0.74-0.79</td>
+  <td>2.7009</td>
+  <td>2.06</td>
+  <td>0.556</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>vx_default</td>
+  <td>long</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.622</td>
+  <td>0.60-0.63</td>
+  <td>2.5520</td>
+  <td>1.59</td>
+  <td>0.428</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>vx_compact</td>
+  <td>long</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.641</td>
+  <td>0.62-0.70</td>
+  <td>2.5310</td>
+  <td>1.62</td>
+  <td>0.449</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_zstd</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.752</td>
+  <td>0.69-0.79</td>
+  <td>2.7401</td>
+  <td>2.07</td>
+  <td>0.549</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_ticks_delta_zstd</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.707</td>
+  <td>0.68-0.72</td>
+  <td>2.6014</td>
+  <td>1.83</td>
+  <td>0.500</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_raw</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.777</td>
+  <td>0.75-0.82</td>
+  <td>2.7165</td>
+  <td>2.11</td>
+  <td>0.570</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>vx_default</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.699</td>
+  <td>0.66-0.71</td>
+  <td>2.7139</td>
+  <td>1.85</td>
+  <td>0.500</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>vx_compact</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.720</td>
+  <td>0.55-0.73</td>
+  <td>2.6756</td>
+  <td>1.93</td>
+  <td>0.510</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_zstd</td>
+  <td>long</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.787</td>
+  <td>0.76-0.84</td>
+  <td>2.8547</td>
+  <td>2.24</td>
+  <td>0.597</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_ticks_delta_zstd</td>
+  <td>long</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.804</td>
+  <td>0.51-0.83</td>
+  <td>2.6986</td>
+  <td>2.17</td>
+  <td>0.588</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_raw</td>
+  <td>long</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.766</td>
+  <td>0.69-0.83</td>
+  <td>2.9960</td>
+  <td>2.14</td>
+  <td>0.560</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>vx_default</td>
+  <td>long</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.795</td>
+  <td>0.73-0.86</td>
+  <td>2.8168</td>
+  <td>2.22</td>
+  <td>0.584</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>vx_compact</td>
+  <td>long</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.801</td>
+  <td>0.74-0.84</td>
+  <td>2.7257</td>
+  <td>2.18</td>
+  <td>0.604</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_zstd</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.755</td>
+  <td>0.69-0.80</td>
+  <td>3.0122</td>
+  <td>2.20</td>
+  <td>0.579</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_ticks_delta_zstd</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.556</td>
+  <td>0.49-0.70</td>
+  <td>2.9888</td>
+  <td>1.66</td>
+  <td>0.434</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_raw</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.759</td>
+  <td>0.73-0.80</td>
+  <td>2.9984</td>
+  <td>2.27</td>
+  <td>0.592</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>vx_default</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.683</td>
+  <td>0.63-0.71</td>
+  <td>3.0785</td>
+  <td>1.98</td>
+  <td>0.519</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>vx_compact</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.597</td>
+  <td>0.50-0.77</td>
+  <td>2.9967</td>
+  <td>1.77</td>
+  <td>0.465</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_zstd</td>
+  <td>long</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.617</td>
+  <td>0.60-0.64</td>
+  <td>2.5877</td>
+  <td>1.60</td>
+  <td>0.439</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_ticks_delta_zstd</td>
+  <td>long</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.646</td>
+  <td>0.62-0.67</td>
+  <td>2.5024</td>
+  <td>1.59</td>
+  <td>0.444</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_raw</td>
+  <td>long</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.766</td>
+  <td>0.73-0.78</td>
+  <td>2.7123</td>
+  <td>2.02</td>
+  <td>0.551</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>vx_default</td>
+  <td>long</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.617</td>
+  <td>0.58-0.65</td>
+  <td>2.5038</td>
+  <td>1.51</td>
+  <td>0.437</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>vx_compact</td>
+  <td>long</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.627</td>
+  <td>0.59-0.66</td>
+  <td>2.4337</td>
+  <td>1.57</td>
+  <td>0.429</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_zstd</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.726</td>
+  <td>0.70-0.78</td>
+  <td>2.9578</td>
+  <td>2.11</td>
+  <td>0.554</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_ticks_delta_zstd</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.700</td>
+  <td>0.68-0.71</td>
+  <td>2.7674</td>
+  <td>1.90</td>
+  <td>0.500</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>pq_raw</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.722</td>
+  <td>0.69-0.77</td>
+  <td>3.0113</td>
+  <td>2.15</td>
+  <td>0.561</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>vx_default</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.710</td>
+  <td>0.68-0.73</td>
+  <td>2.7544</td>
+  <td>1.96</td>
+  <td>0.518</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>vx_compact</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.703</td>
+  <td>0.67-0.73</td>
+  <td>2.7291</td>
+  <td>1.91</td>
+  <td>0.510</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_zstd</td>
+  <td>long</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.944</td>
+  <td>0.74-1.02</td>
+  <td>2.4234</td>
+  <td>2.32</td>
+  <td>0.167</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_ticks_delta_zstd</td>
+  <td>long</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.849</td>
+  <td>0.76-0.93</td>
+  <td>2.5024</td>
+  <td>2.05</td>
+  <td>0.156</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_raw</td>
+  <td>long</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.948</td>
+  <td>0.86-1.03</td>
+  <td>2.4286</td>
+  <td>2.31</td>
+  <td>0.154</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>vx_default</td>
+  <td>long</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.933</td>
+  <td>0.88-0.97</td>
+  <td>2.4316</td>
+  <td>2.25</td>
+  <td>0.154</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>vx_compact</td>
+  <td>long</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.853</td>
+  <td>0.77-0.90</td>
+  <td>2.4823</td>
+  <td>2.11</td>
+  <td>0.143</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_zstd</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.941</td>
+  <td>0.87-0.97</td>
+  <td>2.4497</td>
+  <td>2.27</td>
+  <td>0.158</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_ticks_delta_zstd</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.875</td>
+  <td>0.53-0.91</td>
+  <td>2.4353</td>
+  <td>2.07</td>
+  <td>0.147</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_raw</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.924</td>
+  <td>0.84-0.98</td>
+  <td>2.4346</td>
+  <td>2.29</td>
+  <td>0.166</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>vx_default</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.910</td>
+  <td>0.71-0.93</td>
+  <td>2.3899</td>
+  <td>2.15</td>
+  <td>0.147</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>vx_compact</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.884</td>
+  <td>0.53-0.90</td>
+  <td>2.4616</td>
+  <td>2.17</td>
+  <td>0.153</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_zstd</td>
+  <td>long</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.610</td>
+  <td>0.59-0.64</td>
+  <td>2.1975</td>
+  <td>1.37</td>
+  <td>0.096</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_ticks_delta_zstd</td>
+  <td>long</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.653</td>
+  <td>0.42-0.70</td>
+  <td>2.2080</td>
+  <td>1.45</td>
+  <td>0.100</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_raw</td>
+  <td>long</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.809</td>
+  <td>0.77-0.83</td>
+  <td>2.3832</td>
+  <td>1.93</td>
+  <td>0.131</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>vx_default</td>
+  <td>long</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.623</td>
+  <td>0.56-0.64</td>
+  <td>2.2149</td>
+  <td>1.38</td>
+  <td>0.093</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>vx_compact</td>
+  <td>long</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.626</td>
+  <td>0.59-0.69</td>
+  <td>2.2876</td>
+  <td>1.43</td>
+  <td>0.101</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_zstd</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.806</td>
+  <td>0.71-0.84</td>
+  <td>2.3953</td>
+  <td>1.89</td>
+  <td>0.128</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_ticks_delta_zstd</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.709</td>
+  <td>0.50-0.73</td>
+  <td>2.3246</td>
+  <td>1.65</td>
+  <td>0.113</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_raw</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.857</td>
+  <td>0.76-0.90</td>
+  <td>2.3065</td>
+  <td>2.02</td>
+  <td>0.139</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>vx_default</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.745</td>
+  <td>0.71-0.77</td>
+  <td>2.3089</td>
+  <td>1.72</td>
+  <td>0.114</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>vx_compact</td>
+  <td>wide</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.726</td>
+  <td>0.54-0.74</td>
+  <td>2.3545</td>
+  <td>1.68</td>
+  <td>0.117</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_zstd</td>
+  <td>long</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.892</td>
+  <td>0.82-0.96</td>
+  <td>2.5056</td>
+  <td>2.33</td>
+  <td>0.167</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_ticks_delta_zstd</td>
+  <td>long</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.842</td>
+  <td>0.77-0.92</td>
+  <td>2.5024</td>
+  <td>2.06</td>
+  <td>0.148</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_raw</td>
+  <td>long</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.911</td>
+  <td>0.79-0.96</td>
+  <td>2.6669</td>
+  <td>2.44</td>
+  <td>0.172</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>vx_default</td>
+  <td>long</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.876</td>
+  <td>0.80-0.95</td>
+  <td>2.5279</td>
+  <td>2.27</td>
+  <td>0.157</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>vx_compact</td>
+  <td>long</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.839</td>
+  <td>0.68-0.94</td>
+  <td>2.4823</td>
+  <td>2.09</td>
+  <td>0.147</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_zstd</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.906</td>
+  <td>0.78-0.93</td>
+  <td>2.7763</td>
+  <td>2.55</td>
+  <td>0.184</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_ticks_delta_zstd</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.586</td>
+  <td>0.51-0.87</td>
+  <td>2.6567</td>
+  <td>1.56</td>
+  <td>0.119</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_raw</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.915</td>
+  <td>0.86-0.95</td>
+  <td>2.7294</td>
+  <td>2.51</td>
+  <td>0.176</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>vx_default</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.729</td>
+  <td>0.61-0.76</td>
+  <td>2.7139</td>
+  <td>1.92</td>
+  <td>0.130</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>vx_compact</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.591</td>
+  <td>0.49-0.85</td>
+  <td>2.6221</td>
+  <td>1.50</td>
+  <td>0.106</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_zstd</td>
+  <td>long</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.603</td>
+  <td>0.59-0.63</td>
+  <td>2.2591</td>
+  <td>1.37</td>
+  <td>0.097</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_ticks_delta_zstd</td>
+  <td>long</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.648</td>
+  <td>0.55-0.69</td>
+  <td>2.2570</td>
+  <td>1.42</td>
+  <td>0.099</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_raw</td>
+  <td>long</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.810</td>
+  <td>0.74-0.86</td>
+  <td>2.3605</td>
+  <td>1.93</td>
+  <td>0.132</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>vx_default</td>
+  <td>long</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.614</td>
+  <td>0.60-0.64</td>
+  <td>2.2390</td>
+  <td>1.38</td>
+  <td>0.095</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>vx_compact</td>
+  <td>long</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.616</td>
+  <td>0.60-0.68</td>
+  <td>2.2390</td>
+  <td>1.38</td>
+  <td>0.103</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_zstd</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.846</td>
+  <td>0.81-0.86</td>
+  <td>2.4860</td>
+  <td>2.10</td>
+  <td>0.154</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_ticks_delta_zstd</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.711</td>
+  <td>0.69-0.72</td>
+  <td>2.3246</td>
+  <td>1.64</td>
+  <td>0.114</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>pq_raw</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.842</td>
+  <td>0.80-0.90</td>
+  <td>2.5628</td>
+  <td>2.14</td>
+  <td>0.157</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>vx_default</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.732</td>
+  <td>0.59-0.74</td>
+  <td>2.3494</td>
+  <td>1.72</td>
+  <td>0.124</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>vx_compact</td>
+  <td>wide</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.712</td>
+  <td>0.51-0.75</td>
+  <td>2.3010</td>
+  <td>1.68</td>
+  <td>0.116</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="s3decode-16">(a') fetch only, all datasets, per VM and config (median over datasets of the per-dataset median)</h2>
+<div class="units" id="s3decode-units-7">Throughput in GB/s. Higher is better. CPU seconds per GB. Lower is better for the same workload. Busy vCPUs describe resource use.</div><div class="sheet" tabindex="0"><table aria-describedby="s3decode-units-7">
+<thead>
+<tr>
+  <th>VM</th>
+  <th>C</th>
+  <th>range MB</th>
+  <th>comp GB/s</th>
+  <th>CPU-s/GB</th>
+  <th>vCPUs busy</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.813</td>
+  <td>2.6902</td>
+  <td>2.15</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.703</td>
+  <td>2.6385</td>
+  <td>1.84</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.763</td>
+  <td>2.9924</td>
+  <td>2.17</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.701</td>
+  <td>2.7207</td>
+  <td>1.90</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>16</td>
+  <td>4</td>
+  <td>0.917</td>
+  <td>2.4349</td>
+  <td>2.21</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>16</td>
+  <td>16</td>
+  <td>0.717</td>
+  <td>2.3077</td>
+  <td>1.67</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>64</td>
+  <td>4</td>
+  <td>0.859</td>
+  <td>2.6394</td>
+  <td>2.18</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>64</td>
+  <td>16</td>
+  <td>0.712</td>
+  <td>2.3128</td>
+  <td>1.66</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="s3decode-17">(b) fetch + decode pipelined (config C=16, 4 MB) vs (c) decode only from RAM</h2>
+<div class="units" id="s3decode-units-8">Throughput in GB/s. Higher is better. CPU seconds per GB. Lower is better for the same workload. Busy vCPUs describe resource use. Utilization describes CPU load.</div><div class="sheet" tabindex="0"><table aria-describedby="s3decode-units-8">
+<thead>
+<tr>
+  <th>VM</th>
+  <th>format</th>
+  <th>table</th>
+  <th>comp GB/s (b)</th>
+  <th>dec GB/s (b)</th>
+  <th>range (b)</th>
+  <th>vCPUs busy (b)</th>
+  <th>util total (b)</th>
+  <th>CPU-s/comp GB (b)</th>
+  <th>comp GB/s (c)</th>
+  <th>dec GB/s (c)</th>
+  <th>range (c)</th>
+  <th>CPU-s/comp GB (c)</th>
+  <th>vCPUs busy (c)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Parquet zstd</td>
+  <td>long</td>
+  <td>0.402</td>
+  <td>1.506</td>
+  <td>1.47-1.72</td>
+  <td>2.43</td>
+  <td>0.629</td>
+  <td>6.120</td>
+  <td>0.687</td>
+  <td>2.570</td>
+  <td>2.54-2.65</td>
+  <td>3.307</td>
+  <td>2.29</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Parquet zstd</td>
+  <td>wide</td>
+  <td>0.508</td>
+  <td>0.600</td>
+  <td>0.58-0.67</td>
+  <td>2.86</td>
+  <td>0.737</td>
+  <td>5.625</td>
+  <td>1.171</td>
+  <td>1.382</td>
+  <td>1.35-1.39</td>
+  <td>2.849</td>
+  <td>3.33</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>long</td>
+  <td>0.394</td>
+  <td>3.542</td>
+  <td>3.44-3.98</td>
+  <td>2.69</td>
+  <td>0.690</td>
+  <td>6.722</td>
+  <td>0.714</td>
+  <td>6.427</td>
+  <td>6.32-6.83</td>
+  <td>3.974</td>
+  <td>2.87</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>wide</td>
+  <td>0.394</td>
+  <td>1.419</td>
+  <td>1.38-1.58</td>
+  <td>2.55</td>
+  <td>0.661</td>
+  <td>6.365</td>
+  <td>0.763</td>
+  <td>2.746</td>
+  <td>2.72-2.81</td>
+  <td>3.598</td>
+  <td>2.72</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Parquet uncompressed</td>
+  <td>long</td>
+  <td>0.694</td>
+  <td>1.435</td>
+  <td>1.38-1.80</td>
+  <td>2.51</td>
+  <td>0.658</td>
+  <td>3.609</td>
+  <td>3.606</td>
+  <td>7.457</td>
+  <td>7.14-7.66</td>
+  <td>0.863</td>
+  <td>3.11</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Parquet uncompressed</td>
+  <td>wide</td>
+  <td>0.699</td>
+  <td>0.583</td>
+  <td>0.56-0.71</td>
+  <td>2.49</td>
+  <td>0.654</td>
+  <td>3.588</td>
+  <td>3.175</td>
+  <td>2.646</td>
+  <td>2.62-2.69</td>
+  <td>0.846</td>
+  <td>2.70</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Vortex default</td>
+  <td>long</td>
+  <td>0.563</td>
+  <td>2.441</td>
+  <td>2.01-3.06</td>
+  <td>2.52</td>
+  <td>0.656</td>
+  <td>4.478</td>
+  <td>2.651</td>
+  <td>11.487</td>
+  <td>7.23-12.83</td>
+  <td>1.059</td>
+  <td>2.87</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Vortex default</td>
+  <td>wide</td>
+  <td>0.369</td>
+  <td>0.957</td>
+  <td>0.86-1.13</td>
+  <td>1.62</td>
+  <td>0.427</td>
+  <td>4.415</td>
+  <td>0.646</td>
+  <td>1.675</td>
+  <td>1.50-1.96</td>
+  <td>1.620</td>
+  <td>1.05</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Vortex compact</td>
+  <td>long</td>
+  <td>0.274</td>
+  <td>2.399</td>
+  <td>1.94-2.84</td>
+  <td>2.97</td>
+  <td>0.767</td>
+  <td>10.854</td>
+  <td>0.487</td>
+  <td>4.267</td>
+  <td>3.48-4.65</td>
+  <td>6.863</td>
+  <td>3.34</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Vortex compact</td>
+  <td>wide</td>
+  <td>0.195</td>
+  <td>0.668</td>
+  <td>0.60-0.72</td>
+  <td>1.32</td>
+  <td>0.343</td>
+  <td>6.849</td>
+  <td>0.239</td>
+  <td>0.820</td>
+  <td>0.80-0.88</td>
+  <td>4.335</td>
+  <td>1.03</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Parquet zstd</td>
+  <td>long</td>
+  <td>0.468</td>
+  <td>1.750</td>
+  <td>1.68-1.82</td>
+  <td>2.60</td>
+  <td>0.170</td>
+  <td>5.442</td>
+  <td>0.815</td>
+  <td>3.049</td>
+  <td>2.90-3.11</td>
+  <td>2.937</td>
+  <td>2.37</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Parquet zstd</td>
+  <td>wide</td>
+  <td>0.771</td>
+  <td>0.910</td>
+  <td>0.81-0.96</td>
+  <td>4.37</td>
+  <td>0.283</td>
+  <td>5.680</td>
+  <td>2.638</td>
+  <td>3.113</td>
+  <td>3.03-3.19</td>
+  <td>3.067</td>
+  <td>8.12</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>long</td>
+  <td>0.468</td>
+  <td>4.213</td>
+  <td>3.95-4.42</td>
+  <td>2.95</td>
+  <td>0.195</td>
+  <td>6.379</td>
+  <td>0.883</td>
+  <td>7.945</td>
+  <td>7.71-8.33</td>
+  <td>3.631</td>
+  <td>3.21</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>wide</td>
+  <td>0.494</td>
+  <td>1.777</td>
+  <td>1.72-1.87</td>
+  <td>3.73</td>
+  <td>0.238</td>
+  <td>7.527</td>
+  <td>1.032</td>
+  <td>3.714</td>
+  <td>3.59-3.80</td>
+  <td>4.981</td>
+  <td>5.09</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Parquet uncompressed</td>
+  <td>long</td>
+  <td>0.835</td>
+  <td>1.728</td>
+  <td>1.66-1.78</td>
+  <td>2.74</td>
+  <td>0.184</td>
+  <td>3.291</td>
+  <td>4.444</td>
+  <td>9.191</td>
+  <td>8.79-9.42</td>
+  <td>0.783</td>
+  <td>3.42</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Parquet uncompressed</td>
+  <td>wide</td>
+  <td>0.868</td>
+  <td>0.724</td>
+  <td>0.67-0.78</td>
+  <td>3.13</td>
+  <td>0.208</td>
+  <td>3.575</td>
+  <td>4.437</td>
+  <td>3.697</td>
+  <td>3.59-3.76</td>
+  <td>1.153</td>
+  <td>5.14</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Vortex default</td>
+  <td>long</td>
+  <td>0.611</td>
+  <td>2.649</td>
+  <td>2.42-3.14</td>
+  <td>3.33</td>
+  <td>0.217</td>
+  <td>5.296</td>
+  <td>3.210</td>
+  <td>13.910</td>
+  <td>12.20-16.62</td>
+  <td>1.685</td>
+  <td>5.42</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Vortex default</td>
+  <td>wide</td>
+  <td>0.386</td>
+  <td>1.000</td>
+  <td>0.95-1.10</td>
+  <td>1.64</td>
+  <td>0.110</td>
+  <td>4.213</td>
+  <td>0.562</td>
+  <td>1.458</td>
+  <td>1.27-1.69</td>
+  <td>1.904</td>
+  <td>1.06</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Vortex compact</td>
+  <td>long</td>
+  <td>0.399</td>
+  <td>3.499</td>
+  <td>2.99-4.21</td>
+  <td>4.99</td>
+  <td>0.331</td>
+  <td>12.120</td>
+  <td>1.024</td>
+  <td>8.973</td>
+  <td>7.60-10.01</td>
+  <td>8.031</td>
+  <td>8.33</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Vortex compact</td>
+  <td>wide</td>
+  <td>0.195</td>
+  <td>0.668</td>
+  <td>0.60-0.71</td>
+  <td>1.31</td>
+  <td>0.087</td>
+  <td>6.742</td>
+  <td>0.226</td>
+  <td>0.773</td>
+  <td>0.74-0.83</td>
+  <td>4.548</td>
+  <td>1.03</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="s3decode-18">CPU-seconds per GB split (per compressed GB, and per decoded GB)</h2>
+<div class="units" id="s3decode-units-9">CPU seconds per GB. Lower is better for the same workload.</div><div class="sheet" tabindex="0"><table aria-describedby="s3decode-units-9">
+<thead>
+<tr>
+  <th>VM</th>
+  <th>format</th>
+  <th>table</th>
+  <th>fetch CPU-s/comp GB (a)</th>
+  <th>decode CPU-s/comp GB (c, RAM)</th>
+  <th>pipeline total CPU-s/comp GB (b)</th>
+  <th>pipeline minus fetch (b-a)</th>
+  <th>decode CPU-s/dec GB (c)</th>
+  <th>fetch CPU-s/dec GB (a)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Parquet zstd</td>
+  <td>long</td>
+  <td>2.711</td>
+  <td>3.307</td>
+  <td>6.120</td>
+  <td>3.409</td>
+  <td>0.883</td>
+  <td>0.724</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Parquet zstd</td>
+  <td>wide</td>
+  <td>2.740</td>
+  <td>2.849</td>
+  <td>5.625</td>
+  <td>2.885</td>
+  <td>2.414</td>
+  <td>2.322</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>long</td>
+  <td>2.650</td>
+  <td>3.974</td>
+  <td>6.722</td>
+  <td>4.072</td>
+  <td>0.442</td>
+  <td>0.294</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>wide</td>
+  <td>2.712</td>
+  <td>3.598</td>
+  <td>6.365</td>
+  <td>3.653</td>
+  <td>1.000</td>
+  <td>0.753</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Parquet uncompressed</td>
+  <td>long</td>
+  <td>2.690</td>
+  <td>0.863</td>
+  <td>3.609</td>
+  <td>0.919</td>
+  <td>0.417</td>
+  <td>1.300</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Parquet uncompressed</td>
+  <td>wide</td>
+  <td>2.691</td>
+  <td>0.846</td>
+  <td>3.588</td>
+  <td>0.897</td>
+  <td>1.015</td>
+  <td>3.229</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Vortex default</td>
+  <td>long</td>
+  <td>2.672</td>
+  <td>1.059</td>
+  <td>4.478</td>
+  <td>1.806</td>
+  <td>0.244</td>
+  <td>0.617</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Vortex default</td>
+  <td>wide</td>
+  <td>2.673</td>
+  <td>1.620</td>
+  <td>4.415</td>
+  <td>1.742</td>
+  <td>0.625</td>
+  <td>1.031</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Vortex compact</td>
+  <td>long</td>
+  <td>2.726</td>
+  <td>6.863</td>
+  <td>10.854</td>
+  <td>8.128</td>
+  <td>0.783</td>
+  <td>0.311</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>Vortex compact</td>
+  <td>wide</td>
+  <td>2.676</td>
+  <td>4.335</td>
+  <td>6.849</td>
+  <td>4.174</td>
+  <td>1.265</td>
+  <td>0.781</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Parquet zstd</td>
+  <td>long</td>
+  <td>2.423</td>
+  <td>2.937</td>
+  <td>5.442</td>
+  <td>3.019</td>
+  <td>0.785</td>
+  <td>0.647</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Parquet zstd</td>
+  <td>wide</td>
+  <td>2.450</td>
+  <td>3.067</td>
+  <td>5.680</td>
+  <td>3.230</td>
+  <td>2.599</td>
+  <td>2.076</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>long</td>
+  <td>2.502</td>
+  <td>3.631</td>
+  <td>6.379</td>
+  <td>3.876</td>
+  <td>0.404</td>
+  <td>0.278</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>wide</td>
+  <td>2.435</td>
+  <td>4.981</td>
+  <td>7.527</td>
+  <td>5.092</td>
+  <td>1.384</td>
+  <td>0.677</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Parquet uncompressed</td>
+  <td>long</td>
+  <td>2.429</td>
+  <td>0.783</td>
+  <td>3.291</td>
+  <td>0.863</td>
+  <td>0.379</td>
+  <td>1.174</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Parquet uncompressed</td>
+  <td>wide</td>
+  <td>2.435</td>
+  <td>1.153</td>
+  <td>3.575</td>
+  <td>1.140</td>
+  <td>1.384</td>
+  <td>2.922</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Vortex default</td>
+  <td>long</td>
+  <td>2.432</td>
+  <td>1.685</td>
+  <td>5.296</td>
+  <td>2.865</td>
+  <td>0.389</td>
+  <td>0.561</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Vortex default</td>
+  <td>wide</td>
+  <td>2.390</td>
+  <td>1.904</td>
+  <td>4.213</td>
+  <td>1.823</td>
+  <td>0.734</td>
+  <td>0.921</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Vortex compact</td>
+  <td>long</td>
+  <td>2.482</td>
+  <td>8.031</td>
+  <td>12.120</td>
+  <td>9.637</td>
+  <td>0.917</td>
+  <td>0.283</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>Vortex compact</td>
+  <td>wide</td>
+  <td>2.462</td>
+  <td>4.548</td>
+  <td>6.742</td>
+  <td>4.281</td>
+  <td>1.327</td>
+  <td>0.718</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="s3decode-19">Dataset sizes (median over runs)</h2>
+<div class="units" id="s3decode-units-10">Decoded size ÷ compressed size. Higher means better compression. File sizes are in GB.</div><div class="sheet" tabindex="0"><table aria-describedby="s3decode-units-10">
+<thead>
+<tr>
+  <th>table</th>
+  <th>format</th>
+  <th>compressed bytes</th>
+  <th>decoded (Arrow) bytes</th>
+  <th>ratio dec/comp</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>long</td>
+  <td>Parquet zstd</td>
+  <td>0.487 GB</td>
+  <td>1.823 GB</td>
+  <td>3.74</td>
+</tr>
+<tr>
+  <td>long</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>0.204 GB</td>
+  <td>1.834 GB</td>
+  <td>9.00</td>
+</tr>
+<tr>
+  <td>long</td>
+  <td>Parquet uncompressed</td>
+  <td>0.881 GB</td>
+  <td>1.823 GB</td>
+  <td>2.07</td>
+</tr>
+<tr>
+  <td>long</td>
+  <td>Vortex default</td>
+  <td>0.415 GB</td>
+  <td>1.800 GB</td>
+  <td>4.33</td>
+</tr>
+<tr>
+  <td>long</td>
+  <td>Vortex compact</td>
+  <td>0.205 GB</td>
+  <td>1.800 GB</td>
+  <td>8.76</td>
+</tr>
+<tr>
+  <td>wide</td>
+  <td>Parquet zstd</td>
+  <td>0.551 GB</td>
+  <td>0.650 GB</td>
+  <td>1.18</td>
+</tr>
+<tr>
+  <td>wide</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>0.181 GB</td>
+  <td>0.650 GB</td>
+  <td>3.60</td>
+</tr>
+<tr>
+  <td>wide</td>
+  <td>Parquet uncompressed</td>
+  <td>0.780 GB</td>
+  <td>0.650 GB</td>
+  <td>0.83</td>
+</tr>
+<tr>
+  <td>wide</td>
+  <td>Vortex default</td>
+  <td>0.247 GB</td>
+  <td>0.640 GB</td>
+  <td>2.59</td>
+</tr>
+<tr>
+  <td>wide</td>
+  <td>Vortex compact</td>
+  <td>0.187 GB</td>
+  <td>0.640 GB</td>
+  <td>3.43</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="s3decode-20">9. Throughput model output (<code>model.py</code>)</h2>
+<div class="units" id="s3decode-units-11">Throughput in GB/s. Higher is better. CPU seconds per GB. Lower is better for the same workload. Busy vCPUs describe resource use. Decoded size ÷ compressed size. Higher means better compression.</div><div class="sheet" tabindex="0"><table aria-describedby="s3decode-units-11">
+<thead>
+<tr>
+  <th>VM</th>
+  <th>vCPU</th>
+  <th>NIC GB/s</th>
+  <th>format</th>
+  <th>table</th>
+  <th>fetch CPU/GB copy (a)</th>
+  <th>fetch CPU/GB nocopy (diag)</th>
+  <th>decode CPU/comp GB (c)</th>
+  <th>dec/comp ratio</th>
+  <th>CPU-bound comp GB/s (copy)</th>
+  <th>comp GB/s limit (copy)</th>
+  <th>dec GB/s (copy)</th>
+  <th>dec GB/s (nocopy)</th>
+  <th>dec GB/s (nocopy - TLS AES)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>4</td>
+  <td>1.562</td>
+  <td>Parquet zstd</td>
+  <td>long</td>
+  <td>2.71</td>
+  <td>1.35</td>
+  <td>3.31</td>
+  <td>3.74</td>
+  <td>0.66</td>
+  <td>0.66</td>
+  <td>2.49</td>
+  <td>3.22</td>
+  <td>3.26</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>4</td>
+  <td>1.562</td>
+  <td>Parquet zstd</td>
+  <td>wide</td>
+  <td>2.74</td>
+  <td>1.35</td>
+  <td>2.85</td>
+  <td>1.18</td>
+  <td>0.72</td>
+  <td>0.72</td>
+  <td>0.84</td>
+  <td>1.13</td>
+  <td>1.14</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>4</td>
+  <td>1.562</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>long</td>
+  <td>2.65</td>
+  <td>1.35</td>
+  <td>3.97</td>
+  <td>9.00</td>
+  <td>0.60</td>
+  <td>0.60</td>
+  <td>5.43</td>
+  <td>6.77</td>
+  <td>6.84</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>4</td>
+  <td>1.562</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>wide</td>
+  <td>2.71</td>
+  <td>1.35</td>
+  <td>3.60</td>
+  <td>3.60</td>
+  <td>0.63</td>
+  <td>0.63</td>
+  <td>2.28</td>
+  <td>2.91</td>
+  <td>2.95</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>4</td>
+  <td>1.562</td>
+  <td>Parquet uncompressed</td>
+  <td>long</td>
+  <td>2.69</td>
+  <td>1.35</td>
+  <td>0.86</td>
+  <td>2.07</td>
+  <td>1.13</td>
+  <td>1.13</td>
+  <td>2.33</td>
+  <td>3.23</td>
+  <td>3.23</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>4</td>
+  <td>1.562</td>
+  <td>Parquet uncompressed</td>
+  <td>wide</td>
+  <td>2.69</td>
+  <td>1.35</td>
+  <td>0.85</td>
+  <td>0.83</td>
+  <td>1.13</td>
+  <td>1.13</td>
+  <td>0.94</td>
+  <td>1.30</td>
+  <td>1.30</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>4</td>
+  <td>1.562</td>
+  <td>Vortex default</td>
+  <td>long</td>
+  <td>2.67</td>
+  <td>1.35</td>
+  <td>1.06</td>
+  <td>4.33</td>
+  <td>1.07</td>
+  <td>1.07</td>
+  <td>4.65</td>
+  <td>6.77</td>
+  <td>6.77</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>4</td>
+  <td>1.562</td>
+  <td>Vortex default</td>
+  <td>wide</td>
+  <td>2.67</td>
+  <td>1.35</td>
+  <td>1.62</td>
+  <td>2.59</td>
+  <td>0.93</td>
+  <td>0.93</td>
+  <td>2.42</td>
+  <td>3.50</td>
+  <td>3.57</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>4</td>
+  <td>1.562</td>
+  <td>Vortex compact</td>
+  <td>long</td>
+  <td>2.73</td>
+  <td>1.35</td>
+  <td>6.86</td>
+  <td>8.76</td>
+  <td>0.42</td>
+  <td>0.42</td>
+  <td>3.65</td>
+  <td>4.27</td>
+  <td>4.30</td>
+</tr>
+<tr>
+  <td>m8i.xlarge</td>
+  <td>4</td>
+  <td>1.562</td>
+  <td>Vortex compact</td>
+  <td>wide</td>
+  <td>2.68</td>
+  <td>1.35</td>
+  <td>4.33</td>
+  <td>3.43</td>
+  <td>0.57</td>
+  <td>0.57</td>
+  <td>1.96</td>
+  <td>2.41</td>
+  <td>2.44</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>16</td>
+  <td>3.125</td>
+  <td>Parquet zstd</td>
+  <td>long</td>
+  <td>2.42</td>
+  <td>1.66</td>
+  <td>2.94</td>
+  <td>3.74</td>
+  <td>2.98</td>
+  <td>2.98</td>
+  <td>11.17</td>
+  <td>11.70</td>
+  <td>11.70</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>16</td>
+  <td>3.125</td>
+  <td>Parquet zstd</td>
+  <td>wide</td>
+  <td>2.45</td>
+  <td>1.66</td>
+  <td>3.07</td>
+  <td>1.18</td>
+  <td>2.90</td>
+  <td>2.90</td>
+  <td>3.42</td>
+  <td>3.69</td>
+  <td>3.69</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>16</td>
+  <td>3.125</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>long</td>
+  <td>2.50</td>
+  <td>1.66</td>
+  <td>3.63</td>
+  <td>9.00</td>
+  <td>2.61</td>
+  <td>2.61</td>
+  <td>23.47</td>
+  <td>27.19</td>
+  <td>27.50</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>16</td>
+  <td>3.125</td>
+  <td>Parquet ticks+DELTA+zstd</td>
+  <td>wide</td>
+  <td>2.44</td>
+  <td>1.66</td>
+  <td>4.98</td>
+  <td>3.60</td>
+  <td>2.16</td>
+  <td>2.16</td>
+  <td>7.77</td>
+  <td>8.67</td>
+  <td>8.74</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>16</td>
+  <td>3.125</td>
+  <td>Parquet uncompressed</td>
+  <td>long</td>
+  <td>2.43</td>
+  <td>1.66</td>
+  <td>0.78</td>
+  <td>2.07</td>
+  <td>4.98</td>
+  <td>3.12</td>
+  <td>6.46</td>
+  <td>6.46</td>
+  <td>6.46</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>16</td>
+  <td>3.125</td>
+  <td>Parquet uncompressed</td>
+  <td>wide</td>
+  <td>2.43</td>
+  <td>1.66</td>
+  <td>1.15</td>
+  <td>0.83</td>
+  <td>4.46</td>
+  <td>3.12</td>
+  <td>2.60</td>
+  <td>2.60</td>
+  <td>2.60</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>16</td>
+  <td>3.125</td>
+  <td>Vortex default</td>
+  <td>long</td>
+  <td>2.43</td>
+  <td>1.66</td>
+  <td>1.69</td>
+  <td>4.33</td>
+  <td>3.89</td>
+  <td>3.12</td>
+  <td>13.54</td>
+  <td>13.54</td>
+  <td>13.54</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>16</td>
+  <td>3.125</td>
+  <td>Vortex default</td>
+  <td>wide</td>
+  <td>2.39</td>
+  <td>1.66</td>
+  <td>1.90</td>
+  <td>2.59</td>
+  <td>3.73</td>
+  <td>3.12</td>
+  <td>8.11</td>
+  <td>8.11</td>
+  <td>8.11</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>16</td>
+  <td>3.125</td>
+  <td>Vortex compact</td>
+  <td>long</td>
+  <td>2.48</td>
+  <td>1.66</td>
+  <td>8.03</td>
+  <td>8.76</td>
+  <td>1.52</td>
+  <td>1.52</td>
+  <td>13.33</td>
+  <td>14.46</td>
+  <td>14.55</td>
+</tr>
+<tr>
+  <td>m8i.4xlarge</td>
+  <td>16</td>
+  <td>3.125</td>
+  <td>Vortex compact</td>
+  <td>wide</td>
+  <td>2.46</td>
+  <td>1.66</td>
+  <td>4.55</td>
+  <td>3.43</td>
+  <td>2.28</td>
+  <td>2.28</td>
+  <td>7.82</td>
+  <td>8.83</td>
+  <td>8.91</td>
+</tr>
+</tbody>
+</table></div>
+<p>AES-GCM estimate per GB (CPU-s): 0.0590 (AES-128-GCM)
+nocopy fetch CPU/GB medians: {'m8i.xlarge': 1.345, 'm8i.4xlarge': 1.664}</p>
+</div></div></section>
+<section class="study" id="bulkingest" hidden>
+    <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
+    <h1>One upload or two?</h1><p>Direct Parquet versus Arrow IPC staging and later compaction on S3 Express.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/bulkingest/RESULTS.md">Original report ↗</a><span>Historical study · scripts not retained</span></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#bulkingest-1">Bulk ingest: L0 Arrow IPC + compaction + one publish vs direct Parquet</a><a href="#bulkingest-2">Answer</a><a href="#bulkingest-3">Caveat: the three runs overlapped</a><a href="#bulkingest-4">Per N (from analyze.py on the host)</a><a href="#bulkingest-5">N = 8</a><a href="#bulkingest-6">N = 16</a><a href="#bulkingest-7">N = 32</a><a href="#bulkingest-8">Summary across N (zstd unless noted)</a><a href="#bulkingest-9">Publish commit (pyiceberg 0.12.0 add_files, one table per curve point)</a><a href="#bulkingest-10">Spot checks (verify stage, all runs)</a><a href="#bulkingest-11">Notes</a></aside><div class="paper"><h2 id="bulkingest-1">Bulk ingest: L0 Arrow IPC + compaction + one publish vs direct Parquet</h2>
+<p>Question: is &quot;N workers write uncompressed Arrow IPC
+L0 to S3, then compaction to Parquet, then one publish commit&quot; efficient, compared with writing Parquet directly?</p>
+<p>AWS EC2, region us-east-2, workers
+<code>m8i.xlarge</code> (4 vCPU), scheduler <code>m8i.large</code>, S3 Express directory bucket (<code>use2-az1</code>). Driver: <code>bulk_host.py</code>
+on the Jupyter host, analysis: <code>analyze.py</code>.</p>
+<h2 id="bulkingest-2">Answer</h2>
+<ul>
+<li><strong>The producer's critical path is about 2x shorter.</strong> An L0 write takes 0.43-0.50x the time of a direct
+zstd Parquet write (0.49-0.58x against lz4) for the same data.</li>
+<li><strong>The whole path is not cheaper.</strong> L0 plus compaction takes 1.65-1.83x the wall time of a direct zstd
+write (1.85-2.01x against lz4). Approximate cluster CPU is 1.28-1.36x the direct write. S3 traffic is about
+5x: about 144 GB transferred (57 GB L0 write, 58 GB read back by compaction, 29 GB Parquet write) against
+29 GB for the direct write.</li>
+<li><strong>The publish commit does not depend on the path.</strong> Both paths produce the same 1520 files, so the commit
+costs the same: about 2.6 s for 1520 files, roughly linear in file count (about 1.7 ms per file).</li>
+<li><strong>Correctness holds.</strong> Compacted output equals direct output on every checked cell and file, and the
+Iceberg read check matches the generator.</li>
+</ul>
+<p>So the design is sound if the goal is to take Parquet encoding off the producer's critical path. It costs about
+30% more CPU and about 1.7-2x the wall time in total, so it is not a throughput win. It pays off only if
+compaction runs on capacity that would otherwise sit idle.</p>
+<h2 id="bulkingest-3">Caveat: the three runs overlapped</h2>
+<p>The N=8, N=16 and N=32 runs were launched together, as the task allowed. Their stages overlapped on the same
+S3 bucket (timeline below), so absolute times per N are affected by the other runs. The ratios (L0 vs direct,
+compaction vs direct, L0+compaction vs direct) stay within about 0.2x of each other across N=8/16/32, so the
+conclusion does not depend on the overlap. For clean absolute numbers, rerun the three N sequentially.</p>
+<p>Stage timeline (host UTC; start-end of each stage from <code>run-n*.out</code>):</p>
+<div class="units" id="bulkingest-units-0">UTC clock times (HH:MM:SS). Ranges show stage start and end times.</div><div class="sheet" tabindex="0"><table aria-describedby="bulkingest-units-0">
+<thead>
+<tr>
+  <th>run</th>
+  <th>workers ready</th>
+  <th>l0</th>
+  <th>direct zstd</th>
+  <th>direct lz4</th>
+  <th>compact zstd</th>
+  <th>compact lz4</th>
+  <th>verify</th>
+  <th>publish</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>N=8</td>
+  <td>00:05:52</td>
+  <td>00:05:52-00:06:15</td>
+  <td>00:06:15-00:06:55</td>
+  <td>00:06:55-00:07:30</td>
+  <td>00:07:30-00:08:08</td>
+  <td>00:08:08-00:08:44</td>
+  <td>00:08:44-00:09:07</td>
+  <td>00:09:07-00:09:14</td>
+</tr>
+<tr>
+  <td>N=16</td>
+  <td>00:05:53</td>
+  <td>00:05:53-00:06:04</td>
+  <td>00:06:04-00:06:24</td>
+  <td>00:06:24-00:06:42</td>
+  <td>00:06:42-00:07:04</td>
+  <td>00:07:04-00:07:24</td>
+  <td>00:07:24-00:07:46</td>
+  <td>00:07:46-00:07:53</td>
+</tr>
+<tr>
+  <td>N=32</td>
+  <td>00:06:07</td>
+  <td>00:06:07-00:06:13</td>
+  <td>00:06:13-00:06:23</td>
+  <td>00:06:23-00:06:33</td>
+  <td>00:06:33-00:06:44</td>
+  <td>00:06:44-00:06:55</td>
+  <td>00:06:55-00:07:18</td>
+  <td>00:07:18-00:07:25</td>
+</tr>
+</tbody>
+</table></div>
+<p>All three L0 and direct stages ran between about 00:05:52 and 00:07:30, so they shared the bucket.</p>
+<h2 id="bulkingest-4">Per N (from <code>analyze.py</code> on the host)</h2>
+<p>Wall times are the slowest worker's timed section. Generation is untimed for L0 and direct writes. The
+compaction stage times the read from L0, convert, encode and upload.</p>
+<h3 id="bulkingest-5">N = 8</h3>
+<div class="units" id="bulkingest-units-1">Lower is better for elapsed seconds and transferred GB. Objects are counts. CPU utilization is a fraction of capacity (1 = 100%), not a performance score.</div><div class="sheet" tabindex="0"><table aria-describedby="bulkingest-units-1">
+<thead>
+<tr>
+  <th>stage</th>
+  <th>wall s</th>
+  <th>objects</th>
+  <th>GB out</th>
+  <th>GB in</th>
+  <th>CPU util mean (min-max)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>L0 (uncompressed Arrow IPC)</td>
+  <td>14.9</td>
+  <td>1520</td>
+  <td>57.1</td>
+  <td>-</td>
+  <td>0.45 (0.43-0.51)</td>
+</tr>
+<tr>
+  <td>direct Parquet zstd</td>
+  <td>32.0</td>
+  <td>1520</td>
+  <td>28.8</td>
+  <td>-</td>
+  <td>0.71 (0.68-0.80)</td>
+</tr>
+<tr>
+  <td>direct Parquet lz4</td>
+  <td>27.5</td>
+  <td>1520</td>
+  <td>30.3</td>
+  <td>-</td>
+  <td>0.68 (0.66-0.78)</td>
+</tr>
+<tr>
+  <td>compaction to zstd</td>
+  <td>38.0</td>
+  <td>1520</td>
+  <td>28.9</td>
+  <td>57.8</td>
+  <td>0.59 (0.58-0.62)</td>
+</tr>
+<tr>
+  <td>compaction to lz4</td>
+  <td>35.9</td>
+  <td>1520</td>
+  <td>30.2</td>
+  <td>57.8</td>
+  <td>0.56 (0.54-0.59)</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>zstd: L0 + compaction = 52.9 s vs direct zstd 32.0 s (ratio 1.65); compaction alone 1.19x direct.</li>
+<li>lz4: L0 + compaction = 50.8 s vs direct lz4 27.5 s (ratio 1.85); compaction alone 1.31x direct.</li>
+</ul>
+<h3 id="bulkingest-6">N = 16</h3>
+<div class="units" id="bulkingest-units-2">Lower is better for elapsed seconds and transferred GB. Objects are counts. CPU utilization is a fraction of capacity (1 = 100%), not a performance score.</div><div class="sheet" tabindex="0"><table aria-describedby="bulkingest-units-2">
+<thead>
+<tr>
+  <th>stage</th>
+  <th>wall s</th>
+  <th>objects</th>
+  <th>GB out</th>
+  <th>GB in</th>
+  <th>CPU util mean (min-max)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>L0</td>
+  <td>7.1</td>
+  <td>1520</td>
+  <td>57.7</td>
+  <td>-</td>
+  <td>0.48 (0.40-0.54)</td>
+</tr>
+<tr>
+  <td>direct Parquet zstd</td>
+  <td>16.4</td>
+  <td>1520</td>
+  <td>28.9</td>
+  <td>-</td>
+  <td>0.75 (0.68-0.80)</td>
+</tr>
+<tr>
+  <td>direct Parquet lz4</td>
+  <td>14.5</td>
+  <td>1520</td>
+  <td>30.2</td>
+  <td>-</td>
+  <td>0.72 (0.65-0.78)</td>
+</tr>
+<tr>
+  <td>compaction to zstd</td>
+  <td>21.2</td>
+  <td>1520</td>
+  <td>28.8</td>
+  <td>58.7</td>
+  <td>0.59 (0.56-0.63)</td>
+</tr>
+<tr>
+  <td>compaction to lz4</td>
+  <td>20.2</td>
+  <td>1520</td>
+  <td>30.3</td>
+  <td>58.6</td>
+  <td>0.57 (0.53-0.61)</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>zstd: L0 + compaction = 28.3 s vs direct zstd 16.4 s (ratio 1.73); compaction alone 1.29x direct.</li>
+<li>lz4: L0 + compaction = 27.3 s vs direct lz4 14.5 s (ratio 1.88); compaction alone 1.39x direct.</li>
+</ul>
+<h3 id="bulkingest-7">N = 32</h3>
+<div class="units" id="bulkingest-units-3">Lower is better for elapsed seconds and transferred GB. Objects are counts. CPU utilization is a fraction of capacity (1 = 100%), not a performance score.</div><div class="sheet" tabindex="0"><table aria-describedby="bulkingest-units-3">
+<thead>
+<tr>
+  <th>stage</th>
+  <th>wall s</th>
+  <th>objects</th>
+  <th>GB out</th>
+  <th>GB in</th>
+  <th>CPU util mean (min-max)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>L0</td>
+  <td>4.2</td>
+  <td>1520</td>
+  <td>58.0</td>
+  <td>-</td>
+  <td>0.47 (0.40-0.54)</td>
+</tr>
+<tr>
+  <td>direct Parquet zstd</td>
+  <td>8.4</td>
+  <td>1520</td>
+  <td>28.9</td>
+  <td>-</td>
+  <td>0.73 (0.66-0.80)</td>
+</tr>
+<tr>
+  <td>direct Parquet lz4</td>
+  <td>7.2</td>
+  <td>1520</td>
+  <td>30.2</td>
+  <td>-</td>
+  <td>0.70 (0.63-0.78)</td>
+</tr>
+<tr>
+  <td>compaction to zstd</td>
+  <td>11.2</td>
+  <td>1520</td>
+  <td>28.8</td>
+  <td>60.0</td>
+  <td>0.57 (0.50-0.63)</td>
+</tr>
+<tr>
+  <td>compaction to lz4</td>
+  <td>10.3</td>
+  <td>1520</td>
+  <td>30.5</td>
+  <td>60.3</td>
+  <td>0.55 (0.50-0.60)</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>zstd: L0 + compaction = 15.4 s vs direct zstd 8.4 s (ratio 1.83); compaction alone 1.34x direct.</li>
+<li>lz4: L0 + compaction = 14.5 s vs direct lz4 7.2 s (ratio 2.01); compaction alone 1.42x direct.</li>
+</ul>
+<h3 id="bulkingest-8">Summary across N (zstd unless noted)</h3>
+<div class="units" id="bulkingest-units-4">Elapsed time in seconds (s). Lower is better. Ratios divide stage time by direct-write time. Lower is better. 1× means equal time.</div><div class="sheet" tabindex="0"><table aria-describedby="bulkingest-units-4">
+<thead>
+<tr>
+  <th>N</th>
+  <th>L0 write s</th>
+  <th>direct zstd s</th>
+  <th>direct lz4 s</th>
+  <th>compaction zstd s</th>
+  <th>L0+compaction vs direct zstd</th>
+  <th>(lz4)</th>
+  <th>compaction alone vs direct zstd</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>8</td>
+  <td>14.9</td>
+  <td>32.0</td>
+  <td>27.5</td>
+  <td>38.0</td>
+  <td>1.65x</td>
+  <td>1.85x</td>
+  <td>1.19x</td>
+</tr>
+<tr>
+  <td>16</td>
+  <td>7.1</td>
+  <td>16.4</td>
+  <td>14.5</td>
+  <td>21.2</td>
+  <td>1.73x</td>
+  <td>1.88x</td>
+  <td>1.29x</td>
+</tr>
+<tr>
+  <td>32</td>
+  <td>4.2</td>
+  <td>8.4</td>
+  <td>7.2</td>
+  <td>11.2</td>
+  <td>1.83x</td>
+  <td>2.01x</td>
+  <td>1.34x</td>
+</tr>
+</tbody>
+</table></div>
+<p>Approximate cluster CPU (util mean x wall x N x 4 vCPU; approximate because it uses the slowest worker's wall
+and the mean utilisation): L0 + compaction zstd vs direct zstd: N=8 932 vs 727 core-s (1.28x); N=16 1019 vs 787
+(1.29x); N=32 1070 vs 785 (1.36x).</p>
+<h2 id="bulkingest-9">Publish commit (pyiceberg 0.12.0 <code>add_files</code>, one table per curve point)</h2>
+<p>The commit runs on worker 0 with a SQLite catalog in <code>/tmp</code> and the warehouse on S3 Express. The file count is
+set by the layout: 1520 files in every run, independent of N.</p>
+<div class="units" id="bulkingest-units-5">Elapsed time in seconds (s). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="bulkingest-units-5">
+<thead>
+<tr>
+  <th>files</th>
+  <th>N=8 add_files s</th>
+  <th>N=16 add_files s</th>
+  <th>N=32 add_files s</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>190</td>
+  <td>0.5</td>
+  <td>0.5</td>
+  <td>0.5</td>
+</tr>
+<tr>
+  <td>380</td>
+  <td>0.8</td>
+  <td>0.8</td>
+  <td>0.9</td>
+</tr>
+<tr>
+  <td>760</td>
+  <td>1.4</td>
+  <td>1.4</td>
+  <td>1.5</td>
+</tr>
+<tr>
+  <td>1520 (main)</td>
+  <td>2.7</td>
+  <td>2.6</td>
+  <td>2.6</td>
+</tr>
+</tbody>
+</table></div>
+<p>Partition plan check (<code>part=7</code>): 80 files planned, 80 expected, match. Read check (field 3, part 7): 9,180,000
+rows, 4,594,841 non-null both ways, sum 2313.291727 both ways, match. Read time 0.3 s.</p>
+<p>Pyiceberg's <code>add_files</code> on S3 Express worked directly, so no conditional-PUT committer was needed. The smoke
+test (<code>bulk_host.py smoke RUN_ID</code>, 12 files) passed the same path first.</p>
+<h2 id="bulkingest-10">Spot checks (verify stage, all runs)</h2>
+<ul>
+<li>Cells matched: 40/40 for N=8, 16 and 32 (20 random cells per codec, zstd and lz4).</li>
+<li>Compacted equals direct on the checked cells: 40/40.</li>
+<li>Whole-file equality of compacted and direct output (quote, date, value, field, part): 6/6 identical per run.</li>
+<li>Object counts per run: L0 1520, L1 compacted 1520 per codec, L1 direct 1520 per codec.</li>
+<li>Data: 40 fields, 5000 dates in 19 partitions of 270 days, 34000 quotes in 2 halves, dense float64 with about
+50% NaN (live/dead pattern). 1520 objects per stage. The field-0 L0 objects also carry the quote and date columns.</li>
+</ul>
+<h2 id="bulkingest-11">Notes</h2>
+<ul>
+<li>Compaction takes its coordinates from the field-0 L0 object of each (partition, half) group. The data was
+already in (quote, date) order, so the resort count was 0 in every run.</li>
+<li><code>bulk_host.py run</code> catches exceptions and exits 0 after logging <code>FAILED</code>, so a run has to be checked for
+<code>FAILED</code> lines. None were present.</li>
+<li>The full analyzer output for this report is in <code>bulkingest/_analyze_out.txt</code>.</li>
+</ul>
+</div></div></section>
+<section class="study" id="rust-build" hidden>
+    <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
+    <h1>Building Ticklake</h1><p>Cold and incremental builds, dependency choices and compiler settings.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-build/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-build">Browse benchmark code ↗</a></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#rust-build-1">Build times of the Rust workspace</a><a href="#rust-build-2">With Iceberg, Arrow and Parquet</a><a href="#rust-build-3">Before Iceberg</a></aside><div class="paper"><h2 id="rust-build-1">Build times of the Rust workspace</h2>
+<h2 id="rust-build-2">With Iceberg, Arrow and Parquet</h2>
+<p>Same machine and versions as below, with 8 crates and 388 locked packages. <code>benchmarks/rust-build/run.sh 5</code>.</p>
+<div class="units" id="rust-build-units-0">Elapsed time in seconds (s). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-build-units-0">
+<thead>
+<tr>
+  <th>Settings</th>
+  <th style="text-align:right">Clean (s)</th>
+  <th style="text-align:right">Change in core (s)</th>
+  <th style="text-align:right">Change in sim (s)</th>
+  <th style="text-align:right">Check, change in core (s)</th>
+  <th style="text-align:right">40 simulated hours of leases (s)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>stock (LLVM, lld)</td>
+  <td style="text-align:right">51.7</td>
+  <td style="text-align:right">2.06</td>
+  <td style="text-align:right">0.92</td>
+  <td style="text-align:right">0.67</td>
+  <td style="text-align:right">8.8</td>
+</tr>
+<tr>
+  <td>LLVM, wild</td>
+  <td style="text-align:right">51.3</td>
+  <td style="text-align:right">1.98</td>
+  <td style="text-align:right">0.77</td>
+  <td style="text-align:right">0.68</td>
+  <td style="text-align:right">8.7</td>
+</tr>
+<tr>
+  <td><strong>LLVM, wild, 12 hot dependencies with -O2</strong></td>
+  <td style="text-align:right">55.2</td>
+  <td style="text-align:right">2.06</td>
+  <td style="text-align:right">0.73</td>
+  <td style="text-align:right">0.69</td>
+  <td style="text-align:right">2.6</td>
+</tr>
+<tr>
+  <td>Cranelift, wild, hot dependencies</td>
+  <td style="text-align:right">50.5</td>
+  <td style="text-align:right">2.61</td>
+  <td style="text-align:right">0.94</td>
+  <td style="text-align:right">0.72</td>
+  <td style="text-align:right">3.0</td>
+</tr>
+<tr>
+  <td>Cranelift, mold, threads, hot dependencies</td>
+  <td style="text-align:right">50.6</td>
+  <td style="text-align:right">2.71</td>
+  <td style="text-align:right">1.10</td>
+  <td style="text-align:right">0.73</td>
+  <td style="text-align:right">3.1</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>Linking is most of the loop.</strong> At first nine test binaries held Arrow and Parquet, and a change in core
+took 3.0 s with LLVM and lld, and 4.3 s with Cranelift, mold and threads. Merging them into five made it
+2.4 s with lld. So a crate that uses <code>iceberg</code> has one binary for its integration tests (<code>tests/all</code>).</li>
+<li><strong>Cranelift makes the loop slower now</strong>, by a quarter with the same linker. Its objects are larger. It wins
+about 5 s of a clean build. The default is LLVM since this measurement.</li>
+<li><code>-Zthreads=8</code> and stripping debug information changed nothing beyond the noise.</li>
+<li><code>iceberg</code> as a dynamic library: 2.0 s instead of 2.4 s for a change in core. Not worth its complexity yet.
+Try it again if DataFusion comes in.</li>
+<li><code>tools/rust/x test -p CRATE</code> builds one crate: 0.4 s for core, 1.1 s for <code>ticklake-iceberg</code> or
+<code>ticklake-table</code>.</li>
+<li>The simulation of commits spent most of its time in a regular expression that Avro runs on the name of
+every field. With <code>regex-lite</code> and <code>apache-avro</code> optimized it takes 4.1 s instead of 7.2 s, and a clean
+build 1.7 s more. Optimizing <code>iceberg</code> too would halve it again, for 14 s more in a clean build.</li>
+</ul>
+<p>The figures of the bullets come from separate runs of 3 to 5 changes each on the same machine.</p>
+<h2 id="rust-build-3">Before Iceberg</h2>
+<p>Measured on the remote Jupyter host: Intel Xeon Platinum 8375C at 2.90 GHz, 8 processors, 30 GB,
+gp disk, no other load. Nightly rustc 1.103.0, cargo-nextest 0.9.154, mold 3.1.0, wild 0.11.0,
+gcc 16.2.0 as the linker driver. The workspace had 6 crates and 205 locked packages. Run
+<code>benchmarks/rust-build/run.sh 5</code> there.</p>
+<p>A change edits the body of a function, and the time is until every test binary of the workspace is linked.
+Changes and checks are medians of 5, simulations medians of 3, and a clean build ran once with the
+packages already downloaded.</p>
+<div class="units" id="rust-build-units-1">Elapsed time in seconds (s). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-build-units-1">
+<thead>
+<tr>
+  <th>Settings</th>
+  <th style="text-align:right">Clean (s)</th>
+  <th style="text-align:right">Change in core (s)</th>
+  <th style="text-align:right">Change in sim (s)</th>
+  <th style="text-align:right">Check, change in core (s)</th>
+  <th style="text-align:right">40 simulated hours (s)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>stock (LLVM, lld)</td>
+  <td style="text-align:right">24.6</td>
+  <td style="text-align:right">0.80</td>
+  <td style="text-align:right">0.38</td>
+  <td style="text-align:right">0.37</td>
+  <td style="text-align:right">8.3</td>
+</tr>
+<tr>
+  <td>LLVM, mold, <code>-Zthreads=8</code></td>
+  <td style="text-align:right">22.9</td>
+  <td style="text-align:right">0.87</td>
+  <td style="text-align:right">0.39</td>
+  <td style="text-align:right">0.38</td>
+  <td style="text-align:right">8.4</td>
+</tr>
+<tr>
+  <td>Cranelift, lld</td>
+  <td style="text-align:right">23.4</td>
+  <td style="text-align:right">0.85</td>
+  <td style="text-align:right">0.37</td>
+  <td style="text-align:right">0.37</td>
+  <td style="text-align:right">11.7</td>
+</tr>
+<tr>
+  <td>Cranelift, mold, threads</td>
+  <td style="text-align:right">21.3</td>
+  <td style="text-align:right">0.86</td>
+  <td style="text-align:right">0.39</td>
+  <td style="text-align:right">0.41</td>
+  <td style="text-align:right">11.7</td>
+</tr>
+<tr>
+  <td>Cranelift, wild, threads</td>
+  <td style="text-align:right">21.1</td>
+  <td style="text-align:right">0.80</td>
+  <td style="text-align:right">0.38</td>
+  <td style="text-align:right">0.41</td>
+  <td style="text-align:right">11.2</td>
+</tr>
+<tr>
+  <td><strong>Cranelift, mold, threads, 10 hot dependencies with LLVM -O2</strong></td>
+  <td style="text-align:right">22.6</td>
+  <td style="text-align:right">0.82</td>
+  <td style="text-align:right">0.39</td>
+  <td style="text-align:right">0.40</td>
+  <td style="text-align:right">2.7</td>
+</tr>
+<tr>
+  <td>Cranelift, mold, threads, all dependencies with LLVM -O1</td>
+  <td style="text-align:right">54.0</td>
+  <td style="text-align:right">0.81</td>
+  <td style="text-align:right">0.39</td>
+  <td style="text-align:right">0.37</td>
+  <td style="text-align:right">2.7</td>
+</tr>
+</tbody>
+</table></div>
+<p>What follows from it:</p>
+<ul>
+<li><code>tools/rust/fast.toml</code> used the row in bold until the measurement above: the build of the fastest settings within about 1.5 s, and
+simulations three times as fast as stock.</li>
+<li>At this size the loop takes under a second with every setting. Neither Cranelift nor the linker makes it
+measurably faster yet: the differences are within the noise. Measure again when the workspace has Arrow
+and Parquet, which is where they should count.</li>
+<li>Cranelift's code is slower to run (11.7 s against 8.3 s), so the hot dependencies stay with LLVM.</li>
+<li><code>cargo --config FILE nextest run</code> ignores the file without a word: <code>cargo nextest run --config FILE</code> is the
+one that works. The script checks that each setting reaches the compiler.</li>
+</ul>
+<p>Not measured: sccache, a shared target directory between machines, and larger machines.</p>
+</div></div></section>
+<script>
+function selectReport(){
+const target=document.getElementById(location.hash.slice(1).replace(/^rust-dask/, "parallel-ingestion"))
+const study=target?.closest('.study')
+document.querySelectorAll('.study').forEach(section=>section.hidden=section!==study)
+document.getElementById('all').hidden=!!study
+document.title=(study?.querySelector('h1').textContent||'Benchmarks')+' · Ticklake'
+if(target && target!==study && target.id!=="all")target.scrollIntoView()
+else window.scrollTo(0,0)
+}
+window.addEventListener('hashchange',selectReport)
+selectReport()
+</script></main>
+<footer><div class="wrap bar"><a href="index.html">← Home</a><a href="cluster.html">Architecture</a><a href="#home">Top ↑</a></div></footer>
+<a class="back-top" href="#home" aria-label="Back to top" hidden>↑</a></body></html>

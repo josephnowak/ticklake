@@ -33,8 +33,9 @@ For 30 s, batches of 50,000 (2 runs of Ticklake, one of QuestDB):
 | 4 producers | **8.1** | 5.9 | 6.4 | 4.6 |
 
 * One producer is as fast as one of QuestDB, whatever the size of its batches. Several are faster.
-* What lasts is about the same for both. Ticklake is limited by how fast it makes files, 6 M rows/s, and they are on S3 by
-  then. On an ordinary network disk (110 MB/s) QuestDB took 4.3 and 3.6 instead.
+* Ticklake published 5.9 million rows/s to S3 Express with either producer count during these 30-second runs.
+  With four producers, rows became readable at 8.1 million rows/s, so publication lagged behind ingestion.
+  On an ordinary network disk (110 MB/s) QuestDB took 4.3 and 3.6 million rows/s instead.
 * CPU of the client per million rows, batches of 100: 0.09 s for Ticklake (0.32 before) and 0.06 s for QuestDB. Of the server:
   0.37 to 0.43 s, and 0.39 to 0.60 s.
 

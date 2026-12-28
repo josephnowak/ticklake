@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Live cluster architecture · Ticklake</title>
+    <meta
+      name="description"
+      content="Each live series has one owner. Producers send ticks to that node, and readers pull history directly from the bucket. Follow a trade from arrival to an Iceberg snapshot."
+    />
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="architecture.css" />
+    <script defer src="architecture.js"></script>
+    <link rel="stylesheet" href="pages.css" />
+    <script defer src="navigation.js"></script>
+  </head>
+  <body data-guide="cluster">
+    <header id="home" tabindex="-1"><a href="index.html">Ticklake home</a></header>
+    <main class="wrap">
+      <div class="lead">
+        <a class="eyebrow" href="index.html#explore">← How it works</a>
+        <h1>Ticklake <em>architecture.</em></h1>
+        <p>
+          Each live series has one owner. Producers send ticks to that node, and readers pull history
+          directly from the bucket. Follow a trade from arrival to an Iceberg snapshot.
+        </p>
+        <div class="jump">
+          <a href="#keys">Cluster IDs</a><a href="#recovery">Producer backup</a
+          ><a href="#testing">Testing</a><a href="bulk.html">Bulk path →</a>
+        </div>
+      </div>
+      <section class="walk" aria-label="Live cluster architecture walkthrough">
+        <div class="steps" role="group" aria-label="Diagram view">
+          <button aria-pressed="true"><span>01</span>Route</button
+          ><button aria-pressed="false"><span>02</span>Publish</button
+          ><button aria-pressed="false"><span>03</span>Promote</button
+          ><button aria-pressed="false"><span>04</span>Fail over</button>
+        </div>
+        <div class="stage">
+          <div id="map" aria-hidden="true"></div>
+          <div class="caption" aria-live="polite">
+            <small>Illustrative example</small>
+            <h2 id="step-title"></h2>
+            <p id="step-copy"></p>
+            <div id="outcome"></div>
+          </div>
+        </div>
+      </section>
+      <section class="detail">
+        <div>
+          <small>01 / Deployment</small>
+          <h2>One bucket connects the machines.</h2>
+        </div>
+        <div>
+          <p>
+            Start a node on each participating laptop, desktop or cloud instance. Give each a unique name, a
+            reachable address and access to the same S3 prefix. The machines must be able to reach one
+            another. The bucket must enforce conditional writes.
+          </p>
+          <p>
+            The nodes record their addresses and leases in the bucket. One node holds the scheduler lease
+            and assigns ranges of hashed series keys. A separate broker or catalog service is unnecessary.
+          </p>
+          <p>
+            When a machine joins, existing owners publish the affected ranges before handing them over. A
+            single busy series still belongs to one node. Adding machines helps distribute work across
+            series.
+          </p>
+          <a
+            class="link"
+            href="docs.html#guide-14"
+            >Multi-machine setup ↗</a
+          >
+        </div>
+      </section>
+      <section class="detail">
+        <div>
+          <small>02 / Query path</small>
+          <h2>Where does a read run?</h2>
+        </div>
+        <div>
+          <p>
+            Your Python or Rust process runs the query. It asks the owners for unpublished rows and recent
+            file references, checks manifests, then reads Iceberg metadata and Parquet directly. Snapshot
+            watermarks tell it which files have already been promoted.
+          </p>
+          <p>
+            If Ticklake cannot account for all rows received before the read began, it returns
+            <code>Unavailable</code>. With the cluster offline, durable history remains readable from
+            storage.
+          </p>
+          <p>
+            For a distributed backtest, pin a read, split it into parts and send those parts to your own
+            compute pool. Live nodes do not schedule query workers.
+          </p>
+          <a
+            class="link"
+            href="docs.html#system-13"
+            >Read guarantees ↗</a
+          >
+        </div>
+      </section>
+      <section class="detail">
+        <div>
+          <small>03 / Recovery</small>
+          <h2>What survives a restart?</h2>
+        </div>
+        <div>
+          <p>
+            A live producer retains unconfirmed data until storage is durable. If a node fails, the producer
+            can resend missing batches. Losing both processes before publication can lose rows if the node’s
+            disk log cannot be recovered in time.
+          </p>
+          <p>
+            After <code>flush()</code> returns, the rows survive the loss of all machines. Reconnect to the
+            same bucket to read the files. To load an additional data field, use
+            <a href="bulk.html">parallel bulk ingestion</a>.
+          </p>
+          <a
+            class="link"
+            href="docs.html#system-12"
+            >Scheduler and takeover rules ↗</a
+          >
+        </div>
+      </section>
+
+      <section class="detail" id="keys">
+        <div>
+          <small>04 / Series placement</small>
+          <h2>Why group keys?</h2>
+          <p>
+            An options strategy often reads an underlying and its contracts together. Grouping by underlying
+            keeps those series near each other in the placement space and in files written with the default
+            layout.
+          </p>
+        </div>
+        <div>
+          <div class="codebox">
+            <small>Example · options</small>
+            <pre><code>cluster_by="underlying"
+key="option_id"</code></pre>
+            <div class="sheet">
+              <table>
+                <tr>
+                  <th>Cluster ID</th>
+                  <th>Key</th>
+                  <th>Identity</th>
+                </tr>
+                <tr>
+                  <td>NDX</td>
+                  <td>42</td>
+                  <td>(NDX, 42)</td>
+                </tr>
+                <tr>
+                  <td>SPX</td>
+                  <td>10</td>
+                  <td>(SPX, 10)</td>
+                </tr>
+                <tr>
+                  <td>SPX</td>
+                  <td>42</td>
+                  <td>(SPX, 42)</td>
+                </tr>
+              </table>
+            </div>
+          </div>
+          <p>
+            The upper 32 bits of a placement position come from the cluster hash. The lower 32 come from the
+            full identity. Related contracts occupy a common range. The scheduler can split a busy range, so
+            grouping cannot guarantee one physical owner forever.
+          </p>
+          <p>
+            The series directory resolves a key without searching every data file. If 42 appears under two
+            underlyings, use full identities to keep them distinct. The default matrix order here is NDX 42,
+            SPX 10, SPX 42. A global sort on option ID alone would give a different result.
+          </p>
+          <a class="link" href="backtesting.html#universe">Filter a matrix universe →</a>
+        </div>
+      </section>
+      <section class="detail" id="recovery">
+        <div>
+          <small>05 / Producer backup</small>
+          <h2>Who keeps the extra copy?</h2>
+          <p>
+            Until publication the producer keeps batches in its buffer. The receiving node also has a disk
+            log by default. These protections cover different failures.
+          </p>
+        </div>
+        <div>
+          <div class="codebox">
+            <small>Failure path · owner B stops</small>
+            <div class="lane">
+              <div>Producer<span>Batches 1–8</span></div>
+              <div>S3<span>Through 6</span></div>
+            </div>
+            <div class="wires"><span>↓ Seal B · check published progress</span></div>
+            <div class="lane">
+              <div>New owner C<span>Replay 7 and 8</span></div>
+            </div>
+          </div>
+          <p>
+            In this example, the scheduler seals B’s lifetime before transferring ownership. The surviving
+            producer checks the published progress and resends only the missing batches. Numbering lets the
+            owner recognize retries. If ownership is uncertain, affected writes wait.
+          </p>
+          <p>
+            A standby feed can explicitly take over a key with <code>take_over=True</code>. This changes who
+            may write. It does not copy an old process’s buffer. Replaying the same ticks from a new
+            producer can duplicate rows unless the table has suitable uniqueness semantics.
+          </p>
+          <p>
+            <strong>Future direction · peer backup.</strong> Replicating unpublished batches to another node
+            could protect against simultaneous loss of producer and owner. This is a design idea. Today
+            there is no peer replica or peer acknowledgement, and durable confirmation still requires the
+            store.
+          </p>
+        </div>
+      </section>
+      <section class="detail">
+        <div>
+          <small>06 / Shared state</small>
+          <h2>What lives in the bucket?</h2>
+        </div>
+        <div>
+          <p>
+            Every update to a shared pointer uses a conditional write. A scheduler must hold its lease to
+            change placement. A new leader can take over after expiry. During an election existing owners
+            can continue accepting and publishing rows, while moves and promotion wait.
+          </p>
+          <div class="sheet">
+            <table>
+              <tr>
+                <th>Object</th>
+                <th>Purpose</th>
+              </tr>
+              <tr>
+                <td>catalog.json</td>
+                <td>Locate tables</td>
+              </tr>
+              <tr>
+                <td>scheduler/</td>
+                <td>Lease, cluster membership and placement</td>
+              </tr>
+              <tr>
+                <td>nodes/</td>
+                <td>Node leases and per-lifetime manifests</td>
+              </tr>
+              <tr>
+                <td>Table metadata</td>
+                <td>Iceberg snapshots and publication progress</td>
+              </tr>
+              <tr>
+                <td>Table data</td>
+                <td>Parquet files</td>
+              </tr>
+            </table>
+          </div>
+          <p>
+            Each owner publishes its own files. By default the node holding the scheduler lease runs
+            <a class="link" href="docs.html#system-21">maintenance</a> hourly, merging eligible small files
+            and retiring old snapshots one table at a time. Pinning a query gives a consistent view within retention. It does not keep
+            snapshots indefinitely.
+          </p>
+          <a
+            class="link"
+            href="docs.html#system-5"
+            >Storage reference ↗</a
+          >
+        </div>
+      </section>
+      <section class="detail" id="testing">
+        <div>
+          <small>07 / Quality engineering</small>
+          <h2>Replay the failure.</h2>
+        </div>
+        <div>
+          <p>
+            We follow the deterministic simulation approach used by
+            <a href="https://tigerbeetle.com/">TigerBeetle</a>. A seed
+            drives delays, pauses, crashes, clock skew, network partitions and storage faults in simulated
+            time.
+          </p>
+          <p>
+            CI runs 100 seeded histories per change. The simulator exercises production logic with four
+            nodes, three producers, a reader and a subscriber. At the end it checks for missing or duplicate
+            rows. Replaying a seed makes a failing schedule reproducible. These checks cover the tested
+            histories and do not prove every possible execution correct.
+          </p>
+          <div class="jump">
+            <a href="blog.html#simulation">Read the engineering note →</a
+            ><a href="https://github.com/josephnowak/ticklake/tree/main/crates/ticklake-sim"
+              >Simulator code ↗</a
+            >
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <div class="wrap bar">
+        <a href="index.html">← Home</a>
+        <a href="bulk.html">Bulk ingestion →</a>
+        <a href="docs.html">Docs</a>
+      </div>
+    </footer>
+    <a class="back-top" href="#home" aria-label="Back to top" title="Back to top" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V4m-7 7 7-7 7 7" /></svg>
+    </a>
+  </body>
+</html>

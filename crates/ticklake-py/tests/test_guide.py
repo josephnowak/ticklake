@@ -1,17 +1,22 @@
-"""The code of the guide and of the README runs as it is written, from top to bottom."""
+"""Run the Python examples on each page in order, from top to bottom."""
 
 import re
 from pathlib import Path
 
 import pytest
 
-GUIDE = Path(__file__).parents[3] / "docs" / "guide-python.md"
+DOCS = Path(__file__).parents[3] / "docs"
+GUIDE = DOCS / "guide-python.md"
+QUICKSTART = DOCS / "quickstart.md"
 README = Path(__file__).parents[1] / "README.md"
 
 
-@pytest.mark.parametrize(("page", "least"), [(GUIDE, 26), (README, 1)], ids=["guide", "readme"])
+@pytest.mark.parametrize(
+    ("page", "least"), [(GUIDE, 26), (README, 1), (QUICKSTART, 4)], ids=["guide", "readme", "quickstart"]
+)
 def test_the_code_of_a_page_runs(page: Path, least: int):
-    pytest.importorskip("polars")
+    if page != QUICKSTART:
+        pytest.importorskip("polars")
     if not page.exists():
         pytest.skip("the page is not here")
     text = page.read_text(encoding="utf-8")
