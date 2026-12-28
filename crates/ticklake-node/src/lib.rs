@@ -33,7 +33,7 @@ pub use mirror::{Keep, Mirror};
 pub use node::{Node, NodeConfig, Shared};
 pub use plan::Plan;
 pub use producer::{Overflow, Producer, ProducerSettings};
-pub use protocol::{Network, NodeState, Progress, Refused, Reply, Request, TableState, ask};
+pub use protocol::{Network, NodeState, Progress, Refused, Reply, Request, TableState, View, ask};
 pub use replay::{Replay, ReplaySettings};
 pub use shard::{Arrived, Limits, ShardTail};
 pub use subscription::{Start, Subscription};

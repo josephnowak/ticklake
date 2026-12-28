@@ -297,6 +297,7 @@ impl Node {
             }
             Request::Join { node, member } => self.scheduler.join(node, member).await.map(|()| Reply::Done),
             Request::Leave { node } => self.scheduler.leave(&node).await.map(|()| Reply::Done),
+            Request::View { table } => Ok(Reply::View(self.scheduler.view(table.as_deref())?)),
             Request::Ensure { table } => self.scheduler.ensure(&table).await.map(|()| Reply::Done),
             Request::Promote { table } => {
                 let term = self.scheduler.term()?;

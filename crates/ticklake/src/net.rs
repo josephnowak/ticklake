@@ -18,7 +18,7 @@ use ticklake_store::hex;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use tokio_rustls::rustls::Error as TlsError;
 use tokio_rustls::rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use tokio_rustls::rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
@@ -26,7 +26,10 @@ use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName,
 use tokio_rustls::rustls::{ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+use tracing::warn;
+
 use crate::access::{Identity, Rights};
+use crate::files::reserve;
 use crate::wire;
 
 const CONNECT: Duration = Duration::from_secs(5);
@@ -37,6 +40,9 @@ const HELLO_BYTES: u64 = 64 << 10;
 
 trait Wire: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Wire for T {}
+
+/// No limit.
+const ANY: (usize, usize) = (usize::MAX, 0);
 
 fn gone(error: impl std::fmt::Display) -> Error {
     Error::Unavailable(format!("network: {error}"))
@@ -57,6 +63,8 @@ pub struct Listener {
     secret: String,
     /// For the store alone: it has the secret.
     pub endpoint: String,
+    /// So many connections at once, and how many more only for the cluster itself.
+    room: (usize, usize),
 }
 
 impl std::fmt::Debug for Listener {
@@ -83,7 +91,7 @@ impl Listener {
             Some(given) => given.to_owned(),
         };
         if !encrypt {
-            return Ok(Self { listener, tls: None, secret: String::new(), endpoint: address });
+            return Ok(Self { listener, tls: None, secret: String::new(), endpoint: address, room: ANY });
         }
         let pair = rcgen::generate_simple_self_signed(vec!["ticklake".into()]).map_err(broken)?;
         let certificate = pair.cert.der().clone();
@@ -96,18 +104,38 @@ impl Listener {
             .map_err(broken)?;
         let secret = ticklake_store::random_id()?;
         let endpoint = format!("{address}#{}#{secret}", hex(&Sha256::digest(&certificate)));
-        Ok(Self { listener, tls: Some(TlsAcceptor::from(Arc::new(config))), secret, endpoint })
+        Ok(Self { listener, tls: Some(TlsAcceptor::from(Arc::new(config))), secret, endpoint, room: ANY })
+    }
+
+    /// The process may open so many files. Some of them stay free for the store, the log and the other nodes: a node that
+    /// cannot open them any more would be slow for everybody.
+    pub fn limit(&mut self, files: Option<u64>) {
+        if let Some(files) = files {
+            let kept = reserve(files);
+            self.room = (files.saturating_sub(kept) as usize, kept as usize / 4);
+        }
     }
 
     /// Answer for a node until this is dropped.
     pub async fn serve(self, node: Arc<Node>, rights: Arc<Rights>) {
         let mut connections = tokio::task::JoinSet::new();
+        let (room, more) = self.room;
+        let mut warned: Option<Instant> = None;
         loop {
             while connections.try_join_next().is_some() {}
             let Ok((stream, _)) = self.listener.accept().await else {
                 tokio::time::sleep(Duration::from_millis(100)).await; // out of files, perhaps
                 continue;
             };
+            while connections.try_join_next().is_some() {}
+            let is_full = connections.len() >= room;
+            if is_full && warned.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+                warned = Some(Instant::now());
+                warn!("{room} clients are connected, and no more can be: this process may not open more files");
+            }
+            if connections.len() >= room.saturating_add(more) {
+                continue;
+            }
             let _ = stream.set_nodelay(true);
             let (tls, secret, node, rights) = (self.tls.clone(), self.secret.clone(), node.clone(), rights.clone());
             connections.spawn(async move {
@@ -118,13 +146,34 @@ impl Listener {
                         _ => return,
                     },
                 };
-                let _ = answer(stream, &secret, node, rights).await;
+                let _ = answer(stream, &secret, node, rights, is_full).await;
             });
         }
     }
 }
 
-async fn answer(stream: Box<dyn Wire>, secret: &str, node: Arc<Node>, rights: Arc<Rights>) -> Result<()> {
+/// What the nodes ask each other, and what finds them. Without these a full node would seem dead.
+fn is_of_the_cluster(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Ping { .. }
+            | Request::View { .. }
+            | Request::Release { .. }
+            | Request::Refresh { .. }
+            | Request::Join { .. }
+            | Request::Leave { .. }
+            | Request::Ensure { .. }
+    )
+}
+
+/// With `is_full` it has no room for clients: they hear why, and the connection ends.
+async fn answer(
+    stream: Box<dyn Wire>,
+    secret: &str,
+    node: Arc<Node>,
+    rights: Arc<Rights>,
+    is_full: bool,
+) -> Result<()> {
     let (read, write) = tokio::io::split(stream);
     let mut read = BufReader::with_capacity(256 << 10, read);
     let hello = timeout(CONNECT, read_frame(&mut read, HELLO_BYTES)).await.map_err(gone)??;
@@ -137,10 +186,18 @@ async fn answer(stream: Box<dyn Wire>, secret: &str, node: Arc<Node>, rights: Ar
     let mut work = tokio::task::JoinSet::new();
     while let Ok(frame) = read_frame(&mut read, MOST_BYTES).await {
         while work.try_join_next().is_some() {}
+        let request = wire::read_request(&frame.head, frame.body);
+        if is_full && !request.as_ref().is_ok_and(is_of_the_cluster) {
+            let why =
+                "the node has as many clients as it may open files for: raise its `ulimit -n`, or share connections";
+            let (head, body) = wire::write_reply(Err(Error::Unavailable(why.into())))?;
+            let _ = frames.send(Outgoing { id: frame.id, head, body }).await;
+            break;
+        }
         let (node, frames) = (node.clone(), frames.clone());
         let (rights, identity) = (rights.clone(), hello.identity.clone());
         work.spawn(async move {
-            let reply = match wire::read_request(&frame.head, frame.body) {
+            let reply = match request {
                 Ok(request) => match rights.check(identity.as_ref(), &request) {
                     Ok(()) => node.handle(request).await,
                     Err(error) => Err(error),

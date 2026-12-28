@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 mod access;
+mod files;
 mod lake;
 mod net;
 #[doc(hidden)]
@@ -98,6 +99,9 @@ pub struct Serve {
     pub log: Option<PathBuf>,
     pub limits: Limits,
     pub maintenance: Maintenance,
+    /// How many files and connections this process may have open. Each client is one, and so is each connection to the
+    /// store. The limit of the process is raised to this if the system lets it, and never lowered.
+    pub open_files: u64,
 }
 
 impl Serve {
@@ -110,6 +114,7 @@ impl Serve {
             log: Some(log_directory()),
             limits: Limits::default(),
             maintenance: Maintenance::default(),
+            open_files: 128 << 10,
         }
     }
 }
@@ -195,7 +200,8 @@ pub async fn serve(shared: Shared, settings: Serve) -> Result<Running> {
             ))
         })?;
     }
-    let listener = Listener::bind(&settings.bind, settings.advertise.as_deref(), settings.encrypt).await?;
+    let mut listener = Listener::bind(&settings.bind, settings.advertise.as_deref(), settings.encrypt).await?;
+    listener.limit(files::allow(settings.open_files));
     let address = without_secret(&listener.endpoint).to_owned();
     let mut config = NodeConfig::new(&settings.name, &listener.endpoint);
     config.limits = settings.limits;

@@ -10,7 +10,7 @@
 //!   spans go to the others. That is safe also if the node lives and only seems dead.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ticklake_control::{Lease, Member, Members, Snapshot, TableMap, node_lease_key};
@@ -23,7 +23,7 @@ use tracing::{debug, warn};
 
 use crate::manifest::Manifest;
 use crate::node::Shared;
-use crate::protocol::{Reply, Request, ask};
+use crate::protocol::{Reply, Request, View, ask};
 
 /// Intervals of a new table: 2 to this power.
 const BITS: u32 = 6;
@@ -57,6 +57,16 @@ struct Lead {
     uneven: usize,
 }
 
+/// What it tells whoever asks who is there, so that not everybody reads that from the store. It must never be older than
+/// the store: with an old map, a reader could miss rows that another node has accepted since. So what is about to change
+/// is not in it until the change is known to be stored.
+#[derive(Debug, Default)]
+struct Known {
+    term: u64,
+    members: Option<BTreeMap<NodeId, Member>>,
+    maps: BTreeMap<String, TableMap>,
+}
+
 #[derive(Debug)]
 pub(crate) struct Scheduler {
     name: NodeId,
@@ -64,11 +74,30 @@ pub(crate) struct Scheduler {
     lease: Arc<Lease>,
     /// Nothing while this node does not lead, and after an error: then it reads the store again.
     lead: Mutex<Option<Lead>>,
+    /// Apart, because a move can hold `lead` for long.
+    known: std::sync::Mutex<Known>,
 }
 
 impl Scheduler {
     pub(crate) fn new(name: NodeId, shared: Shared, lease: Arc<Lease>) -> Self {
-        Self { name, shared, lease, lead: Mutex::default() }
+        Self { name, shared, lease, lead: Mutex::default(), known: std::sync::Mutex::default() }
+    }
+
+    fn known(&self) -> MutexGuard<'_, Known> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Who is there, and who has which keys. `None` if only the store can say it now.
+    pub(crate) fn view(&self, table: Option<&str>) -> Result<Option<View>> {
+        let known = self.known();
+        if self.term()? != known.term {
+            return Ok(None);
+        }
+        let map = table.and_then(|table| known.maps.get(table)).cloned();
+        let Some(members) = known.members.as_ref().filter(|_| map.is_some() || table.is_none()) else {
+            return Ok(None);
+        };
+        Ok(Some(View { members: members.clone(), map }))
     }
 
     pub(crate) fn term(&self) -> Result<u64> {
@@ -81,13 +110,21 @@ impl Scheduler {
         let term = self.term()?;
         if held.as_ref().is_none_or(|lead| lead.term != term) {
             let is_new = held.is_none();
-            *held = Some(self.take_over(term).await?);
+            *self.known() = Known::default();
+            let lead = self.take_over(term).await?;
+            *self.known() = Known {
+                term,
+                members: Some(lead.members.body.nodes.clone()),
+                maps: lead.maps.iter().map(|(table, map)| (table.clone(), map.body.clone())).collect(),
+            };
+            *held = Some(lead);
             debug!(node = &*self.name, term, is_new, "has read what the scheduler knows");
         }
         let Some(lead) = held.as_mut() else { return Err(Error::Unavailable("nobody leads".into())) };
         let done = work(self, lead).await;
         if done.is_err() {
             *held = None;
+            *self.known() = Known::default();
         }
         done
     }
@@ -145,7 +182,9 @@ impl Scheduler {
         if body != lead.members.body {
             self.still_leads(lead)?;
             let documents = Members::store(self.shared.store.clone());
+            self.known().members = None;
             lead.members = documents.commit(body, lead.term, Some(&lead.members)).await?;
+            self.known().members = Some(lead.members.body.nodes.clone());
         }
         Ok(())
     }
@@ -161,7 +200,9 @@ impl Scheduler {
         self.still_leads(lead)?;
         let documents = TableMap::store(self.shared.store.clone(), table)?;
         let body = TableMap { table: table.into(), map };
+        self.known().maps.remove(table);
         let done = documents.commit(body, lead.term, lead.maps.get(table)).await?;
+        self.known().maps.insert(table.into(), done.body.clone());
         lead.maps.insert(table.into(), done);
         Ok(())
     }

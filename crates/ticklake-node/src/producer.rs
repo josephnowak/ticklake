@@ -20,9 +20,9 @@ use tokio::sync::{Mutex, Notify, mpsc};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::client::{ANSWER, Client, View, passes};
+use crate::client::{ANSWER, Client, passes};
 use crate::manifest::{Manifest, Position, is_void};
-use crate::protocol::{Progress, Reply, Request, ask, odd};
+use crate::protocol::{Progress, Reply, Request, View, ask, odd};
 
 /// What to do when rows that are not published fill the buffer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

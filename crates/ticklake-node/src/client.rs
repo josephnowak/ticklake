@@ -2,7 +2,7 @@
 //! reach the nodes, and it finds out the rest by itself.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use arrow_array::RecordBatch;
@@ -20,7 +20,7 @@ use tokio::time::{Instant, sleep};
 use crate::manifest::Manifest;
 use crate::node::Shared;
 use crate::producer::{Producer, ProducerSettings};
-use crate::protocol::{NodeState, Reply, Request, ask, odd};
+use crate::protocol::{NodeState, Reply, Request, View, ask, odd};
 use crate::shard::ShardTail;
 use crate::subscription::{Start, Subscription};
 
@@ -37,14 +37,29 @@ pub struct Client {
     pub(crate) shared: Shared,
     tables: Arc<Mutex<HashMap<String, Arc<SeriesTable>>>>,
     views: Arc<Mutex<Views>>,
+    leader: Arc<Mutex<Leader>>,
+    /// All subscribers of this client share one look at who is there.
+    members: Arc<tokio::sync::Mutex<Seen>>,
 }
 
-/// The nodes and the keys of one table, as the store has them now.
-#[derive(Clone, Debug)]
-pub(crate) struct View {
-    pub(crate) members: BTreeMap<NodeId, Member>,
-    pub(crate) map: Option<TableMap>,
+pub(crate) type Nodes = BTreeMap<NodeId, Member>;
+/// Who was there, and when.
+type Seen = Option<(Instant, Arc<Nodes>)>;
+
+/// Where the scheduler is, as far as this client knows.
+#[derive(Debug, Default)]
+struct Leader {
+    endpoint: Option<String>,
+    /// One that did not answer, and when. For a while nobody waits for it again.
+    silent: Option<(String, Instant)>,
 }
+
+/// The scheduler answers from its memory. After this the store is asked instead.
+const QUICK: Duration = Duration::from_secs(1);
+/// A scheduler that did not answer is left alone for so long. Then another one leads, or it works again.
+const AVOID: Duration = Duration::from_secs(3);
+/// Who is there may be so old for a subscriber.
+const FRESH: Duration = Duration::from_secs(1);
 
 /// A tail, and how far it goes for each life of a node.
 #[derive(Clone, Debug, Default)]
@@ -67,7 +82,7 @@ pub(crate) fn passes(error: &Error) -> bool {
 
 impl Client {
     pub fn new(shared: Shared) -> Self {
-        Self { shared, tables: Arc::default(), views: Arc::default() }
+        Self { shared, tables: Arc::default(), views: Arc::default(), leader: Arc::default(), members: Arc::default() }
     }
 
     pub async fn create_table(&self, name: &str, spec: &TableSpec, schema: Schema) -> Result<Arc<SeriesTable>> {
@@ -90,7 +105,52 @@ impl Client {
         Ok(tables.entry(name.into()).or_insert(table).clone())
     }
 
+    fn leader(&self) -> MutexGuard<'_, Leader> {
+        self.leader.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Where the scheduler is. The store is only asked if nobody knows it, or if the last one did not answer.
+    async fn find_leader(&self) -> Result<Option<String>> {
+        if let Some(known) = self.leader().endpoint.clone() {
+            return Ok(Some(known));
+        }
+        let found = Lease::look(&self.shared.store, SCHEDULER_LEASE_KEY).await?.and_then(|lease| lease.endpoint);
+        self.leader().endpoint = found.clone();
+        Ok(found)
+    }
+
+    fn lose_leader(&self, endpoint: &str) {
+        let mut leader = self.leader();
+        if leader.endpoint.as_deref() == Some(endpoint) {
+            leader.endpoint = None;
+        }
+        leader.silent = Some((endpoint.into(), Instant::now()));
+    }
+
+    /// What the scheduler says of who is there. `None` if it cannot be found, or cannot say it now.
+    async fn ask_view(&self, table: Option<&str>) -> Option<View> {
+        // The one that is known may lead no more, and then the store names another.
+        for _ in 0..2 {
+            let endpoint = self.find_leader().await.ok()??;
+            let avoid = |(silent, at): &(String, Instant)| *silent == endpoint && at.elapsed() < AVOID;
+            if self.leader().silent.as_ref().is_some_and(avoid) {
+                self.leader().endpoint = None;
+                return None;
+            }
+            let request = Request::View { table: table.map(str::to_owned) };
+            match ask(&*self.shared.network, &endpoint, request, QUICK).await {
+                Ok(Reply::View(view)) => return view,
+                _ => self.lose_leader(&endpoint),
+            }
+        }
+        None
+    }
+
+    /// Who is there, and who has which keys of a table, as it is now: from the scheduler, or else from the store.
     pub(crate) async fn view(&self, table: &str) -> Result<View> {
+        if let Some(view) = self.ask_view(Some(table)).await {
+            return Ok(view);
+        }
         let members = Members::store(self.shared.store.clone());
         let maps = TableMap::store(self.shared.store.clone(), table)?;
         let (members, map) = futures_util::future::try_join(members.read(), maps.read()).await?;
@@ -100,18 +160,43 @@ impl Client {
         })
     }
 
+    /// Who is there now or a moment ago.
+    pub(crate) async fn members(&self) -> Result<Arc<Nodes>> {
+        let mut held = self.members.lock().await;
+        if let Some((_, members)) = held.as_ref().filter(|(at, _)| at.elapsed() < FRESH) {
+            return Ok(members.clone());
+        }
+        let found = match self.ask_view(None).await {
+            Some(view) => view.members,
+            None => {
+                let found = Members::store(self.shared.store.clone()).read().await?;
+                found.map(|found| found.body.nodes).unwrap_or_default()
+            }
+        };
+        let members = Arc::new(found);
+        *held = Some((Instant::now(), members.clone()));
+        Ok(members)
+    }
+
     pub(crate) async fn ask_scheduler(&self, request: Request, patience: Duration) -> Result<Reply> {
         let until = Instant::now() + PATIENCE.max(patience * 5);
         loop {
-            let found = Lease::look(&self.shared.store, SCHEDULER_LEASE_KEY).await;
-            let endpoint = found.map(|lease| lease.and_then(|lease| lease.endpoint));
-            let done = match endpoint {
-                Ok(Some(endpoint)) => ask(&*self.shared.network, &endpoint, request.clone(), patience).await,
+            let endpoint = self.find_leader().await;
+            let done = match &endpoint {
+                Ok(Some(endpoint)) => ask(&*self.shared.network, endpoint, request.clone(), patience).await,
                 Ok(None) => Err(Error::Unavailable("nobody leads".into())),
-                Err(error) => Err(error),
+                Err(error) => Err(error.clone()),
             };
             match done {
-                Err(error) if passes(&error) && Instant::now() < until => sleep(Duration::from_millis(300)).await,
+                Err(error) if passes(&error) => {
+                    if let Ok(Some(endpoint)) = &endpoint {
+                        self.lose_leader(endpoint);
+                    }
+                    if Instant::now() >= until {
+                        return Err(error);
+                    }
+                    sleep(Duration::from_millis(300)).await;
+                }
                 done => return done,
             }
         }
@@ -196,7 +281,7 @@ impl Client {
     /// that is gone. Their rows stay, and the next producer that writes one has it. Returns how many had a producer.
     pub async fn retire(&self, table: &str, series: &[SeriesKey]) -> Result<usize> {
         let count = self.table(table).await?.retire(series).await?;
-        let members = self.view(table).await?.members;
+        let members = self.members().await?;
         let told = members.values().map(|member| {
             ask(&*self.shared.network, &member.endpoint, Request::Unclaim { table: table.into() }, ANSWER)
         });

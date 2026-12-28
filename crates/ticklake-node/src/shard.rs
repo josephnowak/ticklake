@@ -1,5 +1,6 @@
 //! One table on one node: the rows that it accepts, in memory and then in segments.
 
+mod audience;
 mod boards;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -23,7 +24,7 @@ use ticklake_table::{
     conform_to, cpu, size_of, time_values,
 };
 use tokio::sync::Notify;
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::codec::Rows;
 use crate::health::{Health, LOG};
@@ -32,6 +33,7 @@ use crate::protocol::Reply;
 use crate::wal::{Record, Wal};
 use crate::{Progress, Refused, TableState};
 
+use audience::{Audience, Pick, Waiting, gather};
 use boards::{Board, Step, Steps, bars_of_segment};
 
 #[derive(Clone, Copy, Debug)]
@@ -149,6 +151,8 @@ struct Wanted {
 #[derive(Debug, Default)]
 pub struct Memory {
     used: AtomicUsize,
+    /// Bytes that wait for subscribers.
+    waiting: AtomicUsize,
     /// Goes up with each segment of any table.
     turn: AtomicU64,
     shards: Mutex<Vec<Weak<Shard>>>,
@@ -190,29 +194,6 @@ struct Hot {
     chunks: Vec<Chunk>,
 }
 
-/// Rows of a batch for the subscribers that want the same.
-#[derive(Clone, Debug)]
-struct Due {
-    seq: u64,
-    rows: Rows,
-    bytes: usize,
-}
-
-/// The rows for one subscriber.
-#[derive(Debug)]
-struct Watch {
-    selection: Selection,
-    /// The same number for all that have this selection.
-    group: u64,
-    /// Whether it wants a series, for those that were looked at.
-    mask: Vec<bool>,
-    durable: bool,
-    queue: VecDeque<Due>,
-    bytes: usize,
-    lost: bool,
-    polled: Instant,
-}
-
 /// A watch that nobody asks for ends after this.
 const FORGET: Duration = Duration::from_secs(120);
 
@@ -249,7 +230,7 @@ struct State {
     durable: BTreeMap<String, Position>,
     /// How far the producers got with each batch that is not in a segment.
     positions: VecDeque<(u64, String, Position)>,
-    watches: HashMap<u64, Watch>,
+    audience: Audience,
     /// Bytes that came in and went to subscribers, by the start of their interval.
     load: BTreeMap<u64, u64>,
     pending_since: Option<Instant>,
@@ -571,6 +552,7 @@ impl Shard {
         let chunk = Chunk::new(0, rows, Arc::new(found.ids));
         let bytes = chunk.bytes;
         let until = Instant::now() + TURN;
+        let mut slow = Vec::new();
         let taken = loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
@@ -605,7 +587,7 @@ impl Shard {
                     state.positions.push_back((chunk.seq, producer.into(), position));
                     state.pending_since.get_or_insert_with(Instant::now);
                     self.count_load(&mut state, &found.distinct, bytes);
-                    self.offer(&mut state, &chunk, &found.distinct)?;
+                    slow = self.offer(&mut state, &chunk, &found.distinct);
                     self.hear(&found.distinct);
                     if let Some(time) = &self.spec.time {
                         self.ledger().see(chunk.seq, &chunk.ids, &time_values(&chunk.rows, time)?);
@@ -633,6 +615,16 @@ impl Shard {
             }
         };
         self.changed.notify_waiters();
+        if !slow.is_empty() {
+            let spec = self.spec.clone();
+            tokio::spawn(async move {
+                for some in slow.chunks(64) {
+                    // An error comes again when somebody asks for them.
+                    some.iter().for_each(|pick| drop(pick.rows(&spec)));
+                    tokio::task::yield_now().await;
+                }
+            });
+        }
         // With what it takes back, if it does.
         let Some((logged, seq, position)) = taken else { return self.confirm(producer, position).await };
         // On disk before anybody hears of it.
@@ -783,57 +775,15 @@ impl Shard {
         }
     }
 
-    /// Give a chunk to the subscribers that want some of it. Those that want the same get the same rows, which then become
-    /// bytes only once.
-    fn offer(&self, state: &mut State, chunk: &Chunk, distinct: &[u32]) -> Result<()> {
-        let limit = self.limits.queue_bytes;
-        state.watches.retain(|_, watch| watch.polled.elapsed() < FORGET);
-        let mut picked = HashMap::<u64, Option<Due>>::new();
-        // What goes out is work for this node as well: by the series, and how many bytes.
-        let mut out = Vec::<(Vec<u32>, usize)>::new();
-        let mut groups = HashMap::<u64, usize>::new();
-        for watch in state.watches.values_mut().filter(|watch| !watch.lost) {
-            let due = match picked.get(&watch.group) {
-                Some(due) => due.clone(),
-                None => {
-                    let due = self.pick_for(watch, chunk)?;
-                    picked.insert(watch.group, due.clone());
-                    due
-                }
-            };
-            let Some(due) = due else { continue };
-            match groups.get(&watch.group) {
-                Some(&at) => out[at].1 += due.bytes,
-                None => {
-                    let wants = |id: &&u32| watch.mask.is_empty() || watch.mask.get(**id as usize) == Some(&true);
-                    groups.insert(watch.group, out.len());
-                    out.push((distinct.iter().filter(wants).copied().collect(), due.bytes));
-                }
-            }
-            watch.bytes += due.bytes;
-            watch.queue.push_back(due);
-            if watch.bytes > limit {
-                watch.lost = true;
-                watch.queue.clear();
-            }
+    /// Give a chunk to the subscribers that want some of it. Returns what has waited for so long that it must be copied.
+    fn offer(&self, state: &mut State, chunk: &Chunk, distinct: &[u32]) -> Vec<Arc<Pick>> {
+        let limits = (self.limits.queue_bytes, self.limits.memory_bytes / 2);
+        let identity = self.spec.identity();
+        let offered = state.audience.offer(chunk, distinct, &self.ledger(), &identity, &self.memory, limits);
+        for (start, bytes) in offered.load {
+            *state.load.entry(start).or_default() += bytes;
         }
-        for (series, bytes) in out {
-            self.count_load(state, &series, bytes);
-        }
-        Ok(())
-    }
-
-    fn pick_for(&self, watch: &mut Watch, chunk: &Chunk) -> Result<Option<Due>> {
-        if !watch.selection.values.is_empty() {
-            let (ledger, identity) = (self.ledger(), self.spec.identity());
-            for id in watch.mask.len()..ledger.keys.len() {
-                watch.mask.push(watch.selection.wants(&identity, ledger.keys.series(id as u32)));
-            }
-        }
-        let Some(rows) = pick_all(chunk, &watch.mask, &watch.selection, &self.spec)? else { return Ok(None) };
-        // Many can hold the same rows, but each keeps them from being freed.
-        let bytes = if rows.num_rows() == chunk.rows.num_rows() { chunk.bytes } else { size_of(&rows) };
-        Ok(Some(Due { seq: chunk.seq, rows: rows.into(), bytes }))
+        offered.slow
     }
 
     /// The numbers of the series that a selection asks for.
@@ -1187,8 +1137,7 @@ impl Shard {
                 // An earlier try has applied after all.
                 Some(found) if self.is_same(&found.body, &next) => found,
                 _ => {
-                    self.state().ended = true;
-                    self.changed.notify_waiters();
+                    self.end();
                     return Err(self.ended());
                 }
             },
@@ -1204,6 +1153,11 @@ impl Shard {
             state.segments = committed.body.segments.clone();
             state.gone = committed.body.gone;
             state.ended |= committed.body.sealed;
+            if state.ended {
+                state.audience.wake_all();
+            } else {
+                state.audience.wake_durable();
+            }
             let old: usize = std::mem::take(&mut state.going).iter().map(|chunk| chunk.bytes).sum();
             self.memory.used.fetch_sub(old, Relaxed);
             if let Some(whole) = prepared.whole.take() {
@@ -1269,22 +1223,17 @@ impl Shard {
             }
             self.check_owned(&state, spans)?;
             if let Some((token, durable)) = watch {
-                let mut queue = VecDeque::new();
-                if durable {
-                    // These are not in the answer of a durable subscriber yet.
-                    for chunk in state.going.iter().chain(&state.pending) {
-                        if let Some(rows) = self.pick(chunk, &wanted)? {
-                            queue.push_back(Due { seq: chunk.seq, bytes: size_of(&rows), rows: rows.into() });
-                        }
+                let State { audience, going, pending, .. } = &mut *state;
+                let (ids, known) = (wanted.ids.as_deref().unwrap_or_default(), wanted.mask.len());
+                let identity = self.spec.identity();
+                let is_new = audience.add(token, durable, selection, (ids, known), &self.ledger(), &identity);
+                // These are not in the answer of a durable subscriber yet.
+                for chunk in going.iter().chain(&*pending).filter(|_| is_new && durable) {
+                    if let Some(rows) = self.pick(chunk, &wanted)? {
+                        let bytes = size_of(&rows);
+                        audience.put(token, chunk.seq, rows, bytes, &self.memory);
                     }
                 }
-                let bytes = queue.iter().map(|due| due.bytes).sum();
-                let (selection, polled) = (selection.clone(), Instant::now());
-                let same = state.watches.values().find(|watch| watch.selection == selection);
-                let group = same.map_or(token, |watch| watch.group);
-                let watch = Watch { selection, group, mask: Vec::new(), durable, queue, bytes, lost: false, polled };
-                // The same request may arrive again later. What the queue has by then must stay.
-                state.watches.entry(token).or_insert(watch);
             }
             let mut files = Vec::new();
             let mut rows: Vec<Chunk> = Vec::new();
@@ -1332,40 +1281,53 @@ impl Shard {
     /// until the subscriber says that it has them, because the answer may be lost.
     pub async fn poll(&self, token: u64, after: u64, patience: Duration) -> Result<Arrived> {
         let until = Instant::now() + patience;
+        let gone = || Arrived { lost: true, ..Arrived::default() };
+        let mut after = after;
+        let Some(wake) = self.state().audience.wake_of(token) else { return Ok(gone()) };
         loop {
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            {
+            let woken = wake.notified();
+            tokio::pin!(woken);
+            woken.as_mut().enable();
+            let (upto, ended, found) = {
                 let mut state = self.state();
-                let upto = if state.watches.get(&token).is_some_and(|watch| watch.durable) {
-                    state.durable_last
-                } else {
-                    state.next - 1
-                };
-                let ended = state.ended;
-                let Some(watch) = state.watches.get_mut(&token) else {
-                    return Ok(Arrived { lost: true, ..Arrived::default() });
-                };
-                watch.polled = Instant::now();
-                while let Some(chunk) = watch.queue.pop_front_if(|chunk| chunk.seq <= after) {
-                    watch.bytes -= chunk.bytes;
-                }
-                let rows = watch.queue.iter().take_while(|chunk| chunk.seq <= upto).map(|chunk| chunk.rows.clone());
-                let arrived = Arrived { upto, lost: watch.lost, rows: rows.collect(), map: 0 };
-                if ended && arrived.rows.is_empty() {
-                    return Err(self.ended());
-                }
-                if arrived.lost || !arrived.rows.is_empty() || Instant::now() >= until {
-                    return Ok(arrived);
+                let upto = if state.audience.is_durable(token) { state.durable_last } else { state.next - 1 };
+                (upto, state.ended, state.audience.waiting(token, after, upto))
+            };
+            let Some(Waiting { lost, not_before, picks }) = found else { return Ok(gone()) };
+            let not_before = not_before.filter(|_| !lost && !ended && !picks.is_empty());
+            if let Some(at) = not_before.filter(|at| *at > Instant::now()) {
+                // More will come until then.
+                sleep_until(at.min(until)).await;
+                if at < until {
+                    continue;
                 }
             }
-            let _ = timeout(until - Instant::now(), changed).await;
+            let rows = gather(&picks, &self.spec)?;
+            if ended && rows.is_empty() {
+                return Err(self.ended());
+            }
+            if lost || !rows.is_empty() || Instant::now() >= until {
+                if !rows.is_empty() {
+                    self.state().audience.answered(token);
+                }
+                return Ok(Arrived { upto, lost, rows, map: 0 });
+            }
+            // Nothing for it was in these.
+            after = after.max(upto);
+            let _ = timeout(until - Instant::now(), woken).await;
         }
     }
 
+    /// Nothing more is accepted, and all that wait hear it.
+    fn end(&self) {
+        let mut state = self.state();
+        state.ended = true;
+        state.audience.wake_all();
+        self.changed.notify_waiters();
+    }
+
     pub fn unwatch(&self, token: u64) {
-        self.state().watches.remove(&token);
+        self.state().audience.remove(token, &self.spec.identity());
     }
 
     pub fn progress(&self, producer: &str, epoch: u64) -> Result<Progress> {
@@ -1384,7 +1346,7 @@ impl Shard {
             pending_ms: state.pending_since.map_or(0, |since| since.elapsed().as_millis() as u64),
             last: state.next - 1,
             durable: state.durable_last,
-            watches: state.watches.len(),
+            watches: state.audience.len(),
         }
     }
 

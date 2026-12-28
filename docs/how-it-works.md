@@ -116,7 +116,7 @@ A separate [experimental index study](../benchmarks/rust-indexes/RESULTS.md) tes
 | Distributed compaction | The node holding the scheduler lease compacts tables one at a time during [scheduled maintenance](#21-maintenance). |
 | Query workers | `split` divides a read, and you run the parts on your own worker pool |
 | Detecting gaps in a feed | none, except in order books (`unknown`) |
-| Thousands of mirrors or subscribers with different keys | a node looks for the rows of each different selection one after another. On 2 cores about 400 of them are the limit at 100,000 rows/s in batches of 10 ms, and with more it takes fewer rows from producers ([measured](../benchmarks/rust-mirrors/RESULTS.md)). Those that want the same keys share the work |
+| Thousands of mirrors or subscribers with different keys | about 2,000 on a node with 2 cores, at 100,000 rows/s in batches of 10 ms. With more it takes fewer rows from producers ([measured](../benchmarks/rust-mirrors/RESULTS.md)). Those that want the same keys share the work, and more nodes divide it |
 | Row ids of Iceberg v3 in compactions | not kept. Nothing here uses them |
 | GPU | nothing |
 | Measured on S3 Standard, with more than three nodes | not yet |
@@ -418,6 +418,11 @@ to their owners. Each node publishes its own files. See [multi-machine setup](gu
 It is a role of the node that holds a lease. If that node dies, another one leads after about 12 s. **Writing, publishing and
 reading go on meanwhile.** What waits: new nodes, failover, moves, new live tables and promotion.
 
+**Who is there.** The list of nodes and the map of each table are on the store, so that the next scheduler finds them. A client looks there once, to
+find the scheduler, and from then on asks the scheduler, which answers from its memory. It never says anything older than the store: while it changes
+the list or a map it says nothing, because with an old map a reader could miss rows. A client that gets no answer reads the store
+until it finds a scheduler again.
+
 The hash space of each table starts as 64 intervals, shared equally.
 
 | Event | What happens |
@@ -488,6 +493,11 @@ second apart.
 node. The node answers as soon as there are rows, and the next question confirms them. This behaves like a push, and loses
 nothing if a message is lost. Subscribers that want the same rows share them on the node.
 
+**There can be thousands.** The node knows for each series who wants it, so it looks at each row once, however many follow the table, and wakes
+only those that get something. An answer costs it about 70 µs, however few rows it has. So with many active subscribers each gets the rows of several
+batches at once, and answers take no more than about half of the CPU: more subscribers make rows later, and not the producers slower
+([measured](../benchmarks/rust-mirrors/RESULTS.md)). A subscriber asks the scheduler every 2 s which nodes there are, and all of one client share the answer.
+
 | Mode | Delay | Each row |
 |---|---|---|
 | default | a fraction of a millisecond | at least once. Copies are possible only after a node dies |
@@ -495,7 +505,7 @@ nothing if a message is lost. Subscribers that want the same rows share them on 
 
 | Event | What happens |
 |---|---|
-| The subscriber is slow, by more than 64 MB | the node drops its queue and says so. The subscriber reads what it missed from the published files and goes on |
+| The subscriber is slow, by more than 64 MB, or it has the most waiting when that of all together is half of the node's memory | the node drops its queue and says so. The subscriber reads what it missed from the published files and goes on |
 | A node restarts, dies or joins | it takes a new place everywhere and catches up from the store |
 | It does not ask for more than 2 minutes | its place is given up. When it asks again it catches up from the files of the last 10 minutes |
 | It does not ask for longer than those | an error says that rows were missed: subscribe again with a `start` |
@@ -676,6 +686,7 @@ is missing or doubled. Damaged disks, several bulk loads and other engines have 
 | A node is dead after | 3 missed questions and 5 s | no |
 | Intervals of a new table | 64, so 64 nodes at first. They are split under load | no |
 | A bulk write's memory | 4 GB | `memory_bytes` |
+| Files and connections of a node | 128 K, or what the system allows. A quarter of them, at most 4,096, is kept for the store and the other nodes. When the rest is taken, new clients are told so | `open_files`, `--open-files` |
 | File size | 256 MB | `file_bytes` |
 | A message | 16 GB | no |
 

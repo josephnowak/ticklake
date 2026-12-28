@@ -2,13 +2,14 @@
 //! subscribers, who ask again and again. So a network that loses, delays or repeats messages needs no
 //! special case: whoever gets no answer asks again, and every request may arrive twice.
 
+use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::time::Duration;
 
 use arrow_array::RecordBatch;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use ticklake_control::Member;
+use ticklake_control::{Member, TableMap};
 use ticklake_core::{Error, NodeId, Result, SeriesKey, Span};
 use ticklake_table::Selection;
 use tokio::time::timeout;
@@ -111,6 +112,10 @@ pub enum Request {
     Leave {
         node: NodeId,
     },
+    /// Who is there, and who has which keys of a table.
+    View {
+        table: Option<String>,
+    },
     /// Give a table nodes, if it has none.
     Ensure {
         table: String,
@@ -130,6 +135,13 @@ pub struct Refused {
     pub series: Vec<SeriesKey>,
 }
 
+/// The nodes of the cluster, and who has which keys of one table.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct View {
+    pub members: BTreeMap<NodeId, Member>,
+    pub map: Option<TableMap>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Reply {
     Done,
@@ -138,6 +150,8 @@ pub enum Reply {
     Progress(Progress),
     Tail(ShardTail),
     Arrived(Arrived),
+    /// Nothing if only the store can say it now.
+    View(Option<View>),
 }
 
 /// What a node says of itself.

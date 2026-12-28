@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use ticklake_control::Member;
 use ticklake_core::{Error, NodeId, Result, Span};
 use ticklake_node::{
-    Arrived, NodeState, Position, Progress, Refused, Reply, Request, ShardTail, decode_batches, encode_batches,
+    Arrived, NodeState, Position, Progress, Refused, Reply, Request, ShardTail, View, decode_batches, encode_batches,
     encode_rows,
 };
 use ticklake_table::{Age, Data, FileRef, Piece, Selection};
@@ -39,6 +39,7 @@ enum Asked {
     Refresh { table: String },
     Join { node: NodeId, member: Member },
     Leave { node: NodeId },
+    View { table: Option<String> },
     Ensure { table: String },
     Promote { table: String },
     Maintain { table: String },
@@ -51,6 +52,7 @@ enum Answered {
     Refused(Refused),
     Node(NodeState),
     Progress(Progress),
+    View(Option<View>),
     Tail {
         writer: Arc<str>,
         node: NodeId,
@@ -110,6 +112,7 @@ pub fn write_request(request: Request) -> Result<Encoded> {
         Request::Refresh { table } => Asked::Refresh { table },
         Request::Join { node, member } => Asked::Join { node, member },
         Request::Leave { node } => Asked::Leave { node },
+        Request::View { table } => Asked::View { table },
         Request::Ensure { table } => Asked::Ensure { table },
         Request::Promote { table } => Asked::Promote { table },
         Request::Maintain { table } => Asked::Maintain { table },
@@ -142,6 +145,7 @@ pub fn read_request(head: &[u8], body: Bytes) -> Result<Request> {
         Asked::Refresh { table } => Request::Refresh { table },
         Asked::Join { node, member } => Request::Join { node, member },
         Asked::Leave { node } => Request::Leave { node },
+        Asked::View { table } => Request::View { table },
         Asked::Ensure { table } => Request::Ensure { table },
         Asked::Promote { table } => Request::Promote { table },
         Asked::Maintain { table } => Request::Maintain { table },
@@ -156,6 +160,7 @@ pub fn write_reply(reply: Result<Reply>) -> Result<Encoded> {
         Ok(Reply::Refused(refused)) => Answered::Refused(refused),
         Ok(Reply::Node(state)) => Answered::Node(state),
         Ok(Reply::Progress(progress)) => Answered::Progress(progress),
+        Ok(Reply::View(view)) => Answered::View(view),
         Ok(Reply::Tail(tail)) => {
             let mut batches: Vec<RecordBatch> = Vec::new();
             let mut piece = |piece: Piece| match piece.data {
@@ -195,6 +200,7 @@ pub fn read_reply(head: &[u8], body: Bytes) -> Result<Reply> {
         Answered::Refused(refused) => Reply::Refused(refused),
         Answered::Node(state) => Reply::Node(state),
         Answered::Progress(progress) => Reply::Progress(progress),
+        Answered::View(view) => Reply::View(view),
         Answered::Tail { writer, node, instance, durable, last, gone, cover, pieces } => {
             let mut batches = batches.into_iter();
             let mut piece = |(last, age, files): (u64, Age, Option<Vec<FileRef>>)| {

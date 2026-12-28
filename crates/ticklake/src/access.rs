@@ -119,7 +119,11 @@ impl Rights {
                 | Request::Progress { table, .. }
                 | Request::Unclaim { table }
                 | Request::Flush { table } => matches(&grant.write, table),
-                Request::Ensure { table } => matches(&grant.write, table) || matches(&grant.read, table),
+                // Whoever is known: without it nobody finds the nodes.
+                Request::View { table: None } => true,
+                Request::Ensure { table } | Request::View { table: Some(table) } => {
+                    matches(&grant.write, table) || matches(&grant.read, table)
+                }
                 // The rest is for admins, also what is added later.
                 _ => false,
             };

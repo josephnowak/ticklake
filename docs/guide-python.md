@@ -474,10 +474,9 @@ with lake.mirror("market.trades", where={"option_id": [7, 8]}, start=start, rows
 ```
 
 **With many strategies, share mirrors.** Open one mirror in a process, for all keys that its strategies want, and let them read from it.
-Each mirror with keys of its own is work for the node at every batch. With 100,000 rows/s in batches of 10 ms, a node on 2 cores served about
-400 of them, and with more it also took fewer rows from producers
-([measured](../benchmarks/rust-mirrors/RESULTS.md)). A node needs one open file for each program that is connected, so raise `ulimit -n` if there
-are about 1,000.
+Each mirror with keys of its own is work for the node. With 100,000 rows/s in batches of 10 ms, a node on 2 cores served 2,000 of them,
+each with its rows after about 70 ms, and fewer of them sooner: 200 after 2 ms
+([measured](../benchmarks/rust-mirrors/RESULTS.md)).
 
 **A replay** gives stored rows again in the order of time, at once or at a pace:
 
@@ -709,6 +708,10 @@ ticklake node --store s3://bucket/lake --name node-1 --bind 0.0.0.0:7420 --adver
 ```python no-run
 lake = ticklake.connect("s3://bucket/lake")
 ```
+
+**Many clients.** For the system, each program that is connected is an open file of the node, and many systems let a process open only 1,024.
+A node raises this by itself to 128 K (`--open-files`, `open_files=`), as far as the system lets it, and writes to its log if it gets less.
+Then raise the hard limit: `LimitNOFILE=` in systemd, `--ulimit nofile=` in Docker.
 
 | Command | |
 |---|---|

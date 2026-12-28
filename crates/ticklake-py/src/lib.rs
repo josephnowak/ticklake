@@ -737,14 +737,14 @@ impl Lake {
         advertise: Option<String>,
         log: Option<PathBuf>,
         has_log: bool,
-        memory_bytes: usize,
+        limits: (usize, u64),
         every_s: (f64, f64, f64),
         encrypt: bool,
     ) -> PyResult<Node> {
         let mut settings = Serve::new(name);
         (settings.bind, settings.advertise, settings.encrypt) = (bind, advertise, encrypt);
         settings.log = log.or(settings.log).filter(|_| has_log);
-        settings.limits.memory_bytes = memory_bytes;
+        (settings.limits.memory_bytes, settings.open_files) = limits;
         let seconds = |seconds| {
             Duration::try_from_secs_f64(seconds)
                 .map_err(|_| pyo3::exceptions::PyValueError::new_err(format!("{seconds} is no number of seconds")))

@@ -124,7 +124,7 @@ impl Tail {
 
 /// Rows by the values of some columns and by time: a `Lookup` in a form that travels and that rows in
 /// memory can be compared with.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Selection {
     /// Per column of the identity, the values that it may have.
