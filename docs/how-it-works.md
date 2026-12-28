@@ -1,35 +1,21 @@
 # How Ticklake works
 
-Every part of Ticklake, what it does, and what happens when something goes wrong. How to call it is in the
-[Python guide](guide-python.md).
+[Documentation](README.md) / Architecture reference
 
-**Read sections 1 to 3 first.** They have what it promises, why it is made this way, and what is missing. The rest is for looking
-things up.
+Read the guarantees, design choices and limitations before deploying. For runnable examples, use the
+[Python guide](guide-python.md). For a specific incident, start with the [failure table](#22-what-happens-when).
 
-1. [What it promises](#1-what-it-promises)
-2. [The main choices](#2-the-main-choices)
-3. [What is missing](#3-what-is-missing)
-4. [The parts](#4-the-parts)
-5. [What is on the store](#5-what-is-on-the-store)
-6. [Tables](#6-tables)
-7. [Commits](#7-commits)
-8. [Bulk writes](#8-bulk-writes)
-9. [Nodes](#9-nodes)
-10. [Producers](#10-producers)
-11. [From memory to Iceberg](#11-from-memory-to-iceberg)
-12. [The scheduler: who owns what](#12-the-scheduler-who-owns-what)
-13. [Reads](#13-reads)
-14. [Subscriptions, mirrors and replays](#14-subscriptions-mirrors-and-replays)
-15. [Matrices](#15-matrices)
-16. [Bars](#16-bars)
-17. [Order books](#17-order-books)
-18. [Finance functions](#18-finance-functions)
-19. [SQL, gateway, metrics and commands](#19-sql-gateway-metrics-and-commands)
-20. [Access and encryption](#20-access-and-encryption)
-21. [Maintenance](#21-maintenance)
-22. [What happens when…](#22-what-happens-when)
-23. [Limits and settings](#23-limits-and-settings)
-24. [How it is tested, and how fast it is](#24-how-it-is-tested-and-how-fast-it-is)
+| Topic | Sections |
+| --- | --- |
+| Evaluate | [What it promises](#1-what-it-promises) &middot; [The main choices](#2-the-main-choices) &middot; [What is missing](#3-what-is-missing) |
+| Components and storage | [The parts](#4-the-parts) &middot; [What is on the store](#5-what-is-on-the-store) &middot; [Tables](#6-tables) |
+| Write history | [Commits](#7-commits) &middot; [Bulk writes](#8-bulk-writes) |
+| Live cluster | [Nodes](#9-nodes) &middot; [Producers](#10-producers) &middot; [From memory to Iceberg](#11-from-memory-to-iceberg) &middot; [The scheduler: who owns what](#12-the-scheduler-who-owns-what) |
+| Query and follow | [Reads](#13-reads) &middot; [Subscriptions, mirrors and replays](#14-subscriptions-mirrors-and-replays) &middot; [Matrices and windows](#15-matrices-and-windows) |
+| Market data | [Bars](#16-bars) &middot; [Order books](#17-order-books) &middot; [Finance functions](#18-finance-functions) |
+| Operations | [SQL, gateway, metrics and commands](#19-sql-gateway-metrics-and-commands) &middot; [Access and encryption](#20-access-and-encryption) &middot; [Maintenance](#21-maintenance) |
+| Troubleshoot | [What happens when…](#22-what-happens-when) &middot; [Limits and settings](#23-limits-and-settings) |
+| Evidence | [How it is tested, and how fast it is](#24-how-it-is-tested-and-how-fast-it-is) |
 
 ## 1. What it promises
 
@@ -45,8 +31,8 @@ things up.
    process that sends the same rows again stores them again, unless the table has unique rows.
 3. **A read has every row that was received before it began, each once.** If it cannot be sure, it fails with `Unavailable`. It
    never gives an incomplete answer that looks complete.
-4. **A commit is atomic for one table.** Readers see all of a bulk load or nothing. There is no atomic commit over several
-   tables, and a batch of live rows whose keys are on several nodes becomes visible node by node.
+4. **A commit is atomic for one table.** Readers see all of a bulk load or nothing. A batch of live rows whose keys
+   are on several nodes becomes visible node by node.
 5. **A key has one producer** for live rows.
 6. **The store is the only shared state.** Without any node, all durable data can be read, and bulk writes work.
 
@@ -72,13 +58,62 @@ It chooses correctness over availability: while it is not clear who owns a key, 
 
 ## 3. What is missing
 
-| | State |
+### Roadmap
+
+| Area | Direction |
+|---|---|
+| Vortex data files | We plan to wait for native Apache Iceberg support for Vortex so we can use a standard table layout and avoid a Ticklake-specific format. |
+| Semi-dense files | Evaluated for financial matrices and deferred. The prototype accelerated sparse reads, but the benefits across a full backtest dataset did not justify maintaining a custom layout. |
+| PostgreSQL wire protocol | Planned. The goal is to let PostgreSQL clients query Ticklake through familiar drivers. Today, use [DataFusion or Arrow Flight SQL](sql.md). |
+| InfluxDB protocol compatibility | Expand compatibility with existing InfluxDB clients. The [HTTP gateway](gateway.md) already accepts line-protocol writes at `/write` and `/api/v2/write`. |
+
+### Why semi-dense files help financial workloads
+
+A backtest can span decades while individual instruments trade for only part of that period. Stocks list and
+delist, options expire, and index constituents change. A full matrix reserves a column for every instrument
+across the entire calendar, even when a column is empty for years.
+
+The semi-dense prototype divided the calendar into 270-date partitions. Within each partition, each group of
+fields kept only instruments with at least one observation. Prices and index weights could therefore use
+different sets of columns. A reader placed the retained columns back into the full matrix, preserving missing
+values and the original instrument order.
+
+For example, an index with 500 constituents on each date used about 1,100 distinct instruments per partition
+as membership changed. Its weights could skip most of the 34,000 instruments in the wider universe.
+This reduces work when loading weights for portfolio risk calculations. Keeping the dates aligned also lets
+a backtest compare weights with returns without pivoting individual observations into a matrix.
+
+### Why Ticklake still writes standard Parquet
+
+The [matrix layout benchmark](../benchmarks/matrixwrite/RESULTS.md) compared Python prototypes on synthetic
+data covering 5,000 dates, 34,000 instruments and 11 fields. Each variant ran on an AWS m8i.xlarge with local
+disk. The results are medians of three runs. Lower is better for every measure.
+
+| Measure | Aligned Parquet (C-order input) | Semi-dense Parquet |
+|---|---:|---:|
+| Write all fields including disk sync, 4 threads | 50.7 s | 37.8 s |
+| Read all fields with a cold cache, 4 threads | 45.3 s | 41.8 s |
+| Read the sparse field alone, 1 thread | 1.2 s | 0.2 s |
+| Stored size | 6.88 GB | 6.72 GB |
+| Peak memory during reads, 4 threads | 2,207 MB | 2,384 MB |
+
+The prototype used Parquet files, but reconstructing each matrix required custom rules for sharing axes
+across files and mapping each field group back to the full universe. Other readers would need those rules too.
+Writes and sparse reads improved, but reading all 11 fields saved only 3.5 seconds and used more memory.
+Empty columns already compress well in Parquet, so storage fell by just 0.16 GB. For now we prefer the
+interoperability of ordinary Iceberg tables. The study did not measure the current Rust engine or S3 performance.
+
+### Follow-up on S3 Express
+
+A separate [experimental index study](https://github.com/josephnowak/ticklake/blob/88e3096965de20167460540ecca5d3881ac996af/benchmarks/rust-indexes/RESULTS.md) tested 3,780 weekdays and 34,000 securities on an AWS m6i.2xlarge. With weights rounded to ten decimal places, median full-index reads took 0.65 s for ordinary Parquet, 0.71 s for semi-dense Parquet and 0.34 s for Vortex. Lower is better. The Vortex reader skipped Iceberg snapshot and file discovery. These results belong to the experimental branch. Ticklake continues to use ordinary Parquet.
+
+### Other limitations
+
+| Area | Current status |
 |---|---|
 | Forgetting series | a key becomes free (section 10), but the list of series only grows, and a node remembers each key that it saw until it starts again |
-| Atomic commits over several tables | not there. Iceberg has none either |
-| More than about 6 M rows/s for long | a node takes bursts of more than 20 M rows/s, but what lasts is limited by writing files (section 24) |
-| Compaction by several nodes | the scheduler's node does all maintenance, one table after another |
-| Query workers | none. `split` divides a read, and you run the parts on Dask, Ray or your own pool |
+| Distributed compaction | The node holding the scheduler lease compacts tables one at a time during [scheduled maintenance](#21-maintenance). |
+| Query workers | `split` divides a read, and you run the parts on your own worker pool |
 | Detecting gaps in a feed | none, except in order books (`unknown`) |
 | Row ids of Iceberg v3 in compactions | not kept. Nothing here uses them |
 | GPU | nothing |
@@ -185,6 +220,9 @@ processes that commit to the same table at once make it slower, and not faster. 
 
 ## 8. Bulk writes
 
+See [parallel workloads](parallel-workloads.md) for staged archive imports, risk runs and worker retries.
+The publication call below commits bulk files directly to Iceberg. Live nodes use a separate two-step path.
+
 `write` (Rust: `Table::load`) takes a stream of any size:
 
 1. A thread reads the source, a few batches ahead. Batches are checked, and small ones are joined to about 16 MB.
@@ -213,7 +251,7 @@ be published within a day of its first file. If the partitions of the table chan
 must be staged again.
 
 **Many workers can write the same partition at once.** They share nothing: the new keys of each worker
-come back with its files, and `publish` adds them to the list of series. So the speed grows with the machines ([measured on Dask](../benchmarks/rust-dask/RESULTS.md)).
+come back with its files, and `publish` adds them to the list of series. See the [multi-worker measurements](../benchmarks/rust-dask/RESULTS.md).
 
 `write_matrix` is for dense data: section 15.
 
@@ -293,6 +331,26 @@ come with a later call.
 
 ## 11. From memory to Iceberg
 
+```mermaid
+sequenceDiagram
+    participant P as Producer
+    participant N as Series owner
+    participant S as Object store
+    participant L as Scheduler
+    P->>N: Send batch
+    N-->>P: Received
+    Note over P,N: A standard write can return here
+    N->>S: Upload Parquet and publish manifest
+    S-->>N: Manifest accepted
+    N-->>P: Durable through this batch
+    Note over P,S: Flush waits for durability
+    L->>S: Commit file references to Iceberg
+    Note over S,L: Other Iceberg readers see the files
+```
+
+A Ticklake reader can see a received row before it is durable. [Producer acknowledgements](#10-producers)
+and the [failure table](#22-what-happens-when) describe what happens if a machine stops at each step.
+
 1. **Publish**, every 30 s or 64 MB of a table, by each node: its new rows become sorted Parquet files (lz4, because they will be joined
    soon), and its manifest names them. **Now they are durable**, and every Ticklake reader sees them as files.
 2. **Promote**, every 10 minutes, by the scheduler: one commit adds the files of all nodes to the Iceberg table. Nothing is copied. **Now
@@ -310,6 +368,20 @@ If publishing fails, the node keeps the rows and tries again. If promotion stops
 nothing. Other engines see older data, and the manifests grow.
 
 ## 12. The scheduler: who owns what
+
+```mermaid
+flowchart TD
+    P["Producer"] -->|Series A| A["Node 1 and scheduler"]
+    P -->|Series B| B["Node 2"]
+    P -->|Series C| C["Node 3"]
+    A -->|Files and manifest| S["Shared S3 bucket"]
+    B -->|Files and manifest| S
+    C -->|Files and manifest| S
+    A -. Lease and placement .-> S
+```
+
+In this example, Node 1 owns series A and coordinates placement. The producer sends B and C directly
+to their owners. Each node publishes its own files. See [multi-machine setup](guide-python.md#14-run-it-on-several-machines).
 
 It is a role of the node that holds a lease. If that node dies, another one leads after about 12 s. **Writing, publishing and
 reading go on meanwhile.** What waits: new nodes, failover, moves, new live tables and promotion.
@@ -330,6 +402,24 @@ The hash space of each table starts as 64 intervals, shared equally.
 A move takes about as long as publishing. Writes of the moving keys wait for it, and others do not notice.
 
 ## 13. Reads
+
+```mermaid
+sequenceDiagram
+    participant Q as Query process
+    participant N as Owners
+    participant S as Store
+    Q->>S: Resolve series and placement
+    Q->>N: Ask for recent data
+    N-->>Q: Unpublished rows and file references
+    Q->>S: Read other manifests and the Iceberg snapshot
+    S-->>Q: Metadata and watermarks
+    Q->>Q: Exclude files already in the snapshot
+    Q->>S: Fetch selected Parquet data
+    S-->>Q: File contents
+```
+
+This sequence shows a live lake. A history-only lake skips the calls to owners.
+For several readers that need the same view, [pin once and split the work](parallel-workloads.md#split-a-read-across-machines).
 
 `read` does this, in the caller's process:
 
@@ -493,7 +583,9 @@ The gateway and the SQL server need a token as soon as they listen beyond this m
 
 ## 21. Maintenance
 
-By the scheduler's node, for each table every hour, or now with `maintain`:
+The scheduler assigns live series to nodes. Each owner publishes its own files. The node holding the scheduler
+lease also runs table maintenance directly. By default it starts a pass every hour and processes one table at
+a time, checking its lease before each table. A manual `maintain` request goes to that same node for the named table.
 
 | Task | What it does |
 |---|---|
@@ -579,5 +671,7 @@ every second. The defaults of today were not measured. Details, and what was not
 | Last row of a key, from the memory of a node, p50 (one machine) | 0.16 ms | 1.2 ms |
 | A key over an hour, from files, p50 (one machine) | **5.5 ms** | 2.5 ms |
 
-The last line is where QuestDB is faster. What limits live rows over time is making files: about 6 M rows/s for a node.
+In the 30-second test with four producers, Ticklake made 8.1 million rows/s readable and published
+5.9 million rows/s to S3 Express. These rates describe different stages of the same run. The test did
+not establish a long-term throughput limit.
 

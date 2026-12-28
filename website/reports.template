@@ -1,0 +1,63 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Benchmarks · Ticklake</title><link rel="icon" href="mark.svg"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="architecture.css"><link rel="stylesheet" href="pages.css"><script defer src="navigation.js"></script></head>
+<body><header id="home"><a href="index.html">Ticklake home</a></header><main class="wrap"><div id="all"><div class="lead"><small>Performance lab</small><h1>Benchmarks <em>in context.</em></h1>
+<p>Choose a report for the workload, machines, storage, measurement method and limitations. The reports include earlier implementations and exploratory studies. Compare results within the same setup.</p></div>
+<h2>Parallel bulk ingestion on S3 Express</h2>
+<p>16 workers wrote 1.6 billion synthetic ticks in one commit at 133.1 million rows/s with 16 tasks per worker. Each worker ran on an AWS EC2 m8i.xlarge instance and generated 100 million ticks, so the total workload grew with the cluster.</p>
+<div class="units" id="parallel-units">Throughput in millions of rows per second (M rows/s). Higher is better.</div>
+<div class="sheet" tabindex="0"><table aria-describedby="parallel-units">WORKER_TABLE</table></div>
+<p>Rates are in millions of rows per second. Timing included data generation, staging and publication in the same zone as the bucket. Each configuration ran once. Source-file decoding and S3 Standard were outside this test.</p>
+<a class="link" href="#parallel-ingestion">Read the parallel ingestion report and inspect the code →</a>
+<h2>Ticklake vs QuestDB 10.4</h2><p>The first three rows used two m6idn.2xlarge machines, S3 Express for Ticklake and local NVMe for QuestDB. The last two used one m6i.2xlarge with local storage.</p>
+<div class="units" id="comparison-units">Higher is better for millions of rows per second (M rows/s). Lower is better for median latency (p50) in milliseconds.</div>
+<div class="sheet"><table aria-describedby="comparison-units"><thead><tr><th>Workload</th><th>Ticklake</th><th>QuestDB</th></tr></thead><tbody>
+<tr><td>300M ordered ticks · bulk</td><td>12.8M rows/s</td><td>6.1M rows/s</td></tr>
+<tr><td>4 producers · readable · 4 s burst</td><td>25.0M rows/s</td><td>5.8M rows/s</td></tr>
+<tr><td>4 producers · readable · 30 s</td><td>8.1M rows/s</td><td>4.6M rows/s</td></tr>
+<tr><td>Last row for one key · recent · p50</td><td>0.16 ms</td><td>1.2 ms</td></tr>
+<tr><td>One key over an hour · table · p50</td><td>5.5 ms</td><td>2.5 ms</td></tr></tbody></table></div>
+<p>Live batches contained 50,000 rows. Readable throughput differs from durable throughput. The burst used fresh nodes. The ordered bulk test included data generation and different network paths.</p>
+<div class="jump"><a href="#rust-questdb">All QuestDB scenarios →</a><a href="#matrixwrite">Icechunk layout study →</a></div>
+
+<h2>Matrix scans and bar calculations</h2>
+<p>On an eight-vCPU m6i.2xlarge, the batched matrix reader scanned 1,250 dates × 34,000 series × 10 random fields in 2.3 s. The first batch arrived in 0.5 s. These are medians of three runs with an in-memory object store. The previous window API took 2.8 s in the same experiment.</p>
+<p>A separate single-core test aggregated 14.5 million ticks/s into one-second OHLC, volume and count bars. It measured computation alone.</p>
+<div class="jump"><a href="#rust-matrix">Matrix scans and storage conditions →</a><a href="#rust-bars">Bar expressions and methodology →</a></div>
+<h2 id="indexes">Research preview · 100 indexes on S3 Express</h2>
+<p>The experimental many-indexes branch partitions weights by index and year. It narrows series lookups and skips unrelated manifests. Reading one complete 1 GB index matrix took a median of 0.64 s in both the one-index and 100-index tables.</p>
+<p>Each synthetic index spans 3,780 weekdays and 34,000 securities. The test opened a fresh table handle for each read on an eight-vCPU m6i.2xlarge. Read times are medians of five runs. The 100-index table held 1,500 files totaling 50 GB.</p>
+<div class="units" id="index-units">Elapsed seconds. Lower is better. Each read targets a single index.</div>
+<div class="sheet"><table aria-describedby="index-units"><thead><tr><th>Read</th><th>1 index</th><th>100 indexes</th></tr></thead><tbody>
+<tr><td>Full history</td><td>0.64 s</td><td>0.64 s</td></tr>
+<tr><td>One year</td><td>0.13 s</td><td>0.14 s</td></tr>
+<tr><td>One day</td><td>0.13 s</td><td>0.13 s</td></tr>
+<tr><td>One security, all days</td><td>0.05 s</td><td>0.05 s</td></tr>
+<tr><td>20 securities, 20 scattered dates</td><td>0.09 s</td><td>0.29 s</td></tr>
+</tbody></table></div>
+<p>Writing all 100 indexes sequentially took 203 s after the experimental changes, down from 341 s. The branch also compared formats. For rounded weights on S3, a full read took 0.65 s with ordinary Parquet, 0.71 s with semi-dense Parquet and 0.34 s with Vortex. The Vortex reader skipped Iceberg snapshot and file discovery. These are experimental results outside the main release.</p>
+<a class="link" href="https://github.com/josephnowak/ticklake/blob/88e3096965de20167460540ecca5d3881ac996af/benchmarks/rust-indexes/RESULTS.md">Full branch report and methodology →</a>
+<h2>Icechunk and Parquet layouts</h2>
+<p>This older Python study used 5,000 dates, 34,000 quotes and eleven fields. Each variant ran on an m8i.xlarge with local disk. These four-thread medians include disk sync on write and cold-cache reads. System B used Icechunk 2.3.1 and Zarr 3.4.2.</p>
+<div class="units" id="layout-units">Elapsed time in seconds (s). Lower is better.</div>
+<div class="sheet"><table aria-describedby="layout-units"><thead><tr><th>Prototype</th><th>Write</th><th>Read</th></tr></thead><tbody>
+<tr><td>System B · Icechunk</td><td>30.7 s</td><td>42.8 s</td></tr>
+<tr><td>Aligned Parquet · C-order input</td><td>50.7 s</td><td>45.3 s</td></tr>
+<tr><td>Semi-dense Parquet</td><td>37.8 s</td><td>41.8 s</td></tr></tbody></table></div>
+<p>The study predates the Rust writer. It cannot establish a direct comparison between Ticklake and Icechunk for distributed S3 ingestion.</p><a class="link" href="#matrixwrite">See variants and validation →</a>
+<p><a class="link" href="docs.html#system-3/why-semidense-files-help-financial-workloads">Why we deferred semi-dense files for financial matrices →</a></p>
+<h2>How we test</h2><p>The Rust harnesses exercise the engine and Python drivers coordinate workloads, generate synthetic data and measure client-visible results. Each report identifies which code was used. Historical Python studies retain the findings without their runners. Reliability is tested separately with <a class="link" style="margin:0;display:inline" href="cluster.html#testing">TigerBeetle-style deterministic simulation</a>.</p><h2>All measurements</h2><div class="library">REPORT_CARDS</div></div>
+REPORT_PAGES
+<script>
+function selectReport(){
+const target=document.getElementById(location.hash.slice(1).replace(/^rust-dask/, "parallel-ingestion"))
+const study=target?.closest('.study')
+document.querySelectorAll('.study').forEach(section=>section.hidden=section!==study)
+document.getElementById('all').hidden=!!study
+document.title=(study?.querySelector('h1').textContent||'Benchmarks')+' · Ticklake'
+if(target && target!==study && target.id!=="all")target.scrollIntoView()
+else window.scrollTo(0,0)
+}
+window.addEventListener('hashchange',selectReport)
+selectReport()
+</script></main>
+<footer><div class="wrap bar"><a href="index.html">← Home</a><a href="cluster.html">Architecture</a><a href="#home">Top ↑</a></div></footer>
+<a class="back-top" href="#home" aria-label="Back to top" hidden>↑</a></body></html>

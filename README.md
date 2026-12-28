@@ -17,8 +17,12 @@ cargo add ticklake        # Rust
 
 | Start here | |
 |---|---|
+| [Ticklake website](https://josephnowak.github.io/ticklake/) | interactive examples, [API reference](https://josephnowak.github.io/ticklake/docs.html#api) and [benchmarks](https://josephnowak.github.io/ticklake/benchmarks.html) |
+| [Documentation](docs/README.md) | choose a workflow, find an API or troubleshoot a deployment |
+| [Python quickstart](docs/quickstart.md) | publish two batches and run a rolling calculation without a cluster |
 | [Rust example](crates/ticklake/README.md) | the crate `ticklake`, which is what an application adds |
 | [Guide](docs/guide-python.md) | every feature, in Python |
+| [Parallel workloads](docs/parallel-workloads.md) | restore historical data, publish risk results and split reads across machines |
 | [How it works](docs/how-it-works.md) | guarantees, failures, settings, and what is missing |
 | [Benchmarks](benchmarks/README.md) | measurements, also [against QuestDB](benchmarks/rust-questdb/RESULTS.md) |
 

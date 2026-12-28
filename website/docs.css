@@ -1,0 +1,362 @@
+#manual {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr) 176px;
+  gap: clamp(30px, 4vw, 70px);
+  width: min(92%, 1280px);
+  margin: auto;
+  align-items: start;
+}
+#manual aside {
+  position: sticky;
+  top: 82px;
+  height: calc(100vh - 82px);
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  padding: 28px 8px 60px 0;
+}
+#manual main {
+  min-width: 0;
+  padding: 30px 0 80px;
+}
+@media (min-width: 761px) {
+  #manual #library {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 0;
+  }
+  #find {
+    flex-shrink: 0;
+  }
+  #chapters {
+    position: relative;
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line) transparent;
+    margin-top: 8px;
+    padding-bottom: 40px;
+  }
+}
+#manual input,
+#manual select {
+  background: #1b201e;
+  border: 1px solid var(--line);
+  font: 14px Inter;
+  color: var(--ink);
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 7px;
+  cursor: text;
+  width: 100%;
+}
+#manual select {
+  width: auto;
+  cursor: pointer;
+  margin-left: 4px;
+}
+#manual aside a,
+#manual aside .label {
+  display: block;
+  font: 14px/1.45 Inter;
+  letter-spacing: -0.02em;
+  color: var(--gray);
+  padding: 6px 10px;
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+}
+#manual aside .label {
+  font: 500 11px/1.5 var(--mono);
+  letter-spacing: 0.07em;
+  color: var(--ink);
+  text-transform: uppercase;
+  margin: 21px 0 5px;
+}
+#manual aside a:hover,
+#manual aside a[aria-current],
+#languages button[aria-pressed="true"] {
+  background: #20392e;
+  color: var(--mint);
+}
+#outline .label:first-child {
+  margin-top: 5px !important;
+}
+#manual #outline a {
+  font-size: 13px;
+}
+#browse {
+  display: none;
+}
+.docbar,
+#pager,
+.lab,
+.sample > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--gray);
+  font: 13px/1.5 Inter;
+}
+.docbar a,
+#reader a,
+#pager a,
+#answer {
+  color: var(--mint);
+  display: inline;
+}
+#reader a:hover,
+#pager a:hover {
+  text-decoration: underline;
+}
+#languages {
+  margin-left: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 3px;
+  white-space: nowrap;
+}
+#languages button {
+  padding: 5px 13px;
+  border-radius: 5px;
+  font-weight: 550;
+}
+#manual h1 {
+  font-size: clamp(32px, 3.55vw, 52px);
+  line-height: 1.08;
+  letter-spacing: -0.055em;
+  word-spacing: normal;
+  margin: 32px 0 20px;
+}
+#reader h2,
+#reader h3 {
+  margin: 38px 0 13px;
+  font-size: 27px;
+  line-height: 1.25;
+  letter-spacing: -0.035em;
+}
+#reader h3 {
+  font-size: 21px;
+}
+#reader,
+#reader p,
+#reader li {
+  line-height: 1.75;
+  color: #bdc9c2;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+#reader p {
+  margin: 14px 0;
+}
+#reader strong {
+  display: inline;
+  font: 600 1em Inter;
+  letter-spacing: inherit;
+  color: var(--ink);
+}
+#reader img {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: zoom-in;
+}
+#reader .paths {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: 26px 0 36px;
+}
+#reader .paths a {
+  background: linear-gradient(115deg, #1d2823, #191d1b);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  display: block;
+  padding: 18px 20px;
+  font-weight: 550;
+  text-decoration: none;
+}
+#reader .paths span {
+  display: block;
+  font-size: 14px;
+  color: var(--gray);
+  font-weight: 400;
+  margin-top: 3px;
+}
+#reader .paths a:hover {
+  border-color: var(--mint);
+}
+.lab {
+  flex-wrap: wrap;
+  gap: 15px;
+}
+#answer {
+  margin-left: auto;
+  font: 14px var(--mono);
+}
+.sample,
+#entries pre,
+.scrolltable {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+  margin: 20px 0;
+  background: #171b19;
+}
+.sample > div {
+  justify-content: space-between;
+  padding: 9px 16px;
+  background: #202623;
+  font: 12px var(--mono);
+}
+#reader pre {
+  padding: 18px;
+  margin: 0;
+  overflow: auto;
+  line-height: 1.55;
+  letter-spacing: 0;
+  color: var(--ink);
+}
+#reader code {
+  font: 13px/1.65 var(--mono);
+}
+#reader :not(pre) > code {
+  background: #242d28;
+  color: #a6eec9;
+  border-radius: 4px;
+  padding: 2px 4px;
+  font-size: 0.88em;
+}
+#reader .sample .k,
+#reader .kn,
+#reader .kd,
+#reader .nb,
+#reader .kc {
+  color: #c6a9fb;
+}
+#reader .s,
+#reader .s1,
+#reader .s2,
+#reader .sd,
+#reader .sa {
+  color: #7deab6;
+}
+#reader .mi,
+#reader .mf,
+#reader .nf {
+  color: #ffbf90;
+}
+#reader .c1,
+#reader .c {
+  color: #94a69e;
+}
+#reader .scrolltable {
+  overflow: auto;
+}
+#reader table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  text-align: left;
+}
+#reader th,
+#reader td {
+  padding: 10px 14px;
+  min-width: 120px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+#reader th {
+  background: #242d28;
+  color: var(--ink);
+}
+.notice {
+  border-left: 2px solid var(--mint);
+  padding: 8px 16px;
+  font-size: 14px;
+  background: #19221e;
+}
+#entries details {
+  border-bottom: 1px solid var(--line);
+  padding: 13px 0;
+  scroll-margin-top: 12px;
+}
+#entries summary {
+  font: 14px/1.5 var(--mono);
+  cursor: pointer;
+  color: var(--ink);
+}
+#entries summary:hover,
+#entries details[open] summary {
+  color: var(--mint);
+}
+#entries pre,
+#entries p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 14px 0;
+  font-size: 14px;
+}
+#pager {
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  padding-top: 22px;
+  margin-top: 44px;
+  font-size: 14px;
+}
+@media (max-width: 1100px) {
+  #manual {
+    grid-template-columns: 205px minmax(0, 1fr);
+  }
+  #outline {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  #manual {
+    display: block;
+  }
+  #manual #library {
+    position: relative;
+    top: 0;
+    height: auto;
+    padding: 16px 0;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 14px;
+    align-items: center;
+    border-bottom: 1px solid var(--line);
+  }
+  #manual main {
+    padding-top: 16px;
+  }
+  #browse {
+    display: block;
+    font-size: 14px;
+  }
+  #chapters {
+    grid-column: 1/-1;
+    display: none;
+    max-height: 52vh;
+    overflow: auto;
+  }
+  #chapters.expanded {
+    display: block;
+  }
+  #category {
+    display: none;
+  }
+  #reader .paths {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  #reader .paths a {
+    padding: 10px 16px;
+  }
+  #answer {
+    margin: 0;
+  }
+  #manual h1 {
+    margin-top: 22px;
+  }
+}

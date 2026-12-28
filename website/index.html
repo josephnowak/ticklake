@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ticklake — Backtest every tick</title>
+    <meta
+      name="description"
+      content="An open-source time series database for tick data and large-scale backtesting. Stream live markets and query historical data on your own storage."
+    />
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="wave.js"></script>
+    <script defer src="site.js"></script>
+    <link rel="stylesheet" href="pages.css" />
+    <script defer src="navigation.js"></script>
+    <link rel="stylesheet" href="story.css" />
+    <script defer src="reliability.js"></script>
+  </head>
+  <body>
+    <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+      <symbol id="github" viewBox="0 0 24 24">
+        <path
+          stroke="none"
+          fill="currentColor"
+          d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.8-.26.8-.56v-2.16c-3.24.71-3.92-1.37-3.92-1.37-.53-1.35-1.29-1.71-1.29-1.71-1.05-.73.08-.71.08-.71 1.17.08 1.79 1.2 1.79 1.2 1.03 1.78 2.71 1.27 3.37.97.1-.75.4-1.27.74-1.56-2.59-.3-5.31-1.3-5.31-5.76 0-1.28.46-2.32 1.2-3.14-.12-.3-.52-1.49.12-3.1 0 0 .99-.32 3.2 1.2a11 11 0 0 1 5.84 0c2.22-1.52 3.2-1.2 3.2-1.2.64 1.61.24 2.8.12 3.1.75.82 1.2 1.86 1.2 3.14 0 4.47-2.73 5.46-5.33 5.75.42.36.79 1.07.79 2.16v3.19c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"
+        />
+      </symbol>
+      <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13" /></symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7" /></symbol>
+      <symbol id="copy" viewBox="0 0 24 24">
+        <rect x="8" y="8" width="12" height="13" rx="2" />
+        <path d="M15 5V3H4v13h1" />
+      </symbol>
+      <symbol id="stack" viewBox="0 0 24 24">
+        <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" />
+      </symbol>
+      <symbol id="pulse" viewBox="0 0 24 24"><path d="M1 12h5l4-10 4 20 4-10h5" /></symbol>
+      <symbol id="clock" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9.5" />
+        <path d="M12 6v6l4 2" />
+      </symbol>
+      <symbol id="grid" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="18" height="18" rx="2" />
+        <path d="M3 9h18M3 15h18M9 3v18M15 3v18" />
+      </symbol>
+    </svg>
+    <header id="home" tabindex="-1"><a href="index.html">Ticklake home</a></header>
+    <main>
+      <section class="hero">
+        <div class="wrap">
+          <div class="intro">
+            <a class="eyebrow" href="https://github.com/josephnowak/ticklake/blob/main/LICENSE"
+              ><span></span>Open source <i>/</i> Apache 2.0</a
+            >
+            <h1>Backtest<br /><em>every tick.</em></h1>
+            <p>
+              Ticklake is an open-source time series database for live market data and large-scale
+              backtesting. Run it on a laptop or across a cluster with your own S3 bucket.
+            </p>
+            <div class="row">
+              <a class="button primary" href="#start"
+                >Get started <svg><use href="#arrow" /></svg
+              ></a>
+              <button class="install button" aria-label="Copy pip install ticklake">
+                <span>$</span> pip install ticklake <svg><use href="#copy" /></svg>
+              </button>
+            </div>
+          </div>
+          <div class="visual">
+            <canvas aria-hidden="true"></canvas>
+            <div class="cursor" aria-hidden="true"><span></span></div>
+            <div class="playback">
+              <button id="play" aria-label="Play sample ticks">
+                <svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z" /></svg>
+              </button>
+              <label for="tick">Tick replay</label
+              ><input
+                id="tick"
+                aria-description="Illustrative market data"
+                type="range"
+                min="0"
+                max="160"
+                value="101"
+              />
+              <output for="tick"></output>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div class="stats" aria-label="Benchmark results">
+        <div class="wrap">
+          <a href="benchmarks.html#parallel-ingestion">
+            <small
+              ><svg><use href="#stack" /></svg>Bulk · 16 workers</small
+            ><strong>133.1M</strong> rows/s
+          </a>
+          <a href="benchmarks.html#rust-questdb-2">
+            <small
+              ><svg><use href="#pulse" /></svg>Live burst · 4s</small
+            ><strong>25M</strong> rows/s
+          </a>
+          <a href="benchmarks.html#rust-questdb-2">
+            <small
+              ><svg><use href="#clock" /></svg>Subscriber latency</small
+            ><strong>2.2</strong> ms p50
+          </a>
+          <a href="benchmarks.html#rust-matrix">
+            <small
+              ><svg><use href="#grid" /></svg>Matrix scan</small
+            ><strong>34K</strong> series
+          </a>
+        </div>
+      </div>
+      <section id="principles" class="wrap block">
+        <div class="eyebrow">Principles</div>
+        <h2>One lake for live ticks and history.</h2>
+        <div class="columns">
+          <article>
+            <span
+              >01
+              <svg viewBox="0 0 64 48" aria-hidden="true">
+                <path class="accent" d="M3 30 32 17l29 13-29 14z" />
+                <path d="M3 22 32 9l29 13-29 14z" />
+                <path d="M3 15 32 2l29 13-29 14z" />
+                <path fill="none" d="m18 16 7-3 6 6 3-10 5 6 6-3" /></svg
+            ></span>
+            <h3>Keep the stack small</h3>
+            <p>
+              Load and query history without a server. Add Ticklake nodes for live feeds. They handle
+              buffering and subscriptions without Kafka, a separate in-memory database or a catalog service.
+            </p>
+          </article>
+          <article>
+            <span
+              >02
+              <svg viewBox="0 0 64 48" aria-hidden="true">
+                <path class="accent" d="m3 29 29-13 29 13-29 14z" />
+                <path d="M12 25 25 7l7 6 6-10 14 22-20 10z" />
+                <path fill="none" d="m25 7 3 12 4-6m6-10-2 17 10 8M18 28l10-9 4 16 4-15" /></svg
+            ></span>
+            <h3>Keep the data yours</h3>
+            <p>
+              Store ticks as Parquet files in Apache Iceberg tables. Your bucket holds the data and the
+              cluster state. Even with every node offline, you can still query durable history.
+            </p>
+          </article>
+          <article>
+            <span
+              >03
+              <svg viewBox="0 0 64 48" aria-hidden="true">
+                <path fill="none" stroke-dasharray="3 3" d="M12 34 32 10l20 24z" />
+                <g transform="translate(2 25)">
+                  <path class="accent" d="m0 5 10-5 10 5v10l-10 5-10-5z" />
+                  <path d="m0 5 10 5 10-5-10-5zM10 10v10" />
+                </g>
+                <g transform="translate(42 25)">
+                  <path class="accent" d="m0 5 10-5 10 5v10l-10 5-10-5z" />
+                  <path d="m0 5 10 5 10-5-10-5zM10 10v10" />
+                </g>
+                <g transform="translate(22 2)">
+                  <path class="accent" d="m0 5 10-5 10 5v10l-10 5-10-5z" />
+                  <path d="m0 5 10 5 10-5-10-5zM10 10v10" />
+                </g></svg
+            ></span>
+            <h3>Scale on your terms</h3>
+            <p>
+              Start with a local directory. Connect your team’s laptops and desktops over a shared network
+              using an S3 bucket, or run the nodes in a cloud VPC. Clustering is included.
+            </p>
+          </article>
+        </div>
+      </section>
+      <section id="explore" class="block">
+        <div class="wrap">
+          <div class="eyebrow">How it works</div>
+          <h2>Follow the data.</h2>
+          <div class="switch" aria-label="Interactive examples" role="group">
+            <button aria-pressed="true">Live cluster</button
+            ><button aria-pressed="false">Bulk ingestion</button
+            ><button aria-pressed="false">Backtesting</button>
+          </div>
+          <div class="lab">
+            <div>
+              <h3 id="lesson"></h3>
+              <p id="description"></p>
+              <div id="actions"></div>
+              <a class="link" id="guide" href="cluster.html">Explore cluster architecture →</a>
+            </div>
+            <div class="diagram">
+              <small>Interactive example</small>
+              <div id="model"></div>
+              <div id="status" aria-live="polite"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="wrap block" id="workloads">
+        <div class="eyebrow">Use cases</div>
+        <h2>Built for finance.<br />Useful beyond it.</h2>
+        <div class="columns">
+          <article>
+            <span>01 / Research</span>
+            <h3>Backtest in parallel</h3>
+            <p>
+              Read prices directly from S3, calculate signals across a matrix of instruments and write results
+              from each worker.
+            </p>
+            <a class="link" href="backtesting.html">Explore matrix scans →</a>
+          </article>
+          <article>
+            <span>02 / Risk</span>
+            <h3>Rebuild an index</h3>
+            <p>
+              Track changing constituents, align weights with returns and calculate portfolio exposures across
+              scenarios.
+            </p>
+            <a class="link" href="bulk.html#risk">Explore portfolio risk →</a>
+          </article>
+          <article>
+            <span>03 / Time series</span>
+            <h3>Follow a live system</h3>
+            <p>
+              Stream sensor readings or energy demand. Keep reference data in keyed tables without timestamps.
+              For transaction-heavy applications, consider a relational database.
+            </p>
+            <a class="link" href="docs.html#guide-4">Explore tables →</a>
+          </article>
+        </div>
+      </section>
+      <section id="benchmarks" class="wrap block">
+        <div class="eyebrow">Benchmarks</div>
+        <h2>Performance by workload.</h2>
+        <p>Explore the measurements on synthetic data. Pick a workload for its setup and full results.</p>
+        <a class="link" href="benchmarks.html">Browse all benchmark reports →</a>
+        <div class="results">
+          <div class="switch" role="group" aria-label="Workloads">
+            <button aria-pressed="true">Parallel bulk</button
+            ><button aria-pressed="false">Single writer</button
+            ><button aria-pressed="false">Live writes</button><button aria-pressed="false">Latency</button
+            ><button aria-pressed="false">Matrices</button>
+          </div>
+          <div id="report" aria-live="polite"></div>
+        </div>
+      </section>
+      <section class="wrap split block" id="reliability">
+        <div>
+          <div class="eyebrow">Reliability</div>
+          <h2>Built to survive failure.</h2>
+          <p>
+            We follow <a href="https://tigerbeetle.com/">TigerBeetle’s</a> deterministic simulation testing
+            philosophy. We run production cluster code under a virtual clock, inject crashes, network
+            failures, clock drift and storage errors, then check for missing or duplicate rows.
+          </p>
+          <p>A seed lets us replay the same sequence of events to investigate a bug and verify a fix.</p>
+          <a class="link" href="cluster.html#testing">How we test Ticklake →</a>
+        </div>
+        <div id="fault-demo">
+          <small>Illustration / Live ingestion</small>
+          <div class="machines">
+            <div>Producer</div>
+            <div id="owner">Node A</div>
+            <div id="store">S3</div>
+          </div>
+          <div role="group" aria-label="Choose a failure">
+            <button data-fault="node">Stop node</button><button data-fault="network">Cut network</button
+            ><button data-fault="storage">Fail upload</button>
+          </div>
+          <p id="outcome" aria-live="polite"></p>
+          <button id="recover">Restore service →</button>
+        </div>
+      </section>
+      <section id="why" class="block">
+        <div class="wrap split">
+          <div>
+            <div class="eyebrow">From the creator</div>
+            <h2>Why I built Ticklake.</h2>
+            <a class="link" href="why.html">Read the full story →</a>
+          </div>
+          <div>
+            <p>
+              I wanted a thousand backtests to read market history and write their results without waiting in
+              line at one server. I wanted open files, streaming and clustering that anyone could use on
+              machines they already owned.
+            </p>
+            <p>
+              AI has changed what it costs to build software. Across industries, I believe the lasting
+              advantage will come from the data people can access.
+            </p>
+            <p class="belief">Your data is valuable. The technology to manage it should be free.</p>
+          </div>
+        </div>
+      </section>
+      <section id="about" class="block">
+        <div class="wrap split">
+          <div>
+            <div class="eyebrow">About Ticklake</div>
+            <h2>Ten years of backtesting experience.</h2>
+            <a class="link" href="https://github.com/josephnowak/ticklake"
+              >Explore the source <svg><use href="#external" /></svg
+            ></a>
+          </div>
+          <div>
+            <p>
+              After a decade building backtests, I kept seeing the same bottleneck. Adding machines sped up
+              the calculations, but hundreds of simulations still had to pull history and send results through
+              one database server.
+            </p>
+            <p>
+              That’s why S3 is central to Ticklake. Each worker reads the history it needs and writes its own
+              files. Live nodes keep recent data in memory and publish it in batches.
+            </p>
+            <p>
+              We built the Rust engine and Python interface with extensive AI assistance from Opus and Astra.
+            </p>
+            <p>
+              Every part of Ticklake, including clustering, is free and open source under Apache 2.0. There
+              are no license fees. You provide the machines, network and storage.
+            </p>
+          </div>
+        </div>
+      </section>
+      <section id="start" class="wrap split block">
+        <div>
+          <div class="eyebrow">Get started</div>
+          <h2>Try it locally.</h2>
+          <p>
+            Start a temporary lake with Python 3.11+ or Rust. This early release may change its API and
+            storage format.
+          </p>
+          <a class="link" href="docs.html#quickstart"
+            >Choose Python or Rust <svg><use href="#external" /></svg
+          ></a>
+        </div>
+        <div class="snippet">
+          <button class="install button" aria-label="Copy pip install ticklake">
+            <span>$</span> pip install ticklake <svg><use href="#copy" /></svg>
+          </button>
+          <pre><code><em>import</em> ticklake
+
+lake = ticklake.connect("memory://demo")
+node = lake.serve("node-1")
+print(lake.nodes())</code></pre>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <div class="wrap bar">
+        <a class="brand" href="#home"><img src="mark.svg" alt="" />Ticklake</a
+        ><a href="https://github.com/josephnowak/ticklake/blob/main/LICENSE">Apache 2.0</a
+        ><a href="cluster.html">Live cluster</a><a href="bulk.html">Bulk ingestion</a
+        ><a href="https://github.com/josephnowak/ticklake"
+          >GitHub <svg><use href="#external" /></svg
+        ></a>
+      </div>
+    </footer>
+    <a class="back-top" href="#home" aria-label="Back to top" title="Back to top" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V4m-7 7 7-7 7 7" /></svg>
+    </a>
+  </body>
+</html>
