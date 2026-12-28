@@ -140,10 +140,11 @@ the whole identity, so a cluster is one range. Nodes own ranges.
 **The list of series.** `<table>__series` has a row for each series and its producer. A series is listed before its first row
 can be seen, so a reader that knows only the key finds its cluster there. The list is never shortened.
 
-**Partitions** are Iceberg's: any of `identity`, `bucket`, `truncate`, `year`, `month`, `day`, `hour`, on any columns. By default
-the day of `time`.
+**Partitions** are Iceberg's: `partition_by` takes any columns as they are (`identity`), or their `bucket`, `truncate`, `year`,
+`month`, `day` or `hour`. By default the day of `time`. Partitions have no manifests of their own: each commit writes one manifest
+with all the files that it adds, and once there are 100 small ones, a commit joins them.
 
-**Goals.** With `partition_bytes` or `partition_keys`, Ticklake chooses: the longest of year, month and day that fits, and then
+**Goals.** With `auto(bytes=…)` or `auto(keys=…)`, Ticklake chooses: the longest of year, month and day that fits, and then
 buckets of the key column with the most values (up to 4,096). It measures before the 1st, 2nd, 3rd, 5th, 9th … bulk write, and every
 64th. It changes only if half and twice the data would need something else too, and it becomes coarser only after 7 days of data.
 Existing files keep their partitions until a compaction. Live rows alone do not trigger a measurement: only bulk writes do.

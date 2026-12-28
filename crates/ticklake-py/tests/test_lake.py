@@ -108,7 +108,7 @@ def test_matrices(lake):
     schema = pa.schema(
         [("quote", pa.int64()), ("date", pa.date32()), ("px", pa.decimal128(18, 2)), ("w", pa.float64())]
     )
-    lake.create_table("eq.daily", schema, key="quote", time="date", partition=[("date", "month")], unique=True)
+    lake.create_table("eq.daily", schema, key="quote", time="date", partition_by=ticklake.month("date"), unique=True)
     days = np.arange("2026-01-01", "2026-04-01", dtype="datetime64[D]")
     quotes = np.array([30, 10, 20])
     px = np.round(np.random.default_rng(1).uniform(1, 500, (len(days), 3)), 2)
@@ -229,3 +229,91 @@ def test_a_key_has_one_producer(lake, table):
         second.write(trades(120, 30))
         second.flush()
         assert sizes(lake.read(table)) == [*range(60), *range(90, 150)]
+
+
+WEIGHTS = pa.schema(
+    [("index_id", pa.int64()), ("security_id", pa.int64()), ("date", pa.date32()), ("weight", pa.float64())]
+)
+
+
+def weights(index: int, days: list[date], weight: float) -> dict:
+    return {
+        "index_id": [index] * len(days),
+        "security_id": [7] * len(days),
+        "date": days,
+        "weight": [float(weight)] * len(days),
+    }
+
+
+@pytest.mark.parametrize(
+    ("given", "kept"),
+    [
+        (None, [ticklake.day("date")]),
+        ([], []),
+        ("index_id", ["index_id"]),
+        (["index_id"], ["index_id"]),
+        (ticklake.year("date"), [ticklake.year("date")]),
+        (("index_id", ticklake.month("date")), ["index_id", ticklake.month("date")]),
+        ([ticklake.month("date"), ticklake.bucket("index_id", 64)],) * 2,
+        ([ticklake.truncate("security_id", 100)],) * 2,
+    ],
+)
+def test_partitions_by_any_columns(lake, given, kept):
+    make = {"cluster_by": "index_id", "time": "date"}
+    lake.create_table("index.weights", WEIGHTS, key="security_id", partition_by=given, **make)
+    found = lake.describe("index.weights")
+    assert found.partition_by == tuple(kept) and found.auto is None
+    assert (found.key, found.cluster_by, found.time) == (("security_id",), ("index_id",), "date")
+    assert found.claim_idle == timedelta(hours=8) and found.schema.names == WEIGHTS.names and not found.unique
+    # What it says makes the same table again.
+    lake.create_table("index.again", WEIGHTS, key=found.key, partition_by=found.partition_by, **make)
+    assert lake.describe("index.again").partition_by == found.partition_by
+    for index in range(5):
+        lake.write("index.weights", weights(index, [date(2026, 1, 5), date(2026, 2, 5)], index))
+    assert lake.read("index.weights", where={"index_id": 3}).column("weight").to_pylist() == [3, 3]
+    assert lake.read("index.weights").num_rows == 10
+
+
+def test_one_index_is_replaced_alone_if_it_has_partitions_of_its_own(lake):
+    days = [date(2026, 1, 5), date(2026, 2, 5)]
+    for name, by, left in (
+        ("by.index", "index_id", {1: [9.0], 2: [2.0, 2.0]}),
+        ("by.both", ["index_id", ticklake.month("date")], {1: [1.0, 9.0], 2: [2.0, 2.0]}),
+        ("by.month", ticklake.month("date"), {1: [1.0, 9.0], 2: [2.0]}),  # the month goes, for all of them
+    ):
+        lake.create_table(name, WEIGHTS, key="security_id", cluster_by="index_id", time="date", partition_by=by)
+        for index in (1, 2):
+            lake.write(name, weights(index, days, index))
+        lake.write(name, weights(1, days[:1], 9), replace=True)
+        found = {i: sorted(lake.read(name, where={"index_id": i}).column("weight").to_pylist()) for i in (1, 2)}
+        assert found == left, name
+
+
+def test_partitions_that_are_chosen(lake):
+    chosen = ticklake.auto(bytes="1GB", keys=500)
+    lake.create_table("index.auto", WEIGHTS, key="security_id", time="date", partition_by=chosen)
+    found = lake.describe("index.auto")
+    assert found.auto == ticklake.auto(bytes=10**9, keys=500) and found.partition_by == (ticklake.day("date"),)
+    assert ticklake.auto(bytes="1.5 GiB").bytes == 3 << 29
+    assert repr(ticklake.auto(keys=5)) == "auto(keys=5)" and repr(ticklake.bucket("a", 4)) == "bucket('a', 4)"
+
+
+@pytest.mark.parametrize(
+    ("wrong", "says"),
+    [
+        (lambda: ticklake.auto(), "needs a size"),
+        (lambda: ticklake.auto(bytes="1 potato"), "no size"),
+        (lambda: ticklake.auto(keys=0), "positive"),
+        (lambda: ticklake.bucket("index_id", 0), "positive"),
+        (lambda: ticklake.truncate("index_id", "4"), "positive"),
+        (lambda: ticklake.month(3), "name of a column"),
+        (lambda: [("date", "month")], "names of columns"),
+        (lambda: 5, "names of columns"),
+        (lambda: ["index_id", ticklake.auto(keys=5)], "next to it"),
+        (lambda: "nothing", "no column"),
+        (lambda: ticklake.month("index_id"), "month"),
+    ],
+)
+def test_wrong_partitions_are_refused(lake, wrong, says):
+    with pytest.raises(ticklake.InvalidRequest, match=says):
+        lake.create_table("index.weights", WEIGHTS, key="security_id", time="date", partition_by=wrong())

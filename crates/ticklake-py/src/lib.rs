@@ -131,8 +131,8 @@ struct Definition {
     time: Option<String>,
     /// Columns and transforms, such as `day` or `bucket[16]`.
     partition: Option<Vec<(String, String)>>,
-    partition_bytes: Option<u64>,
-    partition_keys: Option<u64>,
+    /// The bytes and the keys that a partition should have, if it is not given by columns.
+    auto: Option<(Option<u64>, Option<u64>)>,
     file_bytes: Option<u64>,
     file_rows: Option<u64>,
     file_keys: Option<u64>,
@@ -154,9 +154,7 @@ impl Definition {
                 |(column, by): &(String, String)| Ok(Divide::new(column, Transform::from_str(by).map_err(wrong)?));
             spec.partition = partition.iter().map(divide).collect::<PyResult<_>>()?;
         }
-        if self.partition_bytes.is_some() || self.partition_keys.is_some() {
-            spec.goal = Some(Goal { bytes: self.partition_bytes, keys: self.partition_keys });
-        }
+        spec.goal = self.auto.map(|(bytes, keys)| Goal { bytes, keys });
         let bytes = self.file_bytes.unwrap_or(Split::default().bytes);
         spec.split = Split { bytes, rows: self.file_rows, keys: self.file_keys };
         spec.order = if self.time_first { Order::Time } else { Order::Series };
@@ -296,6 +294,29 @@ impl Lake {
         let arrow = schema_to_arrow_schema(&schema).map_err(|error| raise(ours(error)))?;
         let identity = spec.identity().into_iter().map(str::to_owned).collect();
         Ok((PyArrowType(arrow), identity, spec.key, spec.time, spec.known_at))
+    }
+
+    /// What a table was made with, and its partitions of now.
+    fn definition(&self, py: Python<'_>, name: &str) -> PyResult<String> {
+        let spec = wait(py, async { self.client.table(name).await?.spec().await })?;
+        let partition: Vec<_> = spec.partition.iter().map(|by| (&by.column, by.by.to_string())).collect();
+        let definition = serde_json::json!({
+            "key": spec.key,
+            "cluster_by": spec.cluster_by,
+            "time": spec.time,
+            "partition": partition,
+            "auto": spec.goal.map(|goal| (goal.bytes, goal.keys)),
+            "file_bytes": spec.split.bytes,
+            "file_rows": spec.split.rows,
+            "file_keys": spec.split.keys,
+            "time_first": spec.order == Order::Time,
+            "unique": spec.unique,
+            "known_at": spec.known_at,
+            "keep_days": spec.keep_days,
+            "claim_idle_s": spec.claim_idle_s,
+            "units": spec.units,
+        });
+        Ok(definition.to_string())
     }
 
     fn tables(&self, py: Python<'_>) -> PyResult<Vec<String>> {

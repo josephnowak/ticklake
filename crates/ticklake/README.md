@@ -79,6 +79,22 @@ A program that only uses a lake that others serve does the same without `serve`.
 backtests. Bars, books and older versions of a table
 are in `lake.client()`.
 
+## Partitions
+
+A table with a time has a partition for each day. `partition_by` divides it by any columns instead:
+
+```rust
+use ticklake::TableSpec;
+use ticklake::partition::{Goal, bucket, identity, month};
+
+let weights = TableSpec::new(&["security_id"], &["index_id"], Some("date"));
+let by_index = weights.clone().partition_by([identity("index_id"), month("date")]); // for each index and month
+let by_group = weights.clone().partition_by([month("date"), bucket("index_id", 64)]); // 64 groups of indexes for each month
+let chosen = weights.partition_auto(Goal { bytes: Some(1 << 30), keys: None }); // about 1 GiB each, as the table grows
+```
+
+A replace empties whole partitions. So one index can be replaced alone only if the table is divided by `identity("index_id")`.
+
 ## A cluster
 
 ```bash

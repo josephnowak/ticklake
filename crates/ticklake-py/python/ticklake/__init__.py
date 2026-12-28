@@ -41,10 +41,14 @@ from ticklake._core import Lake as _Lake
 from ticklake._expressions import Aggregate, Expr, aggregate, col, count
 from ticklake._expressions import encode as _measures
 from ticklake._expressions import functions as _functions
+from ticklake._partitions import Auto, Partition, PartitionBy, auto, bucket, day, hour, month, truncate, year
+from ticklake._partitions import decode as _partitions_of
+from ticklake._partitions import encode as _partitions
 
 __all__ = [
     "Aggregate",
     "AlreadyExists",
+    "Auto",
     "Bars",
     "Batch",
     "Book",
@@ -55,13 +59,22 @@ __all__ = [
     "Lake",
     "Mirror",
     "NotFound",
+    "Partition",
     "Snapshot",
+    "Table",
     "TicklakeError",
     "Unavailable",
     "aggregate",
+    "auto",
+    "bucket",
     "col",
     "connect",
     "count",
+    "day",
+    "hour",
+    "month",
+    "truncate",
+    "year",
 ]
 
 Key = int | str | tuple[int | str, ...]
@@ -179,6 +192,29 @@ def _whole_time(value: Time, unit: str) -> int:
 
 def _encode_measures(measures: Mapping[str, Aggregate]) -> str:
     return json.dumps(_measures(measures))
+
+
+@dataclass(frozen=True)
+class Table:
+    """What a table was made with. `Lake.describe` tells it."""
+
+    name: str
+    schema: pa.Schema
+    key: tuple[str, ...]
+    cluster_by: tuple[str, ...]
+    time: str | None
+    partition_by: tuple[str | Partition, ...]
+    """The partitions of new files, as `create_table` takes them. With `auto` those that are chosen now."""
+    auto: Auto | None
+    file_bytes: int
+    file_rows: int | None
+    file_keys: int | None
+    time_first: bool
+    unique: bool
+    known_at: str | None
+    keep_days: int | None
+    claim_idle: timedelta | None
+    units: dict[str, int]
 
 
 @dataclass(frozen=True)
@@ -383,9 +419,7 @@ class Lake:
         key: str | Sequence[str],
         cluster_by: str | Sequence[str] = (),
         time: str | None = None,
-        partition: Sequence[tuple[str, str]] | None = None,
-        partition_bytes: int | None = None,
-        partition_keys: int | None = None,
+        partition_by: PartitionBy | None = None,
         file_bytes: int | None = None,
         file_rows: int | None = None,
         file_keys: int | None = None,
@@ -399,9 +433,10 @@ class Lake:
         """Create `namespace.table`.
 
         * `key` names a series, and `cluster_by` keeps related ones together: an option and its underlying.
-        * Partitions are by day if there is a `time`. `partition` takes any others, such as `[("time", "month"),
-          ("option_id", "bucket[16]")]`. Or give a size in bytes or a number of keys, and they are chosen and
-          changed as the table grows.
+        * `partition_by` divides the table by any columns: `"index_id"` has a partition for each index, and
+          `["index_id", ticklake.month("date")]` for each index and month. There are `year`, `month`, `day`, `hour`, `bucket`
+          and `truncate`. `ticklake.auto(bytes="1GB")` chooses, and changes them as the table grows. Without it there is
+          one for each day, if there is a `time`, and `[]` is none.
         * `time_first` sorts files by time before the key, for reads of all series at some times.
         * `unique` keeps one row for each series and time, the newest.
         * `known_at` names a timestamp column that says when each row became known. Rows without it get the time of
@@ -414,9 +449,7 @@ class Lake:
             "key": _list(key),
             "cluster_by": _list(cluster_by),
             "time": time,
-            "partition": partition,
-            "partition_bytes": partition_bytes,
-            "partition_keys": partition_keys,
+            **_partitions(partition_by),
             "file_bytes": file_bytes,
             "file_rows": file_rows,
             "file_keys": file_keys,
@@ -431,6 +464,33 @@ class Lake:
 
     def tables(self) -> list[str]:
         return self._core.tables()
+
+    def describe(self, name: str) -> Table:
+        """What a table was made with: its columns, key, partitions and the rest."""
+        found = json.loads(self._core.definition(name))
+        partition_by, chosen = _partitions_of(found)
+        idle = found["claim_idle_s"]
+        same = (
+            "time",
+            "file_bytes",
+            "file_rows",
+            "file_keys",
+            "time_first",
+            "unique",
+            "known_at",
+            "keep_days",
+            "units",
+        )
+        return Table(
+            name=name,
+            schema=self.schema(name),
+            key=tuple(found["key"]),
+            cluster_by=tuple(found["cluster_by"]),
+            partition_by=partition_by,
+            auto=chosen,
+            claim_idle=None if idle is None else timedelta(seconds=idle),
+            **{field: found[field] for field in same},
+        )
 
     def schema(self, table: str) -> pa.Schema:
         return self._table(table).schema
@@ -449,7 +509,8 @@ class Lake:
 
         `data` can be larger than memory if it comes in parts: a `RecordBatchReader`, a `pyarrow.dataset`, a Polars
         `LazyFrame`, or an iterator of tables. About `memory_bytes` are used. Rows in the order of time make the fewest
-        files. `replace` first empties the partitions that they fall in, in the same commit. A load with an `id` is done
+        files. `replace` first empties the partitions that they fall in, in the same commit: all of them, also of keys that
+        are not in these rows. A load with an `id` is done
         once, however often it is tried."""
         self._core.write(table, self._table(table).rows(data), replace, memory_bytes, id)
 
