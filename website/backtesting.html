@@ -130,14 +130,15 @@ if ids:
       <section class="detail">
         <div>
           <small>Measured / Matrix scans</small>
-          <h2>Read a 1 GB index matrix in 0.64 seconds.</h2>
+          <h2>34,000 securities. One full-history read in 0.64 seconds.</h2>
         </div>
         <div>
           <p>
-            Ticklake opened a table of 100 indexes on S3 Express and used <code>scan_matrix</code>
-            to read weights for one index across 34,000 securities and 3,780 weekdays. The median of
-            five reads on an eight-vCPU m6i.2xlarge was 0.64 s, the same as for a table with one index.
-            Timing includes opening the table and excludes strategy calculations.
+            A single <code>scan_matrix</code> call returned a 1 GB matrix from S3 Express with
+            3,780 weekdays as rows and 34,000 securities as columns. The field contained 64.1 million
+            synthetic weights across more than 14 years of history. Missing observations remain empty.
+            The median of five reads on an eight-vCPU m6i.2xlarge includes opening the table and
+            excludes strategy calculations.
           </p>
           <p>
             A separate in-memory test scanned ten random fields across 34,000 series and 1,250 dates.
@@ -146,7 +147,7 @@ if ids:
           </p>
           <div class="jump">
             <a href="docs.html#guide-9">Python and Rust examples →</a>
-            <a href="benchmarks.html#rust-indexes">S3 index scans →</a>
+            <a href="benchmarks.html#rust-indexes">Full-history S3 scans →</a>
             <a href="benchmarks.html#rust-matrix">Batch and overlap tests →</a
             ><a href="cluster.html#keys">Cluster IDs and locality →</a>
           </div>

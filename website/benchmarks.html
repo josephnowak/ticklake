@@ -65,21 +65,20 @@
 <p>Live batches contained 50,000 rows. Readable throughput differs from durable throughput. The burst used fresh nodes. The ordered bulk test included data generation and different network paths.</p>
 <div class="jump"><a href="#rust-questdb">All QuestDB scenarios →</a><a href="#matrixwrite">Icechunk layout study →</a></div>
 
-<h2 id="indexes">Matrix scans on S3 Express</h2>
-<p>With <code>scan_matrix</code>, one full index took 0.64 s to read from either a one-index or a 100-index table. The result is a 1 GB matrix of weights. Partitioning by index and year lets Ticklake skip unrelated files.</p>
-<p>Each synthetic index spans 3,780 weekdays and 34,000 securities. The test opened a fresh table handle for each read on an eight-vCPU m6i.2xlarge. Read times are medians of five runs. The 100-index table held 1,500 files totaling 50 GB.</p>
-<div class="units" id="index-units">Elapsed seconds. Lower is better. Each read targets a single index.</div>
-<div class="sheet"><table aria-describedby="index-units"><thead><tr><th>Read</th><th>1 index</th><th>100 indexes</th></tr></thead><tbody>
-<tr><td>Full history</td><td>0.64 s</td><td>0.64 s</td></tr>
-<tr><td>One year</td><td>0.13 s</td><td>0.14 s</td></tr>
-<tr><td>One day</td><td>0.13 s</td><td>0.13 s</td></tr>
-<tr><td>One security, all days</td><td>0.05 s</td><td>0.05 s</td></tr>
-<tr><td>20 securities, 20 scattered dates</td><td>0.09 s</td><td>0.29 s</td></tr>
+<h2 id="indexes">34,000 securities in one read</h2>
+<p>One <code>scan_matrix</code> call read the full history from S3 Express in <b>0.64 seconds</b>. The 1 GB result spans 3,780 weekdays and 34,000 securities, with one field containing 64.1 million synthetic weights.</p>
+<p>The timer includes opening the table and returning the matrix in a single batch on an AWS m6i.2xlarge with eight vCPUs. Strategy calculations are outside the measurement.</p>
+<div class="units" id="index-units">Median of five reads in seconds. Lower is better.</div>
+<div class="sheet"><table aria-describedby="index-units"><thead><tr><th>Securities</th><th>History</th><th>Read time</th></tr></thead><tbody>
+<tr><td>34,000</td><td>Full history (3,780 weekdays)</td><td>0.64 s</td></tr>
+<tr><td>34,000</td><td>One year</td><td>0.14 s</td></tr>
+<tr><td>34,000</td><td>One day</td><td>0.13 s</td></tr>
+<tr><td>1</td><td>Full history</td><td>0.05 s</td></tr>
+<tr><td>20</td><td>20 scattered dates</td><td>0.29 s</td></tr>
 </tbody></table></div>
-<p>Writing all 100 indexes sequentially took 203 s after narrowing series lookups by index, down from 341 s. A separate experiment compared file formats. For rounded weights on S3, a full read took 0.65 s with ordinary Parquet, 0.71 s with semi-dense Parquet and 0.34 s with Vortex. The Vortex reader skipped Iceberg snapshot and file discovery. Ticklake uses standard Parquet.</p>
-<div class="jump"><a href="#rust-indexes">Full S3 results and methodology →</a><a href="docs.html#guide-9">Scan an index in Python or Rust →</a></div>
+<div class="jump"><a href="#rust-indexes">Full S3 results and methodology →</a><a href="docs.html#guide-9">Scan a matrix in Python or Rust →</a></div>
 <h2>In-memory matrix scans and bar calculations</h2>
-<p>On an eight-vCPU m6i.2xlarge, the batched matrix reader scanned 1,250 dates × 34,000 series × 10 random fields in 2.3 s. The first batch arrived in 0.5 s. These are medians of three runs with an in-memory object store. The previous window API took 2.8 s in the same experiment.</p>
+<p>On an eight-vCPU m6i.2xlarge, the batched matrix reader scanned 1,250 dates × 34,000 series × 10 random fields in 2.3 s. The first batch arrived in 0.5 s. These are medians of three runs with an in-memory object store.</p>
 <p>A separate single-core test aggregated 14.5 million ticks/s into one-second OHLC, volume and count bars. It measured computation alone.</p>
 <div class="jump"><a href="#rust-matrix">In-memory batch measurements →</a><a href="#rust-bars">Bar expressions and methodology →</a></div>
 <h2 id="mirrors">Live subscriptions and mirrors</h2>
@@ -97,8 +96,8 @@
 <p><a class="link" href="docs.html#system-3/why-semidense-files-help-financial-workloads">Why we deferred semi-dense files for financial matrices →</a></p>
 <h2>How we test</h2><p>The Rust harnesses exercise the engine and Python drivers coordinate workloads, generate synthetic data and measure client-visible results. Each report identifies which code was used. Historical Python studies retain the findings without their runners. Reliability is tested separately with <a class="link" style="margin:0;display:inline" href="cluster.html#testing">TigerBeetle-style deterministic simulation</a>.</p><h2>All measurements</h2><div class="library"><a href="#rust-questdb"><small>Report 01 ↗</small><h3>Ticklake and QuestDB</h3><p>Network bursts, sustained writes, history, reads, durability, bars and failover. Separate two-machine and single-host runs.</p></a>
 <a href="#parallel-ingestion"><small>Report 02 ↗</small><h3>Parallel ingestion on S3</h3><p>1 to 16 workers on AWS EC2 with S3 Express. Compare shared keys, disjoint keys, trading days and task sizes.</p></a>
-<a href="#rust-indexes"><small>Report 03 ↗</small><h3>Matrix scans on S3 Express</h3><p>Read one index from a table of 100 with scan_matrix. Compare full histories, subsets and experimental file layouts.</p></a>
-<a href="#rust-matrix"><small>Report 04 ↗</small><h3>Matrix batches in memory</h3><p>Batched scan_matrix in memory and earlier rolling window tests on S3 Express. Compare overlap, prefetch latency and full scans.</p></a>
+<a href="#rust-indexes"><small>Report 03 ↗</small><h3>34,000 securities in one read</h3><p>One scan_matrix call returned the full 3,780-weekday history from S3 Express in 0.64 s. Median of five reads.</p></a>
+<a href="#rust-matrix"><small>Report 04 ↗</small><h3>Matrix batches in memory</h3><p>Compare first-batch latency and total scan time with different batch sizes and overlaps.</p></a>
 <a href="#rust-mirrors"><small>Report 05 ↗</small><h3>Mirrors per node</h3><p>Up to 5,000 subscribers of one node, each with its own connection. Delays, CPU, memory, a killed node and too few open files.</p></a>
 <a href="#rust-bars"><small>Report 06 ↗</small><h3>Bar expressions</h3><p>Single-core aggregation of four million ticks, including weighted prices and custom arithmetic. Network and storage excluded.</p></a>
 <a href="#matrixwrite"><small>Report 07 ↗</small><h3>Icechunk and Parquet layouts</h3><p>Historical Python experiment on local disk. System B used Icechunk and Zarr. These are prototype layouts, not the current Rust engine.</p></a>
@@ -1082,121 +1081,98 @@ first.</p>
 </div></div></section>
 <section class="study" id="rust-indexes" hidden>
     <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
-    <h1>Matrix scans on S3 Express</h1><p>Read one index from a table of 100 with scan_matrix. Compare full histories, subsets and experimental file layouts.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-indexes/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-indexes">Browse benchmark code ↗</a></div></div>
-    <div class="research"><aside><small>In this report</small><a href="#rust-indexes-1">Many large indexes in one table, and Parquet next to Vortex</a><a href="#rust-indexes-2">Many indexes in one table, on S3 Express</a><a href="#rust-indexes-3">Parquet and Vortex 0.99</a></aside><div class="paper"><h2 id="rust-indexes-1">Many large indexes in one table, and Parquet next to Vortex</h2>
-<p>m6i.2xlarge (8 vCPU, 30 GB). The weights of an index: 3,780 weekdays (more than 14 years) x 34,000 securities. A security is
-a member over one interval of 10 to 90% of the days, and has a weight on each of them: 64.1 M weights. Partitions by index and
-year (15 for each index), one file in each. The first read of each kind was compared with what was written.</p>
-<pre><code class="language-bash">cargo run --release -- indexes s3://bucket/testing/&lt;run-id&gt; 100
-ROUNDED=1 cargo run --release -- formats s3://bucket/testing/&lt;run-id&gt;     # or a directory
-</code></pre>
-<p><strong>Every read is from S3 or from the disk.</strong> Before each one from the disk the system is told to forget the files.</p>
-<h2 id="rust-indexes-2">Many indexes in one table, on S3 Express</h2>
-<p>Seconds to read one index, each time with a table that was just opened. Middle of five.</p>
+    <h1>34,000 securities in one read</h1><p>One scan_matrix call returned the full 3,780-weekday history from S3 Express in 0.64 s. Median of five reads.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-indexes/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-indexes">Browse benchmark code ↗</a></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#rust-indexes-1">Full history and smaller selections</a><a href="#rust-indexes-2">How the scan was measured</a><a href="#rust-indexes-3">Write measurements</a><a href="#rust-indexes-4">Reproducing the study</a><a href="#rust-indexes-5">Parquet and Vortex 0.99</a></aside><div class="paper"><h2 id="rust-indexes-1">Full history and smaller selections</h2>
+<p>One call to <code>scan_matrix</code> returned a 1 GB matrix in one batch. Each of the 34,000 columns represents
+a security and each of the 3,780 rows represents a weekday. The synthetic dataset spans more than
+14 years and contains 64.1 million weights. Securities have different membership periods, so some
+cells have no value.</p>
 <div class="units" id="rust-indexes-units-0">Elapsed time in seconds (s). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-indexes-units-0">
 <thead>
 <tr>
-  <th></th>
-  <th style="text-align:right">1 index in the table</th>
-  <th style="text-align:right">100 indexes</th>
-  <th style="text-align:right">100 indexes, before the change</th>
+  <th>Selection</th>
+  <th style="text-align:right">Median read time (s)</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-  <td>all of it (1 GB of matrix)</td>
+  <td>34,000 securities, full history (1 GB)</td>
   <td style="text-align:right">0.64</td>
-  <td style="text-align:right">0.64</td>
-  <td style="text-align:right">0.83</td>
 </tr>
 <tr>
   <td>a year of all securities</td>
-  <td style="text-align:right">0.13</td>
   <td style="text-align:right">0.14</td>
-  <td style="text-align:right">0.27</td>
 </tr>
 <tr>
   <td>a day of all securities</td>
   <td style="text-align:right">0.13</td>
-  <td style="text-align:right">0.13</td>
-  <td style="text-align:right">0.27</td>
 </tr>
 <tr>
   <td>500 securities, all days</td>
-  <td style="text-align:right">0.55</td>
   <td style="text-align:right">0.45</td>
-  <td style="text-align:right">0.63</td>
 </tr>
 <tr>
   <td>50 securities, all days</td>
-  <td style="text-align:right">0.29</td>
   <td style="text-align:right">0.35</td>
-  <td style="text-align:right">0.42</td>
 </tr>
 <tr>
   <td>1 security, all days</td>
   <td style="text-align:right">0.05</td>
-  <td style="text-align:right">0.05</td>
-  <td style="text-align:right">0.19</td>
 </tr>
 <tr>
   <td>50 securities, a year</td>
   <td style="text-align:right">0.06</td>
-  <td style="text-align:right">0.06</td>
-  <td style="text-align:right">0.19</td>
 </tr>
 <tr>
   <td>50 securities, a day</td>
-  <td style="text-align:right">0.05</td>
   <td style="text-align:right">0.06</td>
-  <td style="text-align:right">0.19</td>
 </tr>
 <tr>
   <td>20 securities, 20 days anywhere</td>
-  <td style="text-align:right">0.09</td>
   <td style="text-align:right">0.29</td>
-  <td style="text-align:right">0.39</td>
 </tr>
 </tbody>
 </table></div>
+<h2 id="rust-indexes-2">How the scan was measured</h2>
+<p>An AWS m6i.2xlarge (8 vCPUs, 30 GB) read from S3 Express. The benchmark opened the table for each
+read and timed the operation until the matrix was available. It ran each selection five times and
+checked the first result against the input. Strategy calculations were excluded.</p>
+<p>The table held 100 indexes partitioned by index and year. Each read selected one index, with a
+different index in each repetition. Its 15 yearly files hold one field of weights. The 1 GB figure
+describes the returned matrix. A single scan can issue multiple storage requests.
+<a href="docs.html#system-6/many-indexes-in-one-table">See how partitions narrow the read</a>.</p>
+<h2 id="rust-indexes-3">Write measurements</h2>
 <div class="units" id="rust-indexes-units-1">Elapsed time in seconds (s). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-indexes-units-1">
 <thead>
 <tr>
-  <th>Write</th>
-  <th style="text-align:right">Now</th>
-  <th style="text-align:right">Before</th>
+  <th>Write workload</th>
+  <th style="text-align:right">Elapsed time (s)</th>
 </tr>
 </thead>
 <tbody>
 <tr>
   <td>the first index, 0.5 GB in one commit</td>
   <td style="text-align:right">2.2 s</td>
-  <td style="text-align:right">2.1 s</td>
 </tr>
 <tr>
   <td>the last ten of 100, middle</td>
   <td style="text-align:right">2.0 s</td>
-  <td style="text-align:right">4.4 s</td>
 </tr>
 <tr>
   <td>all 100, one after another: 1,500 files, 50 GB</td>
   <td style="text-align:right">203 s</td>
-  <td style="text-align:right">341 s</td>
 </tr>
 <tr>
   <td>one more day of an index, a commit of its own</td>
   <td style="text-align:right">0.10 s</td>
-  <td style="text-align:right">0.09 s</td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>The change:</strong> a write read the list of all series (3.4 M) to see which of its 34,000 are new. Now it reads only what the list has of
-its index. And a scan read the manifests of all indexes. Now their partitions say which ones it needs
-(<a href="docs.html#system-6/many-indexes-in-one-table">how it works</a>).</p>
-<p>8 indexes read at once took 5.2 s, 0.65 s each: one read uses the whole machine already.</p>
-<p>Single requests to S3 sometimes take 0.2 s longer, and the middle of five does not always hide that: the 0.29 s in the last line of the
-first table is likely such a case, as the same read of a table with one index took 0.09 s in this run and 0.28 s in the run before the change.</p>
-<h2 id="rust-indexes-3">Parquet and Vortex 0.99</h2>
+<h2 id="rust-indexes-4">Reproducing the study</h2>
+<pre><code class="language-bash">cargo run --release -- indexes s3://bucket/testing/&lt;run-id&gt; 100
+ROUNDED=1 cargo run --release -- formats s3://bucket/testing/&lt;run-id&gt;     # or a directory
+</code></pre>
+<h2 id="rust-indexes-5">Parquet and Vortex 0.99</h2>
 <p>Would another file format read a matrix faster? One index, whose files are <em>semi-dense</em>: a row for every day of the year for each
 security that has any weight in it. So the place of a value can be computed, without decoding the keys and days of all rows.</p>
 <ul>
@@ -1490,10 +1466,10 @@ Parquet than our defaults.</p>
 </div></div></section>
 <section class="study" id="rust-matrix" hidden>
     <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
-    <h1>Matrix batches in memory</h1><p>Batched scan_matrix in memory and earlier rolling window tests on S3 Express. Compare overlap, prefetch latency and full scans.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-matrix/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-matrix">Browse benchmark code ↗</a></div></div>
-    <div class="research"><aside><small>In this report</small><a href="#rust-matrix-1">Matrix scans in Rust</a><a href="#rust-matrix-2">Batched scan_matrix reads in memory</a><a href="#rust-matrix-3">Earlier window benchmarks</a><a href="#rust-matrix-4">5,000 dates x 34,000 series x 10 fields (13.6 GB), AWS EC2 m8i.xlarge (4 vCPU, 16 GiB), in-memory object store</a><a href="#rust-matrix-5">1,250 dates x 34,000 series x 10 fields (3.4 GB), Jupyter host m6i.2xlarge (8 vCPU)</a><a href="#rust-matrix-6">What made the difference</a></aside><div class="paper"><h2 id="rust-matrix-1">Matrix scans in Rust</h2>
+    <h1>Matrix batches in memory</h1><p>Compare first-batch latency and total scan time with different batch sizes and overlaps.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-matrix/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-matrix">Browse benchmark code ↗</a></div></div>
+    <div class="research"><aside><small>In this report</small><a href="#rust-matrix-1">Matrix scans in Rust</a><a href="#rust-matrix-2">Batched scan_matrix reads in memory</a></aside><div class="paper"><h2 id="rust-matrix-1">Matrix scans in Rust</h2>
 <h2 id="rust-matrix-2">Batched <code>scan_matrix</code> reads in memory</h2>
-<p>For an S3 Express measurement of the current API, see <a href="#rust-indexes">one index from a table of 100</a>.
+<p>For an S3 Express measurement of the current API, see <a href="#rust-indexes">the full history of 34,000 securities</a>.
 This test isolates batching and overlap using an in-memory object store. Times are in seconds. Lower is better.</p>
 <p>1,250 dates x 34,000 series x 10 fields (3.4 GB) of random values, m6i.2xlarge (8 vCPU), in-memory object store. Middle of three
 runs, by <code>matrix_speed</code> in the test <code>all</code> of <code>ticklake-table</code>.</p>
@@ -1521,130 +1497,12 @@ runs, by <code>matrix_speed</code> in the test <code>all</code> of <code>ticklak
   <td style="text-align:right">3.5 s</td>
   <td style="text-align:right">0.4 s</td>
 </tr>
-<tr>
-  <td>Earlier <code>scan_window</code> API, 1,001 windows of 250 dates</td>
-  <td style="text-align:right">2.8 s</td>
-  <td style="text-align:right">N/A</td>
-</tr>
 </tbody>
 </table></div>
 <ul>
-<li>The windows looked at every value to find out which series they had. <code>scan_matrix</code> has the same columns in each batch.</li>
 <li>249 dates more in three batches are 2 GB that are copied from the batch before, which took 0.3 s. They are not decoded again.</li>
 <li>Batches with a fixed number of dates do not end where files do. Files with dates in two batches are decoded twice.</li>
 </ul>
-<h2 id="rust-matrix-3">Earlier window benchmarks</h2>
-<p><code>run.sh</code>. Each series lives over 10 to 90% of
-the dates and 2% of its values are missing, so about half of the cells have a value. &quot;Random&quot; values are doubles
-that nothing compresses. &quot;Prices&quot; are <code>decimal(18, 2)</code> that move by cents. Rates count all cells as float64, with
-the empty ones. Zstd level 1, partitions by year, one write for each 270 dates, one file or more for each write
-and year.</p>
-<h3 id="rust-matrix-4">5,000 dates x 34,000 series x 10 fields (13.6 GB), AWS EC2 m8i.xlarge (4 vCPU, 16 GiB), in-memory object store</h3>
-<div class="units" id="rust-matrix-units-1">Elapsed time in seconds (s). Lower is better. Smaller stored size in GB is better for equal data.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-matrix-units-1">
-<thead>
-<tr>
-  <th></th>
-  <th style="text-align:right">Random, 4 cores</th>
-  <th style="text-align:right">Prices, 4 cores</th>
-  <th style="text-align:right">Random, 1 core</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-  <td>Write</td>
-  <td style="text-align:right">13.6 s</td>
-  <td style="text-align:right">13.4 s</td>
-  <td style="text-align:right">24.9 s</td>
-</tr>
-<tr>
-  <td>Read, one whole field at a time</td>
-  <td style="text-align:right">7.8 s</td>
-  <td style="text-align:right">5.5 s</td>
-  <td style="text-align:right">19.6 s</td>
-</tr>
-<tr>
-  <td><code>scan_window</code>, all fields, 4,751 windows of 250 dates</td>
-  <td style="text-align:right">11.1 s</td>
-  <td style="text-align:right">8.2 s</td>
-  <td style="text-align:right">23.5 s</td>
-</tr>
-<tr>
-  <td>Read 50 series, all fields</td>
-  <td style="text-align:right">1.1 s</td>
-  <td style="text-align:right">0.7 s</td>
-  <td style="text-align:right">3.2 s</td>
-</tr>
-<tr>
-  <td>Stored</td>
-  <td style="text-align:right">6.34 GB</td>
-  <td style="text-align:right">0.99 GB</td>
-  <td style="text-align:right">6.34 GB</td>
-</tr>
-</tbody>
-</table></div>
-<p>The columns for the series and the date take 7.3 MB of the 6.34 GB (0.1%).</p>
-<p><strong>On the disk of that machine</strong> the write took 61 s and the reads of whole fields 47 s, with 1 or 4 cores alike:
-about 125 MB/s, which is the disk and not the code.</p>
-<h3 id="rust-matrix-5">1,250 dates x 34,000 series x 10 fields (3.4 GB), Jupyter host m6i.2xlarge (8 vCPU)</h3>
-<div class="units" id="rust-matrix-units-2">Elapsed time in seconds (s). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-matrix-units-2">
-<thead>
-<tr>
-  <th></th>
-  <th style="text-align:right">Memory, random</th>
-  <th style="text-align:right">S3 Express, random</th>
-  <th style="text-align:right">S3 Express, prices</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-  <td>Write, with the commit</td>
-  <td style="text-align:right">3.3 s</td>
-  <td style="text-align:right">6.8 s</td>
-  <td style="text-align:right">5.5 s</td>
-</tr>
-<tr>
-  <td>Read, one whole field at a time</td>
-  <td style="text-align:right">1.8 s</td>
-  <td style="text-align:right">3.0 s</td>
-  <td style="text-align:right">1.9 s</td>
-</tr>
-<tr>
-  <td><code>scan_window</code>, all fields</td>
-  <td style="text-align:right">2.9 s</td>
-  <td style="text-align:right">3.6 s</td>
-  <td style="text-align:right">2.4 s</td>
-</tr>
-<tr>
-  <td>Read 50 series, all fields</td>
-  <td style="text-align:right">0.3 s</td>
-  <td style="text-align:right">1.1 s</td>
-  <td style="text-align:right">0.6 s</td>
-</tr>
-</tbody>
-</table></div>
-<p>The run with prices on S3 compared every value with what was written.</p>
-<h3 id="rust-matrix-6">What made the difference</h3>
-<div class="units" id="rust-matrix-units-3">Elapsed time in seconds (s). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-matrix-units-3">
-<thead>
-<tr>
-  <th>Change</th>
-  <th style="text-align:right">Before</th>
-  <th style="text-align:right">After</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-  <td>Encode row groups on all cores, and not files; no dictionary for values that are mostly different (and no MD5 of each file in the store of the measurement)</td>
-  <td style="text-align:right">write 9.8 s</td>
-  <td style="text-align:right">3.4 s</td>
-</tr>
-<tr>
-  <td>Clear the grids on all cores</td>
-  <td style="text-align:right">read 2.7 s, scan 4.1 s</td>
-  <td style="text-align:right">1.8 s, 2.9 s</td>
-</tr>
-</tbody>
-</table></div>
 </div></div></section>
 <section class="study" id="rust-mirrors" hidden>
     <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>

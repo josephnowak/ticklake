@@ -241,16 +241,16 @@ const reports = [
     source: "rust-questdb-2",
   },
   {
-    title: "One index from a table of 100",
+    title: "34,000 securities in one read",
     unit: "s",
     bars: [
-      ["Full index (1 GB)", 0.64],
+      ["Full history (1 GB)", 0.64],
       ["One year, all securities", 0.14],
       ["One day, all securities", 0.13],
       ["One security, all days", 0.05],
     ],
     notes:
-      "scan_matrix read index weights from S3 Express across 34,000 securities and 3,780 weekdays. Each median covers five reads on an eight-vCPU m6i.2xlarge, including a fresh table open per read.",
+      "One scan_matrix call returned the full 3,780-weekday history of synthetic weights from S3 Express. Each time is the median of five reads on an eight-vCPU m6i.2xlarge, including opening the table.",
     source: "rust-indexes",
   },
 ];
