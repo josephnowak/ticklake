@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Why I built Ticklake · A note from the creator</title>
+    <meta
+      name="description"
+      content="A decade of backtesting, the cost of centralized reads and writes, and why every part of Ticklake is open source."
+    />
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="pages.css" />
+    <link rel="stylesheet" href="story.css" />
+    <script defer src="navigation.js"></script>
+  </head>
+  <body>
+    <header id="home"><a href="index.html">Ticklake home</a></header>
+    <main class="letter wrap">
+      <small>From the creator</small>
+      <h1>Why I built <em>Ticklake.</em></h1>
+      <p>
+        For ten years I’ve worked with financial data and backtesting systems. The question that kept coming
+        up was deceptively simple. If I double the number of machines doing research, how much more research
+        can I actually get done?
+      </p>
+      <p>
+        The answer often depended on a machine I hadn’t doubled. Every backtest still had to go through the
+        same database server.
+      </p>
+      <h2>A thousand backtests need to write, too.</h2>
+      <p>
+        Imagine rebuilding an index over fourteen years. Each simulation needs prices, corporate actions and
+        the constituents known on each date. Then it produces a new history of weights, returns and risk
+        exposures. Tomorrow, those results will be inputs to another experiment.
+      </p>
+      <p>
+        A shared server can spend its day sending out the same history. Add enough read replicas and you may
+        still have hundreds of workers waiting for one writer to save their results.
+      </p>
+      <p>
+        That’s why I put S3 at the center of Ticklake. Each worker reads the parts of history it needs
+        directly from storage. Workers can write separate Parquet files in parallel, then a publisher commits
+        their references together. A table still needs an ordered sequence of commits, but the data itself
+        never has to pass through that publisher.
+      </p>
+      <p>
+        For live feeds, different nodes accept writes for different series. When traffic stays uneven, the
+        scheduler can move ownership between nodes. A single series has one owner at a time.
+        <a href="cluster.html#keys">See how placement works →</a>
+      </p>
+      <h2>Your data should belong to you.</h2>
+      <p>
+        Market history can cost more to acquire than the software used to analyze it. I want to be able to
+        inspect my data, choose another query engine and keep working even if the vendor disappears.
+      </p>
+      <p>
+        KX documents how
+        <a href="https://code.kx.com/kdb-x/learn/q4m/14_Introduction_to_kdb%2B.html"
+          >kdb+ organizes tables into partitions and column files</a
+        >. For my own research, I wanted a format I could also open directly with the tools I already used.
+        Ticklake writes Parquet in Apache Iceberg tables. Other Iceberg readers can open the committed
+        snapshots without running Ticklake.
+      </p>
+      <h2>Open source should include the cluster.</h2>
+      <p>
+        I genuinely like QuestDB. Its
+        <a href="https://questdb.com/enterprise/">Enterprise edition</a> includes replication and integrated
+        object storage.
+        <a href="https://code.kx.com/q/learn/licensing/">KX offers commercial kdb+ licenses</a> alongside a
+        KDB-X Community Edition with usage limits. TimescaleDB offers
+        <a href="https://www.tigerdata.com/legal/licenses">free self-hosted options</a> as well as
+        <a href="https://www.tigerdata.com/pricing">paid offerings</a>.
+      </p>
+      <p>
+        I wanted a researcher to be able to start on a laptop, borrow idle capacity from teammates and
+        eventually move into a private cloud without crossing a licensing boundary. The same Apache 2.0
+        license covers everything in Ticklake, including distributed writes, rebalancing and automatic
+        compaction.
+      </p>
+      <h2>Fewer moving parts.</h2>
+      <p>
+        Storing every incoming tick as a separate S3 object would be slow and expensive. I wanted to keep the
+        advantages of object storage without making a round trip for every observation.
+      </p>
+      <p>
+        Live nodes hold recent rows in memory, deliver updates to subscribers and publish files in batches. A
+        producer can keep unconfirmed data for recovery. The cluster also handles compaction, retention and
+        snapshot expiration. That lets me start with streaming, replay and historical queries in one system,
+        without provisioning a broker, a cache and a separate maintenance service.
+      </p>
+      <p>
+        Sometimes a dedicated queue or cache is exactly what a project needs. I’d like that decision to come
+        from the workload.
+      </p>
+      <h2>Designed for finance. Useful beyond it.</h2>
+      <p>
+        A sensor network and a market feed have a lot in common. Both need to ingest events as they happen,
+        keep recent values close and make years of observations available for analysis. Energy demand,
+        industrial telemetry and scientific measurements fit the same model.
+      </p>
+      <p>
+        You can also store keyed tables without a timestamp, such as a directory of instruments or sensors.
+        For a general-purpose application built around frequent transactions across tables, I’d reach for a
+        relational database.
+      </p>
+      <h2>The value of software is changing.</h2>
+      <p>
+        AI has changed my view of what software will be worth. I used Opus and Astra extensively to build
+        Ticklake. Seeing how much I could turn into working code in a few weeks made me question how long
+        engineering knowledge alone will remain a competitive advantage.
+      </p>
+      <p>
+        Across industries, I believe the cost of reproducing software will move closer to zero. The advantage
+        that lasts may be access to information nobody else has. You can recreate a program that analyzes a
+        decade of measurements. You can’t go back ten years and install the sensors.
+      </p>
+      <p>
+        In finance, firms already pay extraordinary sums for market data. Why charge them another license fee
+        for the technology to store it?
+      </p>
+      <p>
+        I have no plans to monetize Ticklake. I’d rather share what I learned over the last decade and let
+        others build on it. You’ll still pay for your machines, storage and network. You won’t owe me a fee
+        for using them together.
+      </p>
+      <p class="belief">Your data is valuable. The technology to manage it should be free.</p>
+      <a class="link" href="docs.html#quickstart">Try Ticklake →</a>
+    </main>
+    <a class="back-top" hidden href="#home" aria-label="Back to top">↑</a>
+  </body>
+</html>

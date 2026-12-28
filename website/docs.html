@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ticklake documentation</title>
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="pages.css" />
+    <link rel="stylesheet" href="docs.css" />
+    <script defer src="navigation.js"></script>
+    <script defer src="docs-data.js"></script>
+    <script defer src="docs.js"></script>
+  </head>
+  <body>
+    <header><a href="index.html">Ticklake home</a></header>
+    <div id="manual">
+      <aside id="library">
+        <button id="browse" aria-controls="chapters" aria-expanded="false">
+          Browse docs ⌄
+        </button>
+        <input
+          id="find"
+          type="search"
+          placeholder="Search docs and API    /"
+          aria-label="Search guides and API"
+        />
+        <div id="chapters"></div>
+      </aside>
+      <main>
+        <div class="docbar">
+          <a href="#start">Docs</a><span id="category"></span>
+          <div id="languages" role="group" aria-label="Example language">
+            <button data-lang="python">Python</button
+            ><button data-lang="rust">Rust</button>
+          </div>
+        </div>
+        <h1></h1>
+        <div id="reader">
+          <noscript
+            >Enable JavaScript or
+            <a href="https://github.com/josephnowak/ticklake/tree/main/docs"
+              >read the Markdown guides</a
+            >.</noscript
+          >
+        </div>
+        <div id="pager"></div>
+      </main>
+      <aside id="outline" aria-label="On this page"></aside>
+    </div>
+  </body>
+</html>

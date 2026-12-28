@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Parallel bulk ingestion · Ticklake</title>
+    <meta
+      name="description"
+      content="Split a new field or a portfolio risk calculation across machines. Each worker writes its own files directly to S3. One publisher collects file descriptions and makes the batch visible together."
+    />
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="architecture.css" />
+    <script defer src="architecture.js"></script>
+    <link rel="stylesheet" href="pages.css" />
+    <script defer src="navigation.js"></script>
+  </head>
+  <body data-guide="bulk">
+    <header id="home" tabindex="-1"><a href="index.html">Ticklake home</a></header>
+    <main class="wrap">
+      <div class="lead">
+        <a class="eyebrow" href="index.html#explore">← How it works</a>
+        <h1>Many writers. <em>One commit.</em></h1>
+        <p>
+          Split a new field or a portfolio risk calculation across machines. Each worker writes its own
+          files directly to S3. One publisher collects file descriptions and makes the batch visible
+          together.
+        </p>
+      </div>
+      <div id="field"><div id="risk"></div></div>
+      <div class="switch workloads" role="group" aria-label="Bulk workload">
+        <button aria-pressed="true">New data field</button>
+        <button aria-pressed="false">Portfolio &amp; index risk</button>
+      </div>
+      <section class="walk" aria-label="Parallel bulk ingestion walkthrough">
+        <div class="steps" role="group" aria-label="Diagram view">
+          <button aria-pressed="true"><span>01</span>Split</button
+          ><button aria-pressed="false"><span>02</span>Stage</button
+          ><button aria-pressed="false"><span>03</span>Collect</button
+          ><button aria-pressed="false"><span>04</span>Publish</button>
+        </div>
+        <div class="stage">
+          <div id="map" aria-hidden="true"></div>
+          <div class="caption" aria-live="polite">
+            <small>Illustrative example</small>
+            <h2 id="step-title"></h2>
+            <p id="step-copy"></p>
+            <div id="outcome"></div>
+          </div>
+        </div>
+      </section>
+      <section class="detail">
+        <div>
+          <small>01 / Workloads</small>
+          <h2>What can you distribute?</h2>
+        </div>
+        <div>
+          <h3>Add implied volatility to your research lake</h3>
+          <p>
+            Keep the live options feed running. Create a separate <code>market.volatility</code> table keyed
+            by instrument and time. Ticklake has no in-place add-column command. Workers can load years of
+            new values directly into the companion table. Align it with prices by instrument and observation
+            time when reading.
+          </p>
+          <p>
+            The load bypasses live node buffers and their write queues. Shared bucket capacity, network
+            links and colocated compute can still contend. Use separate workers and monitor live latency as
+            you increase concurrency.
+          </p>
+          <h3>Track portfolio risk against an index</h3>
+          <p>
+            For each valuation date, multiply each constituent’s weight by its loading for each factor. Sum
+            across instruments for the portfolio and repeat with the index weights. The difference is active
+            exposure.
+          </p>
+          <div class="sheet">
+            <table>
+              <tr>
+                <th>Value factor · example</th>
+                <th>Portfolio</th>
+                <th>Index</th>
+                <th>Active</th>
+              </tr>
+              <tr>
+                <td>Jan 30</td>
+                <td>0.42</td>
+                <td>0.31</td>
+                <td>+0.11</td>
+              </tr>
+              <tr>
+                <td>Feb 27</td>
+                <td>0.26</td>
+                <td>0.34</td>
+                <td>−0.08</td>
+              </tr>
+            </table>
+          </div>
+          <p>
+            Store dates, portfolio and index IDs, factor names and model versions with the results. Separate
+            monthly workers can publish one history without sending instrument-level data through the live
+            cluster.
+          </p>
+          <a class="link" href="benchmarks.html#indexes">100-index research preview →</a>
+        </div>
+      </section>
+      <section class="detail">
+        <div>
+          <small>02 / Python</small>
+          <h2>Send work to the files.</h2>
+          <p>
+            This example assumes an existing table, matching Parquet schemas, and S3 access on every machine.
+            Use a worker pool that provides an executor with a map method.
+          </p>
+          <a
+            class="link"
+            href="docs.html#parallel"
+            >Parallel workloads guide ↗</a
+          >
+        </div>
+        <div>
+          <div class="codebox">
+            <small>Python · new volatility field</small>
+            <pre><code><em>import</em> pyarrow.dataset as ds
+<em>import</em> ticklake
+
+store = "s3://bucket/lake"
+table = "market.volatility"
+
+<em>def</em> stage_day(path):
+    lake = ticklake.connect(store)
+    rows = ds.dataset(path, format="parquet")
+    return lake.stage(table, rows)
+
+paths = [
+    "s3://vendor/volatility/2026-01-05/",
+    "s3://vendor/volatility/2026-01-06/",
+    "s3://vendor/volatility/2026-01-07/",
+]
+groups = list(executor.map(stage_day, paths))
+files = [f for group in groups for f in group]
+
+lake = ticklake.connect(store)
+lake.publish(table, files, id="jan-05-07-v1")</code></pre>
+          </div>
+          <p>
+            If a task fails, gathering the results raises an error before publication. Verify source
+            coverage before publishing. Ticklake commits the list you supply and cannot detect an omitted
+            source day.
+          </p>
+        </div>
+      </section>
+      <section class="detail">
+        <div>
+          <small>03 / Coordination</small>
+          <h2>What still limits throughput?</h2>
+        </div>
+        <div>
+          <p>
+            Each machine reads its share of the source and uploads its share of the data. A central database
+            server never has to receive every row. The source, worker CPUs, network and bucket can still
+            limit the load. The publisher handles file metadata, and commits to one table serialize.
+          </p>
+          <p>
+            Publish within a day of staging the first file. If the partition layout changes, stage the files
+            again. If a commit response is lost, retry the same load with the same ID. Give a genuinely new
+            load its own ID.
+          </p>
+          <h3>What the comparison measured</h3>
+          <p>
+            In the <a href="benchmarks.html#parallel-ingestion">parallel ingestion study</a>, each worker ran on an AWS EC2 m8i.xlarge instance and generated 100 million ticks. With 16 tasks per worker, throughput rose from 11.1 million rows/s on one machine to 133.1 million rows/s on 16. The largest run published 1.6 billion ticks in one commit to S3 Express.
+          </p>
+          <p>For one large task per worker, 16 machines reached 112.9 million rows/s with separate keys, 119.4 million with shared keys and 117.4 million with separate trading days. Each configuration ran once. Reading a vendor feed and measuring concurrent live traffic were outside the test.</p>
+          <p>
+            In the
+            <a href="benchmarks.html#rust-questdb">QuestDB comparison</a>, a single Ticklake
+            writer loaded S3 Express directly. QuestDB received rows over the network and stored them on
+            local NVMe. That test used different storage paths and did not measure scaling across multiple
+            bulk writers.
+          </p>
+          <h3>How this relates to array storage</h3>
+          <p>
+            In <a href="https://zarr.readthedocs.io/en/stable/user-guide/performance/">Zarr</a>, processes
+            can write distinct chunks concurrently.
+            <a href="https://icechunk.io/en/v2.2.1/reference/dask/">Icechunk</a> merges
+            changes from parallel tasks. The shared idea is to write separate pieces in parallel. Ticklake
+            stages Parquet files and commits an Iceberg table. This workflow does not read or write Zarr or
+            Icechunk repositories directly.
+          </p>
+          <a
+            class="link"
+            href="docs.html#system-8"
+            >Commit and retry behavior ↗</a
+          >
+        </div>
+      </section>
+    </main>
+    <footer>
+      <div class="wrap bar">
+        <a href="index.html">← Home</a>
+        <a href="cluster.html">Live cluster →</a>
+        <a href="docs.html">Docs</a>
+      </div>
+    </footer>
+    <a class="back-top" href="#home" aria-label="Back to top" title="Back to top" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V4m-7 7 7-7 7 7" /></svg>
+    </a>
+  </body>
+</html>
