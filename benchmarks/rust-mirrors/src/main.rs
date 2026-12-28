@@ -14,6 +14,7 @@
 //! | `kill` | after so many seconds the node is killed, and started again at once |
 //! | `stuck=1` | the receivers take their places and then never ask again |
 //! | `files` | how many files and connections the node may have open |
+//! | `soft` | the same, but it may raise this by itself up to `files` |
 //!
 //! A receiver is a subscription, which is what a mirror has on the node. It counts its rows, and at the end each one must have had
 //! exactly those that were written for it.
@@ -169,9 +170,10 @@ impl Case {
 struct NodeProcess(Child);
 
 impl NodeProcess {
-    fn start(url: &str, files: u64) -> Self {
+    fn start(url: &str, files: u64, soft: u64) -> Self {
         let own = std::env::current_exe().unwrap();
-        let script = format!("ulimit -n {files}; exec taskset -c {NODE_CORES} {} node {url}", own.display());
+        let script =
+            format!("ulimit -n {files}; ulimit -Sn {soft}; exec taskset -c {NODE_CORES} {} node {url}", own.display());
         let mut child = Command::new("sh").args(["-c", &script]).stdout(Stdio::piped()).spawn().unwrap();
         let mut line = String::new();
         std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
@@ -262,8 +264,9 @@ fn case(url: &str, case: &Case) {
     let (seconds, kill) = (case.number("seconds", 20), case.number("kill", 0));
     let (files, stuck) = (case.number("files", 1 << 20), case.number("stuck", 0) == 1);
     let connections = case.number("connections", count).max(1);
+    let soft = case.number("soft", files);
 
-    let mut process = NodeProcess::start(url, files);
+    let mut process = NodeProcess::start(url, files, soft);
     let receiving = runtime(RECEIVER_CORES);
     let producing = runtime(PRODUCER_CORES);
     let table = format!("bench.t{}", now());
@@ -414,7 +417,7 @@ fn case(url: &str, case: &Case) {
             before = Some(cpu(process.pid()) - used);
             killed.store(now(), Relaxed);
             drop(process);
-            process = NodeProcess::start(url, files);
+            process = NodeProcess::start(url, files, soft);
         }
     }
     let took = begun.elapsed().as_secs_f64();

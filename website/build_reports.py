@@ -31,7 +31,7 @@ REPORTS = {
     ),
     "rust-mirrors": (
         "Mirrors per node",
-        "Up to 5,000 subscribers of one node, each with its own connection. Delays, CPU, memory, a killed node and too few open files.",
+        "Up to 5,000 subscribers of one node, each with its own connection, before and after the node learned to serve them together.",
     ),
     "rust-bars": (
         "Bar expressions",
@@ -157,7 +157,7 @@ NOTES = {
         FOLLOW,
         FOLLOW,
         "Lower is better for delay in milliseconds (ms) and CPU in busy cores. Sent data describes the load.",
-        "Lower is better in every column. Memory in MB, CPU in busy cores.",
+        "Lower is better in every column. Memory in MB, CPU in busy cores, requests per second.",
         "Seconds (s) from the kill until receivers had new rows. Lower is better.",
     ],
     "rust-bars": [RATE],

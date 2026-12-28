@@ -10,7 +10,7 @@ use ticklake::{Grant, Lake, Serve, open_store, own_identity, serve, share, show_
 const USAGE: &str = "usage:
   ticklake node --store URL --name NAME [--bind HOST:PORT] [--advertise HOST:PORT] [--log DIRECTORY | --no-log]
                 [--memory-mb N] [--publish-every SECONDS] [--promote-every SECONDS] [--maintain-every SECONDS]
-                [--leave] [--plaintext]
+                [--open-files N] [--leave] [--plaintext]
       Run a node until it is interrupted. It keeps its keys for its next start, and with --leave it
       gives them to the others. Rows that are not on the store yet are also in a log on the disk of
       the node, so give a container a volume for it.
@@ -91,7 +91,7 @@ async fn run() -> Result<()> {
     match command.as_str() {
         "node" => {
             let every = ["publish-every", "promote-every", "maintain-every"];
-            let values = ["store", "name", "bind", "advertise", "log", "memory-mb"];
+            let values = ["store", "name", "bind", "advertise", "log", "memory-mb", "open-files"];
             let values = [&values[..], &every].concat();
             node(&Options::parse(args, &["leave", "plaintext", "no-log"], &values)?).await
         }
@@ -154,6 +154,9 @@ async fn node(options: &Options) -> Result<()> {
     if let Some(memory) = options.get("memory-mb") {
         let memory: usize = memory.parse().map_err(|_| Error::invalid("--memory-mb needs a number"))?;
         settings.limits.memory_bytes = memory << 20;
+    }
+    if let Some(files) = options.get("open-files") {
+        settings.open_files = files.parse().map_err(|_| Error::invalid("--open-files needs a number"))?;
     }
     let shared = share(open_store(url).await?, url, own_identity()?);
     let running = serve(shared, settings).await?;

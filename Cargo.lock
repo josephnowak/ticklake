@@ -4418,6 +4418,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "rcgen",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -4432,6 +4433,7 @@ dependencies = [
  "ticklake-table",
  "tokio",
  "tokio-rustls",
+ "tracing",
  "tracing-subscriber",
 ]
 

@@ -897,14 +897,19 @@ class Lake:
         promote_every: float = 600.0,
         maintain_every: float = 3600.0,
         encrypt: bool = True,
+        open_files: int = 128 << 10,
     ) -> Node:
         """Run a node in this process. Other machines run `ticklake node`, or this.
 
         `log` keeps rows on the disk of the node until they are on the store. It can be a directory, or `False` for none. The
-        times are in seconds: from memory to files on the store, from there to Iceberg, and between two compactions."""
+        times are in seconds: from memory to files on the store, from there to Iceberg, and between two compactions.
+
+        Each client that is connected is an open file for the system, and so is each connection to the store. The limit of this
+        process (`ulimit -n`) is raised to `open_files`, if the system lets it."""
         every = (flush_every, promote_every, maintain_every)
+        limits = (memory_bytes, open_files)
         directory = None if isinstance(log, bool) else log
-        return Node(self._core.serve(name, bind, advertise, directory, log is not False, memory_bytes, every, encrypt))
+        return Node(self._core.serve(name, bind, advertise, directory, log is not False, limits, every, encrypt))
 
     def nodes(self) -> list[dict[str, Any]]:
         """Each node, whether it answers, and what of its own work does not succeed at the moment."""

@@ -18,7 +18,7 @@ use ticklake_table::{Age, Cover, Data, KeyIndex, Piece, Selection, SeriesTable, 
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::client::{Client, View, passes};
+use crate::client::{Client, Nodes, passes};
 use crate::manifest::{Manifest, Segment};
 use crate::protocol::{Reply, Request, ask, odd};
 
@@ -58,8 +58,8 @@ pub struct Subscription {
     seen: BTreeMap<Arc<str>, u64>,
     ready: VecDeque<RecordBatch>,
     checked: Option<Instant>,
-    looking: JoinSet<Result<View>>,
-    found: Option<Result<View>>,
+    looking: JoinSet<Result<Arc<Nodes>>>,
+    found: Option<Result<Arc<Nodes>>>,
     /// If it follows bars.
     bars: Option<Followed>,
 }
@@ -142,26 +142,25 @@ impl Subscription {
             if now >= until {
                 return Ok(None);
             }
-            // Nodes that came, and those that started again. The store takes its time, and rows must not wait for it.
+            // Nodes that came, and those that started again. The answer takes its time, and rows must not wait for it.
             if self.looking.is_empty()
                 && self.found.is_none()
                 && self.checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
             {
-                // Bars are at the nodes of their source.
-                let table = self.bars.as_ref().map_or(self.table.name(), |bars| &bars.source).to_owned();
                 let client = self.client.clone();
-                self.looking.spawn(async move { client.view(&table).await });
+                self.looking.spawn(async move { client.members().await });
             }
             match self.found.take() {
-                Some(Ok(view)) => {
+                Some(Ok(members)) => {
                     self.checked = Some(Instant::now());
-                    let lives = view.members.iter().map(|(name, member)| (name, member.instance));
+                    let lives = members.iter().map(|(name, member)| (name, member.instance));
                     if !lives.eq(self.places.iter().map(|(name, place)| (name, place.instance))) {
                         self.lost = true;
                         continue;
                     }
                 }
                 Some(Err(error)) if !passes(&error) => return Err(error),
+                Some(Err(_)) => self.checked = Some(Instant::now()),
                 _ => {}
             }
             self.poll(until - now).await?;

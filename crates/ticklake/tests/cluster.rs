@@ -4,16 +4,20 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray};
-use ticklake::core::Error;
+use async_trait::async_trait;
+use bytes::Bytes;
+use ticklake::core::{Component, Error, Rng, SeriesKey};
 use ticklake::iceberg::iceberg::spec::{Datum, NestedField, PrimitiveType, Schema, Type};
-use ticklake::node::{Client, ProducerSettings, Request, Start, ask};
+use ticklake::node::{Client, ProducerSettings, Request, Start, Subscription, ask};
 use ticklake::table::{Lookup, Selection, TableSpec};
-use ticklake::{Grant, Identity, Rights, Running, Serve, open_store, serve, share};
+use ticklake::{Grant, Identity, Listener, Result, Rights, Running, Serve, TcpNetwork, open_store, serve, share};
+use ticklake_store::{Condition, Object, ObjectMeta, ObjectStore, SharedStore};
 
 const TABLE: &str = "market.trades";
 
@@ -318,4 +322,192 @@ async fn strangers_get_no_answer() {
     }
     let names: BTreeSet<_> = members.keys().map(|name| name.to_string()).collect();
     assert_eq!(names, BTreeSet::from(["a".to_owned()]));
+}
+
+/// Many that follow a table, with all kinds of selections, while keys appear and others come and go: each has exactly the
+/// rows that it wants, in their order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_follower_has_its_own_rows() {
+    struct Follower {
+        live: Subscription,
+        wanted: Selection,
+        since: i64,
+        until: Option<i64>,
+        found: Vec<i64>,
+    }
+    let lake = Lake::new();
+    let client = lake.client(None).await;
+    lake.table(&client).await;
+    let node = lake.node("a", false, None).await;
+    let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
+    let mut rng = Rng::new(11);
+    let names = ["SPX", "NDX", "VIX", "none"];
+    let mut followers: Vec<Follower> = Vec::new();
+    let mut sent = 0;
+    for round in 0..60 {
+        for _ in 0..rng.below(4) {
+            let mut wanted = Selection::default();
+            if rng.below(3) > 0 {
+                let options = (0..rng.below(4)).map(|_| Component::from(rng.below(45) as i64));
+                wanted.values.insert("option".into(), options.collect());
+            }
+            if rng.below(3) == 0 {
+                let some = (0..1 + rng.below(2)).map(|_| Component::from(names[rng.below(4) as usize]));
+                wanted.values.insert("underlying".into(), some.collect());
+            }
+            if rng.below(4) == 0 {
+                wanted.from = Some((sent + rng.below(200) as i64) * 1000);
+                wanted.until = wanted.from.map(|from| from + rng.below(300_000) as i64);
+            }
+            if rng.below(4) == 0
+                && let Some(other) = followers.last()
+            {
+                wanted = other.wanted.clone(); // some want the same
+            }
+            let mut live = client.subscribe(TABLE, wanted.clone(), Start::default()).await.unwrap();
+            assert!(live.next(Duration::from_millis(1)).await.unwrap().is_none());
+            followers.push(Follower { live, wanted, since: sent, until: None, found: Vec::new() });
+        }
+        if round % 5 == 4
+            && let Some(gone) = followers.iter_mut().filter(|follower| follower.until.is_none()).nth(1)
+        {
+            // What is on its way to it may be lost, so it takes everything first.
+            while let Some(rows) = gone.live.next(Duration::from_millis(200)).await.unwrap() {
+                gone.found.extend(in_order(&rows));
+            }
+            gone.until = Some(sent);
+            let again = client.subscribe(TABLE, gone.wanted.clone(), Start::default()).await.unwrap();
+            std::mem::replace(&mut gone.live, again).close().await.unwrap();
+        }
+        // The first batches have only some of the 40 options.
+        let count = [1, 7, 90][rng.below(3) as usize];
+        feed.write(&rows(sent..sent + count)).await.unwrap();
+        feed.receive().await.unwrap();
+        sent += count;
+    }
+    let all = rows(0..sent);
+    let identity = ["underlying", "option"];
+    let (one, two) = (all.column(0).as_string::<i32>(), all.column(1).as_primitive::<Int64Type>());
+    let (mut had, mut none) = (0, 0);
+    for follower in &mut followers {
+        let Follower { live, wanted, since, until, found } = follower;
+        let inside = |n: &i64| {
+            let series = SeriesKey::new([one.value(*n as usize).into(), two.value(*n as usize).into()]).unwrap();
+            let time = n * 1000;
+            wanted.wants(&identity, &series)
+                && wanted.from.is_none_or(|from| from <= time)
+                && wanted.until.is_none_or(|end| time < end)
+        };
+        let expected: Vec<i64> = (*since..until.unwrap_or(sent)).filter(inside).collect();
+        while until.is_none() && found.len() < expected.len() {
+            let rows = live.next(Duration::from_secs(20)).await.unwrap().expect("more rows");
+            found.extend(in_order(&rows));
+        }
+        assert_eq!(*found, expected, "{wanted:?} since {since}");
+        (had, none) = (had + usize::from(!found.is_empty()), none + usize::from(found.is_empty()));
+    }
+    assert!(had > 20 && none > 3, "{had} had rows, and {none} had none");
+    node.node.stop().await.unwrap();
+}
+
+fn in_order(rows: &RecordBatch) -> Vec<i64> {
+    rows.column_by_name("n").unwrap().as_primitive::<Int64Type>().values().to_vec()
+}
+
+/// Counts what is asked of a store.
+#[derive(Debug)]
+struct Counted(SharedStore, AtomicUsize);
+
+impl Counted {
+    fn one(&self) -> &SharedStore {
+        self.1.fetch_add(1, Relaxed);
+        &self.0
+    }
+}
+
+#[async_trait]
+impl ObjectStore for Counted {
+    async fn get(&self, key: &str) -> Result<Object> {
+        self.one().get(key).await
+    }
+    async fn get_range(&self, key: &str, range: std::ops::Range<u64>) -> Result<Bytes> {
+        self.one().get_range(key, range).await
+    }
+    async fn head(&self, key: &str) -> Result<ObjectMeta> {
+        self.one().head(key).await
+    }
+    async fn put(&self, key: &str, data: Bytes, condition: Condition) -> Result<ObjectMeta> {
+        self.one().put(key, data, condition).await
+    }
+    async fn put_parts(&self, key: &str, parts: Vec<Bytes>) -> Result<ObjectMeta> {
+        self.one().put_parts(key, parts).await
+    }
+    async fn list(&self, prefix: &str) -> Result<Vec<ObjectMeta>> {
+        self.one().list(prefix).await
+    }
+    async fn delete(&self, key: &str) -> Result<()> {
+        self.one().delete(key).await
+    }
+}
+
+/// Whoever follows a table asks the scheduler who is there, and the store only at first and when the scheduler is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_leaves_the_store_alone() {
+    let lake = Lake::new();
+    let client = lake.client(None).await;
+    lake.table(&client).await;
+    let a = lake.node("a", false, None).await;
+    let store = Arc::new(Counted(open_store(&lake.url).await.unwrap(), AtomicUsize::new(0)));
+    let follower = Client::new(share(store.clone(), &lake.url, None));
+    let mut live = follower.subscribe(TABLE, Selection::default(), Start::default()).await.unwrap();
+    assert!(live.next(Duration::from_secs(1)).await.unwrap().is_none());
+    let before = store.1.load(Relaxed);
+    assert!(live.next(Duration::from_secs(7)).await.unwrap().is_none());
+    assert_eq!(store.1.load(Relaxed), before);
+
+    // Another node comes, and then the scheduler dies: it hears of both.
+    let b = lake.node("b", false, None).await;
+    tokio::time::sleep(Duration::from_secs(4)).await; // it takes its keys
+    drop(a);
+    let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
+    feed.write(&rows(0..400)).await.unwrap();
+    feed.flush().await.unwrap();
+    let mut found = Vec::new();
+    while found.len() < 400 {
+        found.extend(in_order(&live.next(Duration::from_secs(40)).await.unwrap().expect("more rows")));
+    }
+    found.sort_unstable();
+    found.dedup();
+    assert_eq!(found, (0..400).collect::<Vec<_>>());
+    b.node.stop().await.unwrap();
+}
+
+/// A node with as many clients as it can have says so to the next one, and still answers the other nodes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_node_says_so() {
+    let lake = Lake::new();
+    let client = lake.client(None).await;
+    lake.table(&client).await;
+    let running = lake.node("a", false, None).await;
+    let mut listener = Listener::bind("127.0.0.1:0", None, true).await.unwrap();
+    listener.limit(Some(40)); // 16 are kept, and 4 of them are for the cluster
+    let endpoint = listener.endpoint.clone();
+    let serving = tokio::spawn(listener.serve(running.node.clone(), Arc::new(Rights::default())));
+    let recent = || Request::Recent { table: TABLE.into(), selection: Selection::default(), last: false };
+    let ping = || Request::Ping { take_load: false };
+    let patience = Duration::from_secs(5);
+    let mut clients: Vec<TcpNetwork> = (0..24).map(|_| TcpNetwork::new(None)).collect();
+    for one in &clients {
+        assert!(ask(one, &endpoint, recent(), patience).await.is_ok());
+    }
+    let next = TcpNetwork::new(None);
+    assert!(ask(&next, &endpoint, ping(), patience).await.is_ok(), "a node may ask");
+    let refused = ask(&next, &endpoint, recent(), patience).await.unwrap_err();
+    assert!(refused.to_string().contains("as many clients"), "{refused}");
+    // One goes, and there is room.
+    clients.pop();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(ask(&next, &endpoint, recent(), patience).await.is_ok());
+    serving.abort();
+    running.node.stop().await.unwrap();
 }
