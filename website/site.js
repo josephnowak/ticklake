@@ -241,16 +241,17 @@ const reports = [
     source: "rust-questdb-2",
   },
   {
-    title: "S3 Express · 34,000 series × 1,250 dates",
+    title: "One index from a table of 100",
     unit: "s",
     bars: [
-      ["Write and commit", 5.5],
-      ["Read all fields in turn", 1.9],
-      ["Scan 1,001 windows", 2.4],
+      ["Full index (1 GB)", 0.64],
+      ["One year, all securities", 0.14],
+      ["One day, all securities", 0.13],
+      ["One security, all days", 0.05],
     ],
     notes:
-      "The earlier scan_window implementation on an eight-vCPU m6i.2xlarge scanned all 10 decimal price fields in rolling windows of 250 dates. The scan time excludes strategy calculations. Lower times are better.",
-    source: "rust-matrix",
+      "scan_matrix read index weights from S3 Express across 34,000 securities and 3,780 weekdays. Each median covers five reads on an eight-vCPU m6i.2xlarge, including a fresh table open per read.",
+    source: "rust-indexes",
   },
 ];
 switcher("#benchmarks", (index) => {
