@@ -2,8 +2,9 @@
 //! commits here. The reader does what that of Ticklake does with Parquet: it opens each file, takes the days of the first
 //! security and the name of each one, and then only the rows that it needs, on all cores.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock};
 
@@ -23,6 +24,73 @@ use crate::{Question, year_of};
 
 static SESSION: LazyLock<VortexSession> = LazyLock::new(|| VortexSession::default().with_tokio());
 
+/// Where the files are, and how large each is, as a manifest would tell.
+#[derive(Clone)]
+pub struct Place {
+    at: At,
+    sizes: BTreeMap<i64, u64>,
+}
+
+#[derive(Clone)]
+enum At {
+    Disk(PathBuf),
+    S3(Arc<dyn object_store::ObjectStore>, String),
+}
+
+impl Place {
+    pub fn new(url: &str) -> Self {
+        let at = match url.strip_prefix("s3://") {
+            None => {
+                std::fs::create_dir_all(url).unwrap();
+                At::Disk(url.into())
+            }
+            Some(rest) => {
+                let (bucket, prefix) = rest.split_once('/').unwrap();
+                let store = object_store::aws::AmazonS3Builder::from_env()
+                    .with_bucket_name(bucket)
+                    .with_s3_express(bucket.ends_with("--x-s3"));
+                At::S3(Arc::new(store.build().unwrap()), prefix.into())
+            }
+        };
+        Self { at, sizes: BTreeMap::new() }
+    }
+
+    pub fn stored(&self) -> (usize, u64) {
+        (self.sizes.len(), self.sizes.values().sum())
+    }
+
+    async fn save(&self, year: i64, data: Vec<u8>) {
+        use object_store::{ObjectStoreExt, WriteMultipart, path::Path};
+        match &self.at {
+            At::Disk(directory) => {
+                let path = directory.join(format!("{year}.vortex"));
+                let write = move || {
+                    std::fs::write(&path, data).unwrap();
+                    std::fs::File::open(&path).unwrap().sync_all().unwrap();
+                };
+                tokio::task::spawn_blocking(write).await.unwrap();
+            }
+            At::S3(store, prefix) => {
+                let upload = store.put_multipart(&Path::from(format!("{prefix}/{year}.vortex"))).await.unwrap();
+                let mut upload = WriteMultipart::new_with_chunk_size(upload, 8 << 20);
+                upload.put(data.into());
+                upload.finish().await.unwrap();
+            }
+        }
+    }
+
+    async fn open(&self, year: i64) -> VortexFile {
+        let options = SESSION.open_options().with_layout_reader_cache().with_file_size(self.sizes[&year]);
+        match &self.at {
+            At::Disk(directory) => options.open_path(directory.join(format!("{year}.vortex"))).await.unwrap(),
+            At::S3(store, prefix) => {
+                let path = object_store::path::Path::from(format!("{prefix}/{year}.vortex"));
+                options.open_object_store(store, path).await.unwrap()
+            }
+        }
+    }
+}
+
 /// Rows of a task.
 const TASK_ROWS: usize = 1 << 20;
 
@@ -38,7 +106,7 @@ fn years(times: &[i64]) -> Vec<(i64, Range<usize>)> {
     found
 }
 
-pub async fn write(directory: &Path, times: &[i64], grid: &[f64], width: usize, block: Option<u64>) {
+pub async fn write(place: &mut Place, times: &[i64], grid: &[f64], width: usize, block: Option<u64>) {
     let jobs = years(times).into_iter().map(|(year, days)| {
         let met: Vec<usize> =
             (0..width).filter(|at| days.clone().any(|day| !grid[day * width + at].is_nan())).collect();
@@ -58,7 +126,7 @@ pub async fn write(directory: &Path, times: &[i64], grid: &[f64], width: usize, 
             ("date", numbers(date)),
             ("weight", numbers(weight)),
         ];
-        let path = directory.join(format!("{year}.vortex"));
+        let place = place.clone();
         async move {
             let rows = StructArray::from_fields(&columns).unwrap().into_array();
             let mut options = SESSION.write_options();
@@ -66,18 +134,24 @@ pub async fn write(directory: &Path, times: &[i64], grid: &[f64], width: usize, 
                 let strategy = WriteStrategyBuilder::from_session(&SESSION);
                 options = options.with_strategy(strategy.with_data_block_target_bytes(Some(bytes)).build());
             }
-            let mut file = tokio::fs::File::create(path).await.unwrap();
-            options.write(&mut file, rows.to_array_stream()).await.unwrap();
-            file.sync_all().await.unwrap();
+            let mut data: Vec<u8> = Vec::new();
+            options.write(&mut data, rows.to_array_stream()).await.unwrap();
+            let size = data.len() as u64;
+            place.save(year, data).await;
+            (year, size)
         }
     });
     // A few years at once: each has its rows in memory.
-    for job in stream::iter(jobs).chunks(4).collect::<Vec<_>>().await {
-        futures_util::future::join_all(job.into_iter().map(tokio::spawn))
-            .await
-            .into_iter()
-            .for_each(|done| done.unwrap());
+    let mut jobs = jobs;
+    let mut sizes = BTreeMap::new();
+    loop {
+        let some: Vec<_> = jobs.by_ref().take(4).map(tokio::spawn).collect();
+        if some.is_empty() {
+            break;
+        }
+        sizes.extend(futures_util::future::try_join_all(some).await.unwrap());
     }
+    place.sizes = sizes;
 }
 
 fn numbers<T: vortex::dtype::NativePType>(values: Vec<T>) -> vortex::array::ArrayRef {
@@ -113,7 +187,7 @@ async fn column<T: vortex::dtype::NativePType>(
 /// Where a cell goes: the row and the column of the grid.
 type Axis = Arc<Vec<Option<usize>>>;
 
-pub async fn read(directory: &Path, times: &[i64], question: &Question) -> Vec<f64> {
+pub async fn read(place: &Place, times: &[i64], question: &Question) -> Vec<f64> {
     let width = question.series.len();
     let cells = question.days.len() * width;
     let grid: Arc<Vec<AtomicU64>> = Arc::new(vec![0u64; cells].into_iter().map(AtomicU64::new).collect());
@@ -130,8 +204,8 @@ pub async fn read(directory: &Path, times: &[i64], question: &Question) -> Vec<f
     let series: Arc<Vec<usize>> = Arc::new(question.series.clone());
     let wanted = years(times).into_iter().filter(|(_, own)| question.days.iter().any(|day| own.contains(day)));
     let files = wanted.map(|(year, _)| {
-        let (days, series, path) = (days.clone(), series.clone(), directory.join(format!("{year}.vortex")));
-        tokio::spawn(async move { open(&path, &days, &series).await })
+        let (days, series, place) = (days.clone(), series.clone(), place.clone());
+        tokio::spawn(async move { open(place.open(year).await, &days, &series).await })
     });
     let opened = futures_util::future::try_join_all(files.collect::<Vec<_>>()).await.unwrap();
 
@@ -151,8 +225,7 @@ pub async fn read(directory: &Path, times: &[i64], question: &Question) -> Vec<f
 }
 
 /// A file, with the row of the grid for each of its days, and the column for each of its securities.
-async fn open(path: &Path, days: &[i64], series: &[usize]) -> (VortexFile, Axis, Axis) {
-    let file = SESSION.open_options().with_layout_reader_cache().open_path(path).await.unwrap();
+async fn open(file: VortexFile, days: &[i64], series: &[usize]) -> (VortexFile, Axis, Axis) {
     let total = file.row_count();
     let mut first: Vec<i32> = Vec::new();
     column(&file, "date", Rows::All(0..total.min(4096)), |found| first.extend_from_slice(found)).await;

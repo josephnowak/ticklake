@@ -1,10 +1,13 @@
 //! The weights of large indexes: 15 years of 34,000 securities each, by index and year.
 //!
 //!     rust-semi-dense indexes s3://bucket/testing/<run> 100     many indexes in one table
-//!     rust-semi-dense formats /directory                        one index on a disk: Parquet, and Vortex
+//!     rust-semi-dense formats /directory                        one index in Parquet and in Vortex, on a disk
+//!     rust-semi-dense formats s3://bucket/testing/<run>         the same on S3
 //!
 //! A security is a member over one interval of 10 to 90% of the days, and has a weight on each of them. ROUNDED=1 rounds the
 //! weights to 10 digits after the point: else nothing compresses them. What was written is deleted at the end.
+//!
+//! Every read is from the disk or from S3: before each one, the system is told to forget the files, and nothing is cached here.
 
 mod vortex_files;
 
@@ -93,20 +96,6 @@ pub fn forget(directory: &std::path::Path) {
             unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
         }
     }
-}
-
-pub fn size_of(directory: &std::path::Path) -> (usize, u64) {
-    let mut found = (0, 0);
-    for entry in std::fs::read_dir(directory).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            let own = size_of(&path);
-            found = (found.0 + own.0, found.1 + own.1);
-        } else if path.extension().is_some_and(|end| end == "parquet" || end == "vortex") {
-            found = (found.0 + 1, found.1 + path.metadata().unwrap().len());
-        }
-    }
-    found
 }
 
 pub fn median(mut all: Vec<f64>) -> f64 {
@@ -342,75 +331,84 @@ async fn many(lake: &Lake, count: i64) -> Result<()> {
     Ok(())
 }
 
-async fn formats(directory: &str) -> Result<()> {
-    let (days, width) = (setting("DAYS", 3780), setting("SERIES", 34_000));
-    let root = std::path::Path::new(directory);
+/// The middle of some reads, each from the disk or S3.
+macro_rules! timed {
+    ($rounds:expr, $before:expr, $read:expr, $check:expr) => {{
+        let mut taken = Vec::new();
+        for round in 0..$rounds {
+            $before;
+            let begun = Instant::now();
+            let found = $read;
+            taken.push(begun.elapsed().as_secs_f64());
+            if round == 0 {
+                $check(&found[..]);
+            }
+        }
+        median(taken)
+    }};
+}
+
+async fn formats(root: &str) -> Result<()> {
+    let lake = Arc::new(Lake::open(root)?);
+    let (own, root) = (lake.clone(), root.to_owned());
+    let done = tokio::spawn(async move { compare(&own, &root).await }).await;
+    lake.clean().await?;
+    done.expect("it panicked")
+}
+
+async fn compare(lake: &Lake, root: &str) -> Result<()> {
+    let (days, width, rounds) = (setting("DAYS", 3780), setting("SERIES", 34_000), setting("ROUNDS", 5));
     let times = calendar(days);
     let grid = Grid { values: weights(days, width).into(), width };
-    let mut results: Vec<(String, HashMap<&str, (f64, f64)>)> = Vec::new();
-    let rounds = setting("ROUNDS", 5);
+    let drop_cache = || {
+        if !root.starts_with("s3://") {
+            forget(std::path::Path::new(root));
+        }
+    };
+    let mut results: Vec<(String, HashMap<&str, f64>)> = Vec::new();
 
-    let parquet = root.join("lake");
-    let lake = Lake::open(parquet.to_str().unwrap())?;
     lake.catalog().create_namespace("index", BTreeMap::new()).await?;
     let table = lake.create("index.weights").await?;
     let seconds = write(&table, 1, &times, &grid, true).await?;
-    let (files, size) = size_of(&parquet);
-    println!("Parquet: write {seconds:.2} s, {files} files, {:.3} GB", size as f64 / 1e9);
+    let (files, size) = stored(&table).await?;
+    println!("Parquet: write {seconds:.2} s, {files} files, {size:.3} GB");
     for semi_dense in [false, true] {
         let mut own = HashMap::new();
         for question in questions(days, width) {
-            let (mut cold, mut warm) = (Vec::new(), Vec::new());
-            for round in 0..rounds {
-                forget(&parquet);
-                for all in [&mut cold, &mut warm] {
-                    let begun = Instant::now();
-                    let found = read(&table, 1, &times, &question, semi_dense).await?;
-                    all.push(begun.elapsed().as_secs_f64());
-                    if round == 0 {
-                        check(&found, &grid.values, width, &question);
-                    }
-                }
-            }
-            own.insert(question.name, (median(cold), median(warm)));
+            let seconds = timed!(
+                rounds,
+                drop_cache(),
+                read(&lake.table("index.weights").await?, 1, &times, &question, semi_dense).await?,
+                |found: &[f64]| check(found, &grid.values, width, &question)
+            );
+            own.insert(question.name, seconds);
         }
         results.push((format!("Parquet, {}", if semi_dense { "semi-dense" } else { "ordinary" }), own));
     }
     drop(table);
-    std::fs::remove_dir_all(&parquet).unwrap();
 
     for block in [None, Some(64 << 10)] {
         let name = block.map_or("Vortex".to_owned(), |bytes: u64| format!("Vortex, blocks of {} KB", bytes >> 10));
-        let at = root.join("vortex");
-        std::fs::create_dir_all(&at).unwrap();
+        let mut place = vortex_files::Place::new(&format!("{root}/vortex{}", block.unwrap_or(0)));
         let begun = Instant::now();
-        vortex_files::write(&at, &times, &grid.values, width, block).await;
-        let (files, size) = size_of(&at);
+        vortex_files::write(&mut place, &times, &grid.values, width, block).await;
+        let (files, size) = place.stored();
         println!("{name}: write {:.2} s, {files} files, {:.3} GB", begun.elapsed().as_secs_f64(), size as f64 / 1e9);
         let mut own = HashMap::new();
         for question in questions(days, width) {
-            let (mut cold, mut warm) = (Vec::new(), Vec::new());
-            for round in 0..rounds {
-                forget(&at);
-                for all in [&mut cold, &mut warm] {
-                    let begun = Instant::now();
-                    let found = vortex_files::read(&at, &times, &question).await;
-                    all.push(begun.elapsed().as_secs_f64());
-                    if round == 0 {
-                        check(&found, &grid.values, width, &question);
-                    }
-                }
-            }
-            own.insert(question.name, (median(cold), median(warm)));
+            let seconds =
+                timed!(rounds, drop_cache(), vortex_files::read(&place, &times, &question).await, |found: &[f64]| {
+                    check(found, &grid.values, width, &question)
+                });
+            own.insert(question.name, seconds);
         }
         results.push((name, own));
-        std::fs::remove_dir_all(&at).unwrap();
     }
 
-    println!("\nseconds from the disk / with the files in memory");
+    println!("\nseconds, each read from {}", if root.starts_with("s3://") { "S3" } else { "the disk" });
     println!("| | {} |", results.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(" | "));
     for question in questions(days, width) {
-        let cells = results.iter().map(|(_, own)| format!("{:.4} / {:.4}", own[question.name].0, own[question.name].1));
+        let cells = results.iter().map(|(_, own)| format!("{:.3}", own[question.name]));
         println!("| {} | {} |", question.name, cells.collect::<Vec<_>>().join(" | "));
     }
     Ok(())

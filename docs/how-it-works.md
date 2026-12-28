@@ -138,11 +138,14 @@ is two series, and nothing warns of it. Keys are 32 or 64-bit integers or text, 
 the whole identity, so a cluster is one range. Nodes own ranges.
 
 **The list of series.** `<table>__series` has a row for each series and its producer. A series is listed before its first row
-can be seen, so a reader that knows only the key finds its cluster there. The list is never shortened.
+can be seen, so a reader that knows only the key finds its cluster there. The list is never shortened. A bulk write reads only the part
+of the list that can have its series, such as that of one index, so other keys do not slow it down. The small files of the list are
+joined when there are 32.
 
 **Partitions** are Iceberg's: `partition_by` takes any columns as they are (`identity`), or their `bucket`, `truncate`, `year`,
 `month`, `day` or `hour`. By default the day of `time`. Partitions have no manifests of their own: each commit writes one manifest
-with all the files that it adds, and once there are 100 small ones, a commit joins them.
+with all the files that it adds, and once there are 100 small ones, a commit joins them. A read opens only the manifests whose
+partitions can have what it asks for.
 
 **Goals.** With `auto(bytes=…)` or `auto(keys=…)`, Ticklake chooses: the longest of year, month and day that fits, and then
 buckets of the key column with the most values (up to 4,096). It measures before the 1st, 2nd, 3rd, 5th, 9th … bulk write, and every
