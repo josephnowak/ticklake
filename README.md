@@ -1,30 +1,25 @@
 # Ticklake
 
-Live and historical time series on an object store, in Apache Iceberg tables.
+**[Explore Ticklake](https://josephnowak.github.io/ticklake/)** &nbsp;·&nbsp; [Python and Rust quickstart](https://josephnowak.github.io/ticklake/docs.html#quickstart) &nbsp;·&nbsp; [API reference](https://josephnowak.github.io/ticklake/docs.html#api) &nbsp;·&nbsp; [Benchmarks](https://josephnowak.github.io/ticklake/benchmarks.html)
 
-* **History** goes straight to S3 and back. It needs no server.
-* **Live rows** go to one or more nodes. Readers see them at once, and nodes write them to S3 as files of the table.
-* **S3 is all that machines share**: no broker, no database and no catalog service.
-* **For market data**: bars, order books, as-of joins, dense matrices for backtests, SQL.
+Ticklake is an open-source time-series database for backtesting, market data and live streams.
+Visit the [website](https://josephnowak.github.io/ticklake/) for interactive diagrams, code examples and detailed measurements.
 
-It is written in Rust, with a Python package on top. This is an early version: the API and what is stored can still
-change.
+- **Run backtests in parallel.** Workers read history directly from S3 and write their own Parquet files. Publish a set of files to one Iceberg table in a single commit.
+- **Scan a portfolio as a matrix.** Use [`scan_matrix`](https://josephnowak.github.io/ticklake/docs.html#guide-9) to read batches of dates with a consistent column per instrument. Carry observations across batches for rolling calculations.
+- **Add live feeds when you need them.** [Nodes](https://josephnowak.github.io/ticklake/cluster.html) buffer recent rows, serve subscriptions and rebalance series ownership. The bucket is the only shared state.
+- **Use your existing tools.** Work in Python or Rust, query with [DataFusion SQL](https://josephnowak.github.io/ticklake/docs.html#sql), or serve results over [Arrow Flight SQL](https://josephnowak.github.io/ticklake/docs.html#flight).
+
+## Get started
+
+This is an early release. The API and storage layout may change.
 
 ```bash
 pip install ticklake      # Python
 cargo add ticklake        # Rust
 ```
 
-| Start here | |
-|---|---|
-| [Ticklake website](https://josephnowak.github.io/ticklake/) | interactive examples, [API reference](https://josephnowak.github.io/ticklake/docs.html#api) and [benchmarks](https://josephnowak.github.io/ticklake/benchmarks.html) |
-| [Documentation](docs/README.md) | choose a workflow, find an API or troubleshoot a deployment |
-| [Python quickstart](docs/quickstart.md) | publish two batches and run a rolling calculation without a cluster |
-| [Rust example](crates/ticklake/README.md) | the crate `ticklake`, which is what an application adds |
-| [Guide](docs/guide-python.md) | every feature, in Python |
-| [Parallel workloads](docs/parallel-workloads.md) | restore historical data, publish risk results and split reads across machines |
-| [How it works](docs/how-it-works.md) | guarantees, failures, settings, and what is missing |
-| [Benchmarks](benchmarks/README.md) | measurements, also [against QuestDB](benchmarks/rust-questdb/RESULTS.md) |
+For offline reading, see the [documentation index](docs/README.md), [Rust example](crates/ticklake/README.md) and [benchmark reports](benchmarks/README.md).
 
 ## The crates
 
