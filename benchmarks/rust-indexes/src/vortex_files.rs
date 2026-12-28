@@ -1,5 +1,5 @@
 //! The same semi-dense rows in Vortex files, one for each year: what a table could be with them. There are no snapshots and no
-//! commits here. The reader does what that of Ticklake does with Parquet: it opens each file, takes the days of the first
+//! commits here. The reader opens each file, takes the days of the first
 //! security and the name of each one, and then only the rows that it needs, on all cores.
 
 use std::collections::BTreeMap;

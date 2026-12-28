@@ -56,15 +56,12 @@ pub struct MatrixScan {
     pub overlap: usize,
     /// So many batches are read ahead. With 0, a batch is read when it is asked for.
     pub prefetch: usize,
-    /// The table is semi-dense: in each file, every series has a row for every time of the file, as `write_semi_dense` makes
-    /// them. They are read faster then. A file that is not so is read as any other.
-    pub semi_dense: bool,
 }
 
 impl MatrixScan {
     pub fn new(calendar: Calendar) -> Self {
         let size = BatchSize::Bytes(1 << 30);
-        Self { calendar, fields: None, series: None, lives: None, size, overlap: 0, prefetch: 1, semi_dense: false }
+        Self { calendar, fields: None, series: None, lives: None, size, overlap: 0, prefetch: 1 }
     }
 
     /// Everything in one batch.
@@ -89,7 +86,6 @@ pub(crate) struct Plan {
     pub(crate) fields: Vec<(String, i32, Codec)>,
     pub(crate) identity: Vec<i32>,
     pub(crate) time: i32,
-    pub(crate) semi_dense: bool,
 }
 
 impl Plan {
@@ -109,7 +105,6 @@ impl Plan {
             &fields,
             self.identity.clone(),
             self.time,
-            self.semi_dense,
         )?);
         fill(&self.table, &self.input, target.clone()).await?;
         let target = Arc::try_unwrap(target).map_err(|_| Error::Storage("a reader is still at work".into()))?;

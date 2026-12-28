@@ -245,7 +245,7 @@ impl Pinned {
         lives: Option<Vec<Listed>>,
         rows: Option<usize>,
         bytes: usize,
-        ahead: (usize, usize, bool),
+        ahead: (usize, usize),
     ) -> PyResult<DenseBatches> {
         let scan = scan_of(calendar, by_day, fields, series, lives, rows, bytes, ahead)?;
         Ok(DenseBatches(Mutex::new(wait(py, self.0.scan_matrix(scan))?)))

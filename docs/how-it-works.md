@@ -171,6 +171,33 @@ properties of the table are respected.
 There is no command to add or rename columns yet. If another engine does it, reads handle it, but nodes and producers that have
 the table open go on with the old columns until they start again.
 
+### Many indexes in one table
+
+Take weights with `cluster_by="index_id"`, `key="security_id"` and `partition_by=["index_id", year("date")]`. A partition is only a value
+in a manifest and a folder of files. What a call costs depends on what else it must look at:
+
+| | What it reads of the table | Grows with the number of indexes? |
+|---|---|---|
+| Write an index | the version of the table, and the part of the list of series with this index, to see which of its securities are new | no: files of the list that cannot have this index are left out |
+| Commit it | the list of manifests | hardly: a manifest for each commit, until 100 small ones are joined |
+| Read an index | the version, the list of manifests, the manifests that can have this index and these years, and then its files | hardly: a joined manifest names files of many indexes, but these are only names |
+| Read by `security_id` alone | the list of series, to find its indexes | yes |
+| Read without saying which index | everything | yes |
+
+**Why there is a list of series**: it finds the indexes of a security that is given alone, it says which producer writes a series live, and
+it gives a matrix its columns if you name none. A read that names index and security does not need it.
+
+* **The list is looked up by the column in which the new series have the fewest values**, here the index. If that is more than 64 values,
+  as in one write of 1,000 indexes, the whole list is read once.
+* **Files of the list with 100,000 rows or more are never joined again**, so joining does not become slower as the table grows.
+* **Manifests are chosen by what they say of their partitions**: the lowest and the highest index and time. With `bucket` it is the
+  lowest and highest number of a bucket.
+* **Commits to one table are serial**, whatever the partition, because each makes the next version of the table. Many writers should
+  `stage` and `publish` once.
+
+With 100 indexes of 34,000 securities and 15 years, the last index is written as fast as the first, and one index is read as
+fast as if it were alone ([measured](../benchmarks/rust-indexes/RESULTS.md)).
+
 ## 7. Commits
 
 A commit builds a snapshot on the newest version N, and creates `v(N+1).metadata.json` **if it does not exist**. If another
@@ -401,13 +428,6 @@ file does if one ends near, because a file with rows in two batches is decoded t
 keeps an array keeps that batch and no more. Rows that come again (`overlap`) are copied from the batch before, on all cores, instead of
 clearing them. The whole scan sees one moment of the table. Without a list of series it has a column for every series of the
 table: for options, give the list.
-
-**Semi-dense files** have a row for every time of the file for each series in it, with nulls where it has no value.
-`write_matrix(..., semi_dense=True)` makes them, and `scan_matrix(..., semi_dense=True)` uses it: where a value goes follows from the
-number of its series and of its time, so the keys and times of all rows are not decoded. Each file is checked: the first and
-the last row of each series, and all times of the first and the last series. One that is not so is read as any other, live rows for
-example. **A series between them with as many times, but others, is not noticed**, so say it only of tables that are written like
-this. It helps with many series, and costs time if only a few are read ([measured](../benchmarks/rust-semi-dense/RESULTS.md)).
 
 A table with rows that another engine deleted one by one must be compacted before it can be read as a matrix.
 

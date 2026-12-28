@@ -1,8 +1,8 @@
 //! The weights of large indexes: 15 years of 34,000 securities each, by index and year.
 //!
-//!     rust-semi-dense indexes s3://bucket/testing/<run> 100     many indexes in one table
-//!     rust-semi-dense formats /directory                        one index in Parquet and in Vortex, on a disk
-//!     rust-semi-dense formats s3://bucket/testing/<run>         the same on S3
+//!     rust-indexes indexes s3://bucket/testing/<run> 100     many indexes in one table
+//!     rust-indexes formats /directory                        one index in Parquet and in Vortex, on a disk
+//!     rust-indexes formats s3://bucket/testing/<run>         the same on S3
 //!
 //! A security is a member over one interval of 10 to 90% of the days, and has a weight on each of them. ROUNDED=1 rounds the
 //! weights to 10 digits after the point: else nothing compresses them. What was written is deleted at the end.
@@ -194,16 +194,9 @@ fn key(index: i64, security: usize) -> SeriesKey {
     SeriesKey::new([index.into(), (security as i64).into()]).unwrap()
 }
 
-async fn read(
-    table: &SeriesTable,
-    index: i64,
-    times: &[i64],
-    question: &Question,
-    semi_dense: bool,
-) -> Result<ScalarBuffer<f64>> {
+async fn read(table: &SeriesTable, index: i64, times: &[i64], question: &Question) -> Result<ScalarBuffer<f64>> {
     let scan = MatrixScan {
         series: Some(question.series.iter().map(|&at| key(index, at)).collect()),
-        semi_dense,
         ..MatrixScan::whole(Calendar::Days(question.days.iter().map(|&at| times[at]).collect()))
     };
     let batch = table.scan_matrix(scan).await?.next().await?.expect("a batch");
@@ -211,18 +204,14 @@ async fn read(
     Ok(batch.grids()[0].clone())
 }
 
-async fn write(table: &SeriesTable, index: i64, times: &[i64], grid: &Grid, semi_dense: bool) -> Result<f64> {
+async fn write(table: &SeriesTable, index: i64, times: &[i64], grid: &Grid) -> Result<f64> {
     let matrix = Matrix {
         times: times.to_vec(),
         series: (0..grid.width).map(|at| key(index, at)).collect(),
         fields: vec![("weight".into(), grid.values.clone())],
     };
     let begun = Instant::now();
-    if semi_dense {
-        table.write_semi_dense(Arc::new(matrix), Change::default()).await?;
-    } else {
-        table.write_matrix(Arc::new(matrix), Change::default()).await?;
-    }
+    table.write_matrix(Arc::new(matrix), Change::default()).await?;
     Ok(begun.elapsed().as_secs_f64())
 }
 
@@ -237,30 +226,21 @@ async fn stored(table: &SeriesTable) -> Result<(usize, f64)> {
     Ok((files.len(), files.iter().map(|file| file.entry.file_size_in_bytes()).sum::<u64>() as f64 / 1e9))
 }
 
-async fn ask(lake: &Lake, name: &str, times: &[i64], grid: &Grid, indexes: i64, what: &str) -> Result<()> {
+async fn ask(lake: &Lake, name: &str, times: &[i64], grid: &Grid, indexes: i64) -> Result<()> {
     for question in questions(times.len(), grid.width) {
-        let mut line = format!("{what:<26} {:<32}", question.name);
-        for semi_dense in [false, true] {
-            let (mut fresh, mut again) = (Vec::new(), Vec::new());
-            for round in 0..5 {
-                // Those that are written: with one of them, that one.
-                let index = if indexes == 1 { 11 } else { (round * 37 + 11) % indexes };
-                let begun = Instant::now();
-                let table = lake.table(name).await?;
-                let found = read(&table, index, times, &question, semi_dense).await?;
-                fresh.push(begun.elapsed().as_secs_f64());
-                if round == 0 {
-                    check(&found, &grid.values, grid.width, &question);
-                }
-                drop(found);
-                let begun = Instant::now();
-                read(&table, index, times, &question, semi_dense).await?;
-                again.push(begun.elapsed().as_secs_f64());
+        let mut taken = Vec::new();
+        for round in 0..5 {
+            // Those that are written: with one of them, that one.
+            let index = if indexes == 1 { 11 } else { (round * 37 + 11) % indexes };
+            let begun = Instant::now();
+            let table = lake.table(name).await?;
+            let found = read(&table, index, times, &question).await?;
+            taken.push(begun.elapsed().as_secs_f64());
+            if round == 0 {
+                check(&found, &grid.values, grid.width, &question);
             }
-            let kind = if semi_dense { "semi-dense" } else { "ordinary" };
-            line += &format!(" | {kind}: {:.3} s, again {:.3} s", median(fresh), median(again));
         }
-        println!("{line}");
+        println!("{indexes:>4} indexes, {:<32} {:.3} s", question.name, median(taken));
     }
     Ok(())
 }
@@ -282,16 +262,11 @@ async fn many(lake: &Lake, count: i64) -> Result<()> {
     println!("{days} days x {width} securities, {:.1} M weights for each index", cells as f64 / 1e6);
     lake.catalog().create_namespace("index", BTreeMap::new()).await?;
 
-    let plain = lake.create("index.ordinary").await?;
-    println!("one index alone, ordinary   write {:.2} s", write(&plain, 11, &times, &grid, false).await?);
-    let (files, size) = stored(&plain).await?;
-    println!("                            {files} files, {size:.3} GB");
-
     let table = lake.create("index.weights").await?;
     let mut taken = Vec::new();
     for index in 0..count {
         let index = (index + 11) % count; // so that the first one is asked for
-        taken.push(write(&table, index, &times, &grid, true).await?);
+        taken.push(write(&table, index, &times, &grid).await?);
         let written = taken.len() as i64;
         if written == 1 || written == 10 || written == count {
             let (files, size) = stored(&table).await?;
@@ -301,7 +276,7 @@ async fn many(lake: &Lake, count: i64) -> Result<()> {
                 median(last.to_vec())
             );
             if written == 1 || written == count {
-                ask(lake, "index.weights", &times, &grid, written.max(1), &format!("{written} indexes")).await?;
+                ask(lake, "index.weights", &times, &grid, written).await?;
             }
         }
     }
@@ -310,12 +285,12 @@ async fn many(lake: &Lake, count: i64) -> Result<()> {
         some.collect::<Vec<_>>().join(" ")
     });
 
-    // A day more of every index, each in a commit of its own, and then a replace of one index.
+    // A day more of every index, each in a commit of its own.
     let next = times[days - 1] + 1;
     let row = Grid { values: grid.values.slice((days - 1) * width, width), width };
     let mut day = Vec::new();
     for index in 0..count.min(20) {
-        day.push(write(&table, index, &[next], &row, true).await?);
+        day.push(write(&table, index, &[next], &row).await?);
     }
     println!("a day more of an index      {:.3} s", median(day));
 
@@ -323,7 +298,7 @@ async fn many(lake: &Lake, count: i64) -> Result<()> {
     for at_once in [2, 4, 8] {
         let table = lake.table("index.weights").await?;
         let begun = Instant::now();
-        let reads = (0..at_once).map(|index| read(&table, index % count, &times, whole, true));
+        let reads = (0..at_once).map(|index| read(&table, index % count, &times, whole));
         let found = futures_util::future::try_join_all(reads).await?;
         let seconds = begun.elapsed().as_secs_f64();
         println!("{at_once} indexes read at once     {seconds:.2} s, {:.2} s each", seconds / found.len() as f64);
@@ -369,22 +344,20 @@ async fn compare(lake: &Lake, root: &str) -> Result<()> {
 
     lake.catalog().create_namespace("index", BTreeMap::new()).await?;
     let table = lake.create("index.weights").await?;
-    let seconds = write(&table, 1, &times, &grid, true).await?;
+    let seconds = write(&table, 1, &times, &grid).await?;
     let (files, size) = stored(&table).await?;
     println!("Parquet: write {seconds:.2} s, {files} files, {size:.3} GB");
-    for semi_dense in [false, true] {
-        let mut own = HashMap::new();
-        for question in questions(days, width) {
-            let seconds = timed!(
-                rounds,
-                drop_cache(),
-                read(&lake.table("index.weights").await?, 1, &times, &question, semi_dense).await?,
-                |found: &[f64]| check(found, &grid.values, width, &question)
-            );
-            own.insert(question.name, seconds);
-        }
-        results.push((format!("Parquet, {}", if semi_dense { "semi-dense" } else { "ordinary" }), own));
+    let mut own = HashMap::new();
+    for question in questions(days, width) {
+        let seconds = timed!(
+            rounds,
+            drop_cache(),
+            read(&lake.table("index.weights").await?, 1, &times, &question).await?,
+            |found: &[f64]| check(found, &grid.values, width, &question)
+        );
+        own.insert(question.name, seconds);
     }
+    results.push(("Parquet".to_owned(), own));
     drop(table);
 
     for block in [None, Some(64 << 10)] {

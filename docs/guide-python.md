@@ -516,9 +516,36 @@ The first batch has nothing before it. `batch.overlap` says how many rows come a
 * Without `series` or `lives`, the columns are all series that the table has today, also those that were listed later.
 * With `lives={quote: (listed, delisted)}` values outside of a series' life are hidden.
 
-**Semi-dense tables.** If most series have a value on most days, `write_matrix(..., semi_dense=True)` stores a row for every day of a
-partition for each series that has any, and `scan_matrix(..., semi_dense=True)` reads many series of them faster. Say it only of
-tables that are written like this. `read` then also gives the rows without a value, as nulls.
+**Many indexes in one table.** Divide the table by index and year, and name a security by its index and its own number. An index is
+then written, read and replaced alone, and the others cost it almost nothing:
+
+```python
+lake.create_table(
+    "index.history", weights, key="security_id", cluster_by="index_id", time="date",
+    partition_by=["index_id", ticklake.year("date")],
+)
+securities = [101, 102, 103]
+for index in (1, 2):
+    members = [(index, security) for security in securities]
+    lake.write_matrix("index.history", days, members, {"weight": weight})
+
+members = [(2, security) for security in securities]
+batch = next(lake.scan_matrix("index.history", days, series=members))
+np.testing.assert_array_equal(batch["weight"], weight)
+
+lake.write_matrix("index.history", days, members, {"weight": weight}, replace=True)     # index 2 in this year, and no other
+```
+
+* **Always give `series`** to `scan_matrix`. It says which index you want: without it, all of them are read, with a column for each
+  member of each index.
+* **`replace=True` empties the whole year** of that index, so give it all days of the year that you want to keep.
+* **A partition for each year suits large indexes.** For thousands of small ones, prefer
+  `[ticklake.month("date"), ticklake.bucket("index_id", 64)]`: else there is a tiny file for each.
+* **Commits to one table come one after another.** If many processes write indexes at once, let them `stage`, and `publish` all files
+  in one commit (section 5).
+
+[How it works](how-it-works.md#many-indexes-in-one-table), and [how fast it is with 100 indexes of 34,000
+securities](../benchmarks/rust-indexes/RESULTS.md).
 
 A value that a column cannot hold exactly, such as 0.125 in `decimal(18, 2)`, is refused by `write_matrix` and never rounded.
 

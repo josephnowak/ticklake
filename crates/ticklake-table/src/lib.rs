@@ -15,7 +15,6 @@ mod matrix;
 mod measure;
 pub mod partition;
 mod scan;
-mod semi_dense;
 mod series;
 mod spec;
 mod tail;

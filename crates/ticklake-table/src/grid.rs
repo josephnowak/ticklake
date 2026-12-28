@@ -17,7 +17,7 @@ use arrow_array::types::{
     TimestampMicrosecondType, TimestampNanosecondType,
 };
 use arrow_array::{Array, ArrayRef, RecordBatch, StringArray};
-use arrow_buffer::{NullBuffer, ScalarBuffer};
+use arrow_buffer::ScalarBuffer;
 use arrow_schema::{DataType, Schema as ArrowSchema, TimeUnit};
 use bytes::Bytes;
 use futures_util::{StreamExt, TryStreamExt, future, stream};
@@ -35,12 +35,11 @@ use ticklake_iceberg::{LiveFile, iceberg, ours};
 
 use crate::encode::{cores, cpu, narrow, parquet_error};
 use crate::matrix::Codec;
-use crate::semi_dense::{self, Blocks, Shape, shape_of};
 use crate::tail::Fresh;
 use crate::write::arrow;
 
 /// Rows that are decoded at once: they and their cells stay in the cache of a core.
-pub(crate) const BATCH_ROWS: usize = 16 << 10;
+const BATCH_ROWS: usize = 16 << 10;
 /// The first request for a file. It mostly holds the whole footer, or the whole file.
 const FOOTER_BYTES: u64 = 128 << 10;
 /// Ranges that are this near are fetched as one, up to a size.
@@ -48,7 +47,7 @@ const GAP_BYTES: u64 = 256 << 10;
 const FETCH_BYTES: u64 = 16 << 20;
 
 /// No row, or no column.
-pub(crate) const NONE: u32 = u32::MAX;
+const NONE: u32 = u32::MAX;
 const NO_CELL: usize = usize::MAX;
 
 /// The rows of a grid.
@@ -83,12 +82,12 @@ impl Rows {
     }
 
     /// Whether several rows of a series may belong to one row of the grid.
-    pub(crate) fn joins(&self) -> bool {
+    fn joins(&self) -> bool {
         self.unit > 1
     }
 
     #[inline]
-    pub(crate) fn find(&self, time: i64) -> u32 {
+    fn find(&self, time: i64) -> u32 {
         let time = if self.unit == 1 { time } else { time.div_euclid(self.unit) };
         if self.direct.is_empty() {
             return self.times.binary_search(&time).map_or(NONE, |row| row as u32);
@@ -108,7 +107,7 @@ impl Rows {
 /// for without its cluster and has two.
 #[derive(Debug)]
 pub(crate) struct Columns {
-    pub(crate) series: Vec<(SeriesKey, u32)>,
+    series: Vec<(SeriesKey, u32)>,
     /// The values of each part of the identity, sorted.
     parts: Vec<Vec<Component>>,
 }
@@ -158,8 +157,6 @@ pub(crate) struct Target {
     /// The ids of the columns of the identity, and of the time.
     pub(crate) identity: Vec<i32>,
     pub(crate) time: i32,
-    /// Files are said to have every time for each of their series.
-    pub(crate) semi_dense: bool,
 }
 
 impl Target {
@@ -173,7 +170,6 @@ impl Target {
         fields: &[(i32, Codec)],
         identity: Vec<i32>,
         time: i32,
-        semi_dense: bool,
     ) -> Result<Self> {
         let cells = (head.rows + rows.len()).checked_mul(width).filter(|cells| cells.checked_mul(8).is_some());
         let cells = cells.ok_or_else(|| Error::invalid("the grid is too large"))?;
@@ -181,7 +177,7 @@ impl Target {
         let zeros = || vec![0u64; cells].into_iter().map(AtomicU64::new).collect();
         let latest = rows.joins().then(|| std::iter::repeat_with(|| AtomicI64::new(i64::MIN)).take(cells).collect());
         let fields = fields.iter().map(|&(id, codec)| (id, codec, zeros())).collect();
-        Ok(Self { rows, columns, width, head, lives, fields, latest, identity, time, semi_dense })
+        Ok(Self { rows, columns, width, head, lives, fields, latest, identity, time })
     }
 
     /// Say that no cell has a value, but those of the head.
@@ -354,26 +350,22 @@ fn put_rows(rows: &RecordBatch, table: &Table, target: &Target) -> Result<()> {
 struct Unit {
     file: Arc<Opened>,
     groups: Vec<usize>,
-    /// If all series of the file have the same times.
-    shape: Option<Arc<Shape>>,
 }
 
-pub(crate) struct Opened {
-    pub(crate) reader: Box<dyn FileRead>,
-    pub(crate) metadata: ArrowReaderMetadata,
+struct Opened {
+    reader: Box<dyn FileRead>,
+    metadata: ArrowReaderMetadata,
     /// What the first request fetched.
-    pub(crate) tail: (Range<u64>, Bytes),
+    tail: (Range<u64>, Bytes),
     mask: ProjectionMask,
-    /// The columns of the file that are read. `places` counts them.
-    pub(crate) leaves: Vec<usize>,
-    pub(crate) places: Places,
+    places: Places,
 }
 
 /// The place in a batch of each part of the identity, of the time and of each field.
-pub(crate) struct Places {
-    pub(crate) identity: Vec<usize>,
-    pub(crate) time: usize,
-    pub(crate) fields: Vec<Option<usize>>,
+struct Places {
+    identity: Vec<usize>,
+    time: usize,
+    fields: Vec<Option<usize>>,
 }
 
 async fn open(table: &Table, file: Source, target: &Target) -> Result<Vec<Unit>> {
@@ -421,13 +413,11 @@ async fn open(table: &Table, file: Source, target: &Target) -> Result<Vec<Unit>>
             time: place(time),
             fields: fields.iter().map(|leaf| leaf.map(place)).collect(),
         },
-        leaves,
         reader,
         tail,
         metadata,
     });
-    let shape = if target.semi_dense { shape_of(&opened, target).await?.map(Arc::new) } else { None };
-    let unit = |groups| Unit { file: opened.clone(), groups, shape: shape.clone() };
+    let unit = |groups| Unit { file: opened.clone(), groups };
     // Rows that share a cell must come in the order of their times.
     Ok(if target.rows.joins() { vec![unit(groups.collect())] } else { groups.map(|group| unit(vec![group])).collect() })
 }
@@ -449,7 +439,7 @@ fn arrow_metadata(metadata: Arc<ParquetMetaData>) -> Result<ArrowReaderMetadata>
 }
 
 /// Fetch ranges, some of them together. Returns what was fetched.
-pub(crate) async fn fetch(reader: &dyn FileRead, mut ranges: Vec<Range<u64>>) -> Result<(Vec<Range<u64>>, Vec<Bytes>)> {
+async fn fetch(reader: &dyn FileRead, mut ranges: Vec<Range<u64>>) -> Result<(Vec<Range<u64>>, Vec<Bytes>)> {
     ranges.sort_unstable_by_key(|range| range.start);
     let mut joined: Vec<Range<u64>> = Vec::new();
     for range in ranges {
@@ -470,12 +460,6 @@ pub(crate) async fn fetch(reader: &dyn FileRead, mut ranges: Vec<Range<u64>>) ->
 impl Unit {
     async fn read(self, target: Arc<Target>) -> Result<()> {
         let file = &self.file;
-        if let Some(shape) = &self.shape {
-            for &group in &self.groups {
-                semi_dense::read(file, group, shape, &target).await?;
-            }
-            return Ok(());
-        }
         let mut decoder = ParquetPushDecoderBuilder::new_with_metadata(file.metadata.clone())
             .with_projection(file.mask.clone())
             .with_batch_size(BATCH_ROWS);
@@ -630,12 +614,11 @@ impl Places {
                 }
             }
         }
-        let spots = Spots::Cells(cells);
         for (at, (_, codec, grid)) in self.fields.iter().zip(&target.fields) {
             match (at, codec) {
                 // The file is older than the field.
-                (None, _) => put(grid, &spots, None, |_| f64::NAN),
-                (Some(at), codec) => put_column(grid, &spots, rows.column(*at), *codec)?,
+                (None, _) => put(grid, cells, None, |_| f64::NAN),
+                (Some(at), codec) => put_column(grid, cells, rows.column(*at), *codec)?,
             }
         }
         Ok(())
@@ -659,7 +642,7 @@ fn both(a: &[(Range<usize>, bool)], b: &[(Range<usize>, bool)]) -> Vec<(Range<us
 }
 
 /// The column of the series in a row. It is mostly the one after the last that was found.
-pub(crate) fn find(series: &[(SeriesKey, u32)], identity: &[Part<'_>], row: usize, hint: &mut usize) -> u32 {
+fn find(series: &[(SeriesKey, u32)], identity: &[Part<'_>], row: usize, hint: &mut usize) -> u32 {
     let compare = |key: &SeriesKey| {
         let parts = key.components().iter().zip(identity);
         parts
@@ -683,7 +666,7 @@ pub(crate) fn find(series: &[(SeriesKey, u32)], identity: &[Part<'_>], row: usiz
 }
 
 /// A column of the identity.
-pub(crate) enum Part<'a> {
+enum Part<'a> {
     Int(&'a [i32]),
     Long(&'a [i64]),
     Text(&'a [i32], &'a StringArray),
@@ -691,7 +674,7 @@ pub(crate) enum Part<'a> {
 }
 
 impl<'a> Part<'a> {
-    pub(crate) fn of(column: &'a ArrayRef) -> Result<Self> {
+    fn of(column: &'a ArrayRef) -> Result<Self> {
         if let Some(values) = column.as_primitive_opt::<Int64Type>() {
             Ok(Self::Long(values.values()))
         } else if let Some(values) = column.as_primitive_opt::<Int32Type>() {
@@ -708,7 +691,7 @@ impl<'a> Part<'a> {
     }
 
     /// Add the rows whose value is not that of the row before.
-    pub(crate) fn changes(&self, starts: &mut Vec<usize>) {
+    fn changes(&self, starts: &mut Vec<usize>) {
         fn add<T: PartialEq>(values: &[T], starts: &mut Vec<usize>) {
             starts.extend(values.windows(2).enumerate().filter(|(_, two)| two[0] != two[1]).map(|(at, _)| at + 1));
         }
@@ -757,28 +740,21 @@ pub(crate) fn time_at(times: &ArrayRef, row: usize) -> Option<i64> {
     }
 }
 
-/// Where the rows of a batch go.
-pub(crate) enum Spots<'a> {
-    /// The cell of each row, or `NO_CELL`.
-    Cells(&'a [usize]),
-    Blocks(Blocks<'a>),
-}
-
-pub(crate) fn put_column(grid: &[AtomicU64], cells: &Spots<'_>, column: &ArrayRef, codec: Codec) -> Result<()> {
+fn put_column(grid: &[AtomicU64], cells: &[usize], column: &ArrayRef, codec: Codec) -> Result<()> {
     if let Some(values) = column.as_primitive_opt::<Float64Type>() {
-        put(grid, cells, values.nulls(), |row| values.values()[row]);
+        put(grid, cells, values.nulls().map(|_| column), |row| values.values()[row]);
     } else if let Some(values) = column.as_primitive_opt::<Float32Type>() {
-        put(grid, cells, values.nulls(), |row| f64::from(values.values()[row]));
+        put(grid, cells, values.nulls().map(|_| column), |row| f64::from(values.values()[row]));
     } else {
         let Codec::Units(per_one) = codec else { return Err(Error::invalid("a field changed its type")) };
         if let Some(values) = column.as_primitive_opt::<Decimal64Type>() {
-            put(grid, cells, values.nulls(), |row| values.values()[row] as f64 / per_one);
+            put(grid, cells, values.nulls().map(|_| column), |row| values.values()[row] as f64 / per_one);
         } else if let Some(values) = column.as_primitive_opt::<Decimal128Type>() {
-            put(grid, cells, values.nulls(), |row| values.values()[row] as f64 / per_one);
+            put(grid, cells, values.nulls().map(|_| column), |row| values.values()[row] as f64 / per_one);
         } else if let Some(values) = column.as_primitive_opt::<Int64Type>() {
-            put(grid, cells, values.nulls(), |row| values.values()[row] as f64 / per_one);
+            put(grid, cells, values.nulls().map(|_| column), |row| values.values()[row] as f64 / per_one);
         } else if let Some(values) = column.as_primitive_opt::<Int32Type>() {
-            put(grid, cells, values.nulls(), |row| f64::from(values.values()[row]) / per_one);
+            put(grid, cells, values.nulls().map(|_| column), |row| f64::from(values.values()[row]) / per_one);
         } else {
             return Err(Error::invalid(format!("{} is no number", column.data_type())));
         }
@@ -787,17 +763,13 @@ pub(crate) fn put_column(grid: &[AtomicU64], cells: &Spots<'_>, column: &ArrayRe
 }
 
 #[inline]
-fn put(grid: &[AtomicU64], spots: &Spots<'_>, nulls: Option<&NullBuffer>, value: impl Fn(usize) -> f64) {
-    let store = |cell: usize, row: usize| {
+fn put(grid: &[AtomicU64], cells: &[usize], nulls: Option<&ArrayRef>, value: impl Fn(usize) -> f64) {
+    for (row, &cell) in cells.iter().enumerate() {
         // No cell is past the end of every grid.
         if let Some(to) = grid.get(cell) {
-            let value = if nulls.is_some_and(|nulls| nulls.is_null(row)) { f64::NAN } else { value(row) };
+            let value = if nulls.is_some_and(|column| column.is_null(row)) { f64::NAN } else { value(row) };
             to.store(value.to_bits(), Relaxed);
         }
-    };
-    match spots {
-        Spots::Cells(cells) => cells.iter().enumerate().for_each(|(row, &cell)| store(cell, row)),
-        Spots::Blocks(blocks) => blocks.each(store),
     }
 }
 
