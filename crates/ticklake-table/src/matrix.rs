@@ -198,6 +198,8 @@ struct Job {
     sources: Vec<Source>,
     encoder: Encoder,
     group_rows: u64,
+    /// Series with any value have a row for each time.
+    semi_dense: bool,
 }
 
 /// A partition: some rows of the matrix, and some of its columns in the order of their series.
@@ -249,8 +251,16 @@ pub(crate) struct Planned {
     split_keys: u64,
 }
 
-pub(crate) async fn plan(metadata: &TableMetadata, spec: &TableSpec, matrix: Arc<Matrix>) -> Result<Planned> {
+pub(crate) async fn plan(
+    metadata: &TableMetadata,
+    spec: &TableSpec,
+    matrix: Arc<Matrix>,
+    semi_dense: bool,
+) -> Result<Planned> {
     matrix.check(spec)?;
+    if semi_dense && spec.order == Order::Time {
+        return Err(Error::invalid("a semi-dense table is sorted by series, and not by time"));
+    }
     let schema = metadata.current_schema();
     let arrow = narrow(&schema_to_arrow_schema(schema).map_err(ours)?);
     let time = spec.time.as_deref().ok_or_else(|| Error::invalid("a matrix needs a table with a time"))?;
@@ -278,7 +288,15 @@ pub(crate) async fn plan(metadata: &TableMetadata, spec: &TableSpec, matrix: Arc
     let varied = matrix.fields.iter().filter(|(_, values)| is_varied(values)).map(|(name, _)| name.clone()).collect();
     let encoder = Encoder::new(metadata, arrow.clone(), &varied, false)?;
     let group_rows = (encoder.group_bytes / row_bytes).clamp(1, GROUP_ROWS);
-    let job = Arc::new(Job { matrix: matrix.clone(), order: spec.order, encoder, group_rows, schema: arrow, sources });
+    let job = Arc::new(Job {
+        matrix: matrix.clone(),
+        order: spec.order,
+        encoder,
+        group_rows,
+        schema: arrow,
+        sources,
+        semi_dense,
+    });
     let counting = parts.into_iter().map(|part| {
         let (job, part) = (job.clone(), Arc::new(part));
         async move {
@@ -475,6 +493,12 @@ impl Job {
             }
             by_time.push(present.iter().map(|&present| u32::from(present)).sum());
         }
+        if self.semi_dense {
+            by_series
+                .iter_mut()
+                .zip(&met)
+                .for_each(|(count, &met)| *count = if met { part.times.len() as u32 } else { 0 });
+        }
         Counted { rows: if self.order == Order::Series { by_series } else { by_time }, met }
     }
 
@@ -510,7 +534,11 @@ impl Job {
         let width = self.matrix.series.len();
         let mut present = vec![false; times.len() * series.len()];
         for (&time, present) in times.iter().zip(present.chunks_mut(series.len().max(1))) {
-            self.present(time, series, present);
+            if self.semi_dense {
+                present.iter_mut().zip(&counts[lines.clone()]).for_each(|(present, &count)| *present = count > 0);
+            } else {
+                self.present(time, series, present);
+            }
         }
         let mut end = 0;
         let mut starts = Vec::new();

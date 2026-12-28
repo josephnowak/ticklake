@@ -317,3 +317,22 @@ def test_partitions_that_are_chosen(lake):
 def test_wrong_partitions_are_refused(lake, wrong, says):
     with pytest.raises(ticklake.InvalidRequest, match=says):
         lake.create_table("index.weights", WEIGHTS, key="security_id", time="date", partition_by=wrong())
+
+
+def test_a_semi_dense_matrix_reads_the_same(lake):
+    key = {"key": "security_id", "cluster_by": "index_id", "time": "date"}
+    lake.create_table("index.weights", WEIGHTS, partition_by=["index_id", ticklake.year("date")], **key)
+    days = np.arange("2024-12-01", "2025-02-01", dtype="datetime64[D]")
+    grid = np.random.default_rng(3).random((len(days), 40))
+    grid[grid < 0.3] = np.nan
+    grid[:20, 7] = np.nan  # not a member yet
+    grid[:, 9] = np.nan  # never
+    names = [(5, n) for n in range(40)]
+    lake.write_matrix("index.weights", days, names, {"weight": grid}, semi_dense=True)
+    # 38 series in the first year and 39 in the second, whose rows are all there.
+    assert lake.read("index.weights").num_rows == 39 * len(days) - (31 if np.isnan(grid[:31, 7]).all() else 0)
+    for semi_dense in (True, False):
+        found = next(lake.scan_matrix("index.weights", days, series=names, semi_dense=semi_dense))
+        np.testing.assert_array_equal(found["weight"], grid)
+        some = next(lake.scan_matrix("index.weights", days[25:40], series=names[5:12:3], semi_dense=semi_dense))
+        np.testing.assert_array_equal(some["weight"], grid[25:40, 5:12:3])

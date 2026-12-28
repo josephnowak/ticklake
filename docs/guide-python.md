@@ -516,6 +516,10 @@ The first batch has nothing before it. `batch.overlap` says how many rows come a
 * Without `series` or `lives`, the columns are all series that the table has today, also those that were listed later.
 * With `lives={quote: (listed, delisted)}` values outside of a series' life are hidden.
 
+**Semi-dense tables.** If most series have a value on most days, `write_matrix(..., semi_dense=True)` stores a row for every day of a
+partition for each series that has any, and `scan_matrix(..., semi_dense=True)` reads many series of them faster. Say it only of
+tables that are written like this. `read` then also gives the rows without a value, as nulls.
+
 A value that a column cannot hold exactly, such as 0.125 in `decimal(18, 2)`, is refused by `write_matrix` and never rounded.
 
 ## 10. Bars

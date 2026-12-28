@@ -10,6 +10,7 @@ the machines, unless a report says otherwise. Raw outputs and data are not kept.
 | Live rows, bulk writes and reads next to QuestDB, bars, and a cluster whose nodes die | [rust-questdb](rust-questdb/RESULTS.md) |
 | Bulk writes from a Dask cluster: 1 to 16 machines | [rust-dask](rust-dask/RESULTS.md) |
 | Matrices: write and scan | [rust-matrix](rust-matrix/RESULTS.md) |
+| Indexes of 34,000 securities, semi-dense files, and Vortex | [rust-semi-dense](rust-semi-dense/RESULTS.md) |
 | Folding rows into bars | [rust-bars](rust-bars/RESULTS.md) |
 | Memory and time of queries | [rust-scan](rust-scan/RESULTS.md) |
 | TCP, ZeroMQ and QUIC between machines | [rust-transport](rust-transport/RESULTS.md) |

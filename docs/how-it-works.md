@@ -399,6 +399,13 @@ keeps an array keeps that batch and no more. Rows that come again (`overlap`) ar
 clearing them. The whole scan sees one moment of the table. Without a list of series it has a column for every series of the
 table: for options, give the list.
 
+**Semi-dense files** have a row for every time of the file for each series in it, with nulls where it has no value.
+`write_matrix(..., semi_dense=True)` makes them, and `scan_matrix(..., semi_dense=True)` uses it: where a value goes follows from the
+number of its series and of its time, so the keys and times of all rows are not decoded. Each file is checked: the first and
+the last row of each series, and all times of the first and the last series. One that is not so is read as any other, live rows for
+example. **A series between them with as many times, but others, is not noticed**, so say it only of tables that are written like
+this. It helps with many series, and costs time if only a few are read ([measured](../benchmarks/rust-semi-dense/RESULTS.md)).
+
 A table with rows that another engine deleted one by one must be compacted before it can be read as a matrix.
 
 ## 16. Bars

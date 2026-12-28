@@ -515,9 +515,19 @@ class Lake:
         self._core.write(table, self._table(table).rows(data), replace, memory_bytes, id)
 
     def write_matrix(
-        self, table: str, times: Any, series: Iterable[Any], fields: Mapping[str, Any], *, replace: bool = False
+        self,
+        table: str,
+        times: Any,
+        series: Iterable[Any],
+        fields: Mapping[str, Any],
+        *,
+        replace: bool = False,
+        semi_dense: bool = False,
     ) -> None:
-        """Write the cells that are not NaN. Each field is an array of `[len(times), len(series)]`."""
+        """Write the cells that are not NaN. Each field is an array of `[len(times), len(series)]`.
+
+        With `semi_dense`, a series with any value in a partition gets a row for each of the times there, with nulls where it
+        has none. `scan_matrix` reads such files faster if it is told."""
         known = self._table(table)
         times, series = known.times(times), _keys(series) or []
         grids = []
@@ -526,7 +536,7 @@ class Lake:
             if grid.shape != (len(times), len(series)):
                 raise InvalidRequest(f"{name} has the shape {grid.shape}, and not {(len(times), len(series))}")
             grids.append((name, pa.array(grid.ravel(), from_pandas=False)))
-        self._core.write_matrix(table, times, series, grids, replace)
+        self._core.write_matrix(table, times, series, grids, replace, semi_dense)
 
     # Reads, with the live rows.
 
@@ -556,6 +566,7 @@ class Lake:
         overlap: int = 0,
         prefetch: int = 1,
         by_day: bool = True,
+        semi_dense: bool = False,
     ) -> Iterator[Batch]:
         """Dense NumPy arrays over a calendar of days, batch after batch: a row for each time and a column for each series.
 
@@ -567,6 +578,9 @@ class Lake:
         * With `overlap`, a batch begins with so many rows of before, for calculations that look back.
         * `prefetch` batches are read ahead while you compute, and take memory. With 0, each is read when you ask for it.
         * With `by_day=False` the calendar has exact times. Otherwise a cell is the last value of its day (UTC).
+        * `semi_dense=True` says that in each file every series has a row for every time of the file, as
+          `write_matrix(..., semi_dense=True)` makes them. Then it neither decodes nor compares the keys and times of all rows. A file
+          that is not so is read as any other. It helps with many series. For a few on S3 it is slower.
 
         For everything at once: `next(lake.scan_matrix(table, days, batch_size=len(days)))`. The whole scan sees one moment of the table."""
         call = partial(self._core.scan_matrix, table)
@@ -582,6 +596,7 @@ class Lake:
             overlap,
             prefetch,
             by_day,
+            semi_dense,
         )
 
     def last(
@@ -957,6 +972,7 @@ def _scan_matrix(
     overlap: int,
     prefetch: int,
     by_day: bool,
+    semi_dense: bool,
 ) -> Iterator[Batch]:
     if batch_size is not None and batch_bytes is not None:
         raise InvalidRequest("either batch_size or batch_bytes")
@@ -969,7 +985,7 @@ def _scan_matrix(
         life = [(_parts(key), bound(first), bound(last)) for key, (first, last) in lives.items()]
     rows, wanted = known.times(calendar, unit), None if fields is None else list(fields)
     size = 1 << 30 if batch_bytes is None else batch_bytes
-    batches = call(rows, by_day, wanted, _keys(series), life, batch_size, size, (overlap, prefetch))
+    batches = call(rows, by_day, wanted, _keys(series), life, batch_size, size, (overlap, prefetch, semi_dense))
     times = np.asarray(rows, dtype=np.int64).view(f"datetime64[{unit}]")
     times.flags.writeable = False
     return _batches(batches, times)
@@ -1012,6 +1028,7 @@ class Snapshot:
         overlap: int = 0,
         prefetch: int = 1,
         by_day: bool = True,
+        semi_dense: bool = False,
     ) -> Iterator[Batch]:
         """As `Lake.scan_matrix`."""
         return _scan_matrix(
@@ -1026,6 +1043,7 @@ class Snapshot:
             overlap,
             prefetch,
             by_day,
+            semi_dense,
         )
 
     def split(

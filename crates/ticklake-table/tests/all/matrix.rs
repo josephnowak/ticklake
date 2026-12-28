@@ -367,10 +367,24 @@ fn shuffled(rng: &mut Rng, mut all: Vec<i64>) -> Vec<i64> {
 }
 
 /// Write some random matrices, and keep in the model what the table should have.
-async fn random_writes(rng: &mut Rng, table: &SeriesTable, times: &[i64], clustered: bool) -> Model {
+async fn random_writes(rng: &mut Rng, table: &SeriesTable, times: &[i64], clustered: bool, days: bool) -> Model {
     let mut model = Model::new();
+    let spec = table.spec().await.unwrap();
+    // The partition of a time. All are in December 1969 or in January 1970.
+    let period = |time: i64| {
+        let by = spec.partition.iter().find(|by| by.column == "time").map(|by| by.by);
+        let day = if days { time } else { time.div_euclid(DAY_US) };
+        match by {
+            None => 0,
+            Some(Transform::Day) => day,
+            Some(Transform::Hour) => time.div_euclid(DAY_US / 24),
+            Some(_) => i64::from(day >= 0),
+        }
+    };
     for _ in 0..1 + rng.below(4) {
         let times = subset(rng, times, 30);
+        let semi_dense = spec.order == Order::Series && rng.below(2) == 0;
+        let mut empty = Vec::new();
         let ids = subset(rng, &(0..12).collect::<Vec<_>>(), 12);
         let ids = shuffled(rng, ids);
         let names: Vec<_> = ids.iter().map(|&id| series(id, clustered)).collect();
@@ -384,6 +398,8 @@ async fn random_writes(rng: &mut Rng, table: &SeriesTable, times: &[i64], cluste
                 let values = [value(64.0), value(100.0), value(7.0)];
                 if values.iter().any(|value| !value.is_nan()) {
                     model.insert((name.clone(), time), values);
+                } else {
+                    empty.push((name.clone(), time));
                 }
                 for (grid, value) in grids.iter_mut().zip(values) {
                     grid.push(value);
@@ -393,7 +409,21 @@ async fn random_writes(rng: &mut Rng, table: &SeriesTable, times: &[i64], cluste
         let [ticks, px, vol] = grids;
         let fields = [("ticks", ticks), ("px", px), ("vol", vol)];
         let fields = fields.into_iter().map(|(name, grid)| (name.to_owned(), grid.into())).collect();
-        table.write_matrix(Arc::new(Matrix { times, series: names, fields }), Change::default()).await.unwrap();
+        let matrix = Arc::new(Matrix { times: times.clone(), series: names, fields });
+        if semi_dense {
+            // A series with a value has a row for each time of its partition.
+            let has = |name: &SeriesKey, own: i64| {
+                times.iter().any(|&time| period(time) == own && !empty.contains(&(name.clone(), time)))
+            };
+            for (name, time) in &empty {
+                if has(name, period(*time)) {
+                    model.insert((name.clone(), *time), [f64::NAN; 3]);
+                }
+            }
+            table.write_semi_dense(matrix, Change::default()).await.unwrap();
+        } else {
+            table.write_matrix(matrix, Change::default()).await.unwrap();
+        }
     }
     model
 }
@@ -468,7 +498,7 @@ async fn random_table(seed: u64) {
     let each = if days { 1 } else { 3 };
     let times: Vec<i64> =
         (-20..30).flat_map(|day| (0..each).map(move |part| day * unit + part * unit / 4 + part * 7)).collect();
-    let model = random_writes(rng, &table, &times, clustered).await;
+    let model = random_writes(rng, &table, &times, clustered, days).await;
 
     // Another handle knows nothing yet.
     let table = SeriesTable::open(&catalog, &Ids::seeded(9), TABLE).await.unwrap();
@@ -487,6 +517,8 @@ async fn random_table(seed: u64) {
         // Also longer than a batch.
         scan.overlap = [0, 1, 5, 40][rng.below(4) as usize];
         scan.prefetch = rng.below(4) as usize;
+        // Whether it is true or not.
+        scan.semi_dense = rng.below(3) > 0;
         match rng.below(3) {
             0 => scan.series = Some(names),
             1 => {

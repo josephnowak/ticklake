@@ -178,8 +178,19 @@ impl SeriesTable {
     /// Write the cells of a matrix that have a value, and commit them with `change`. The fields are those of
     /// the table. A value that a column cannot hold exactly is refused, and then nothing is written.
     pub async fn write_matrix(&self, matrix: Arc<Matrix>, change: Change) -> Result<Committed> {
+        self.write_cells(matrix, false, change).await
+    }
+
+    /// The same, but in each partition every series that has any value gets a row for all times of the matrix, with nulls where
+    /// it has none. Such files are read faster, by a `MatrixScan` with `semi_dense`. Like every newer row, those without a
+    /// value take the place of older ones in a matrix.
+    pub async fn write_semi_dense(&self, matrix: Arc<Matrix>, change: Change) -> Result<Committed> {
+        self.write_cells(matrix, true, change).await
+    }
+
+    async fn write_cells(&self, matrix: Arc<Matrix>, semi_dense: bool, change: Change) -> Result<Committed> {
         let (table, spec) = self.table_to_write(&change).await?;
-        let planned = matrix::plan(table.metadata(), &spec, matrix).await?;
+        let planned = matrix::plan(table.metadata(), &spec, matrix, semi_dense).await?;
         self.enlist(&spec, table.metadata().current_schema(), planned.met.clone(), None).await?;
         self.commit(&table, planned.write(&table, &self.ids).await?, change).await
     }
@@ -773,6 +784,7 @@ impl SeriesTable {
             fields,
             identity: identity.iter().map(|name| id(name)).collect::<Result<_>>()?,
             time: id(time)?,
+            semi_dense: scan.semi_dense,
             table,
         })
     }

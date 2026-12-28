@@ -1,0 +1,25 @@
+[package]
+name = "rust-semi-dense"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not a part of the workspace: nothing else needs Vortex.
+[workspace]
+
+[dependencies]
+arrow-buffer = "58.4"
+futures-util = "0.3"
+libc = "0.2"
+ticklake-core = { path = "../../crates/ticklake-core" }
+ticklake-iceberg = { path = "../../crates/ticklake-iceberg" }
+ticklake-s3 = { path = "../../crates/ticklake-s3" }
+ticklake-store = { path = "../../crates/ticklake-store" }
+ticklake-table = { path = "../../crates/ticklake-table" }
+tokio = { version = "1", features = ["full"] }
+vortex = { version = "=0.99.0", features = ["files", "tokio"] }
+
+[profile.release]
+codegen-units = 16
+lto = false
+debug = false

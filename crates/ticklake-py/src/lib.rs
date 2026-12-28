@@ -223,7 +223,7 @@ fn scan_of(
     lives: Option<Vec<Listed>>,
     rows: Option<usize>,
     bytes: usize,
-    ahead: (usize, usize),
+    ahead: (usize, usize, bool),
 ) -> PyResult<MatrixScan> {
     let calendar = if by_day { Calendar::Days(calendar) } else { Calendar::Times(calendar) };
     let life = |(series, from, until)| Ok::<(SeriesKey, Life), PyErr>((key(series)?, (from, until)));
@@ -235,6 +235,7 @@ fn scan_of(
         size: rows.map_or(BatchSize::Bytes(bytes), BatchSize::Rows),
         overlap: ahead.0,
         prefetch: ahead.1,
+        semi_dense: ahead.2,
     })
 }
 
@@ -355,6 +356,7 @@ impl Lake {
         series: Vec<Key>,
         fields: Grids,
         replace: bool,
+        semi_dense: bool,
     ) -> PyResult<()> {
         // The numbers stay where NumPy has them.
         let field = |(name, data): (String, PyArrowType<ArrayData>)| {
@@ -367,7 +369,12 @@ impl Lake {
         let matrix = Arc::new(Matrix { times, series: keys(series)?, fields });
         wait(py, async {
             let table = self.client.table(table).await?;
-            table.write_matrix(matrix, change(replace)).await.map(|_| ())
+            let written = if semi_dense {
+                table.write_semi_dense(matrix, change(replace)).await
+            } else {
+                table.write_matrix(matrix, change(replace)).await
+            };
+            written.map(|_| ())
         })
     }
 
@@ -409,7 +416,7 @@ impl Lake {
         wait(py, async { Ok(self.client.table(name).await?.update_bars(None).await?.is_some()) })
     }
 
-    /// `ahead` has the rows that come again, and the batches that are read ahead.
+    /// `ahead` has the rows that come again, the batches that are read ahead, and whether the table is semi-dense.
     fn scan_matrix(
         &self,
         py: Python<'_>,
@@ -421,7 +428,7 @@ impl Lake {
         lives: Option<Vec<Listed>>,
         rows: Option<usize>,
         bytes: usize,
-        ahead: (usize, usize),
+        ahead: (usize, usize, bool),
     ) -> PyResult<DenseBatches> {
         let scan = scan_of(calendar, by_day, fields, series, lives, rows, bytes, ahead)?;
         Ok(DenseBatches(Mutex::new(wait(py, self.client.scan_matrix(table, scan))?)))
