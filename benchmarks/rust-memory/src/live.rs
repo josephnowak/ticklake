@@ -28,7 +28,7 @@ pub static KEYS: LazyLock<usize> = LazyLock::new(|| setting("KEYS", 5_000));
 pub static CLUSTERS: LazyLock<usize> = LazyLock::new(|| setting("CLUSTERS", 0));
 /// Of a thousand rows, how many have a time from before those that came already.
 pub static LATE: LazyLock<usize> = LazyLock::new(|| setting("LATE", 0));
-pub const PRODUCERS: usize = 4;
+pub static PRODUCERS: LazyLock<usize> = LazyLock::new(|| setting("PRODUCERS", 4));
 /// About the 64 MiB at which a node publishes.
 const SEGMENT: usize = 1_200_000;
 /// Rows that are not durable. Producers wait when there are more, as they do at the limit of a node.
@@ -56,7 +56,7 @@ impl Frames {
         let frame = |at: usize| {
             // Not at midnight: rows that are late would be of the day before, which is another partition.
             let first = START + 3_600_000_000 + (at * batch) as i64;
-            let rows = quotes(rng, *KEYS / PRODUCERS, batch, first, |key| key * PRODUCERS + producer);
+            let rows = quotes(rng, *KEYS / *PRODUCERS, batch, first, |key| key * *PRODUCERS + producer);
             Bytes::copy_from_slice(&encode_batches(&[rows]).unwrap())
         };
         Self { producer: producer as u64, frames: (0..count).map(frame).collect(), span: (count * batch) as i64, batch }
@@ -107,7 +107,7 @@ pub struct Pace {
 
 impl Pace {
     pub fn new(is_paced: bool, batch: usize) -> Self {
-        let each = Duration::from_secs_f64((batch * PRODUCERS) as f64 / PACE);
+        let each = Duration::from_secs_f64((batch * *PRODUCERS) as f64 / PACE);
         Self { begun: Instant::now(), each: is_paced.then_some(each) }
     }
 
@@ -162,7 +162,7 @@ struct Result {
 }
 
 pub async fn run(url: &str, way: &str, batch: usize, together: usize, is_paced: bool) {
-    let frames: Vec<Arc<Frames>> = (0..PRODUCERS).map(|producer| Arc::new(Frames::new(producer, batch))).collect();
+    let frames: Vec<Arc<Frames>> = (0..*PRODUCERS).map(|producer| Arc::new(Frames::new(producer, batch))).collect();
     let mut found = if way == "node" {
         node(url, frames, is_paced).await
     } else {
@@ -379,9 +379,9 @@ async fn node(url: &str, frames: Vec<Arc<Frames>>, is_paced: bool) -> Result {
         let settings = ProducerSettings { ahead: if is_paced { 0 } else { 256 }, ..ProducerSettings::default() };
         let mut feed = client.producer("market.quotes", &format!("feed-{producer}"), settings).await.unwrap();
         // All keys first: new ones are commits, which are not the question here.
-        let own = *KEYS / PRODUCERS;
+        let own = *KEYS / *PRODUCERS;
         let all: Vec<_> =
-            (0..own).map(|key| quotes(&mut Rng::new(1), 1, 1, START - 1, |_| key * PRODUCERS + producer)).collect();
+            (0..own).map(|key| quotes(&mut Rng::new(1), 1, 1, START - 1, |_| key * *PRODUCERS + producer)).collect();
         feed.write(&arrow_select::concat::concat_batches(&all[0].schema(), &all).unwrap()).await.unwrap();
         feed.flush().await.unwrap();
         feeds.push((feed, frames.clone()));

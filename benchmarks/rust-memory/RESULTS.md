@@ -254,3 +254,23 @@ above, so compare only within this table. Accepted / a save, million rows per se
 
 A first run was thrown away. Its producers sent the same 1.6 million rows again and again, so files had 3 bytes per row, and
 saves looked twice as fast.
+
+## How many locks
+
+2026-12-30, `saves` with `keys/row`, the same machines inside Dask workers, every 10 s or 4 GiB. A key belongs to one of these locks.
+If there are more locks than rows in a batch, each row takes its own; else the rows of each lock go together. Accepted million rows
+per second, mean of 2 runs:
+
+| Keys | Producers | Batch | 1 | 16 | 64 | 256 | One for each key |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5,000 | 4 | 100 | 6.1 | 7.5 | 8.2 | 8.6 | **9.1** |
+| 5,000 | 4 | 1,000 | 13.3 | 16.5 | 16.7 | 16.8 | **18.2** |
+| 5,000 | 12 | 100 | 7.1 | 8.3 | 8.8 | 9.2 | **9.6** |
+| 5,000 | 12 | 1,000 | 14.2 | 17.0 | 17.2 | 17.2 | **19.4** |
+| 100,000 | 4 | 1,000 | 9.3 | 9.7 | 9.8 | **10.0** | 9.7 |
+| 100,000 | 12 | 100 | 4.8 | 4.9 | 5.1 | **5.2** | 5.0 |
+| 100,000 | 12 | 1,000 | 9.2 | 9.3 | 9.5 | **9.6** | 8.9 |
+
+* Twelve producers are hardly faster than four with any number of locks, so something else limits them. All of them number their
+  keys under one lock before that, which is the first suspect; it was not measured by itself.
+* The slowest percent of the reads of a key takes 0.7 to 160 ms with one lock, and mostly less than 10 ms with 16 or more.

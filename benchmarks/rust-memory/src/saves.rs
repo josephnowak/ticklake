@@ -32,7 +32,7 @@ pub struct Case {
 type Written = (f32, f32);
 
 pub async fn run(url: &str, case: Case) {
-    let frames: Vec<Arc<Frames>> = (0..PRODUCERS).map(|at| Arc::new(Frames::new(at, case.batch))).collect();
+    let frames: Vec<Arc<Frames>> = (0..*PRODUCERS).map(|at| Arc::new(Frames::new(at, case.batch))).collect();
     let row_bytes = size_of(&frames[0].get(0)) / case.batch;
     let place = Arc::new(place(url).await);
     let runtime = tokio::runtime::Handle::current();
@@ -219,7 +219,7 @@ fn report(case: &Case, written: &[Vec<Written>], mut reads: Vec<f64>, saves: &[(
     let mut took: Vec<f64> = saves.iter().map(|save| save.1 - save.0).collect();
     let mut each: Vec<f64> = saves.iter().map(|save| save.2 as f64 / (save.1 - save.0) / 1e6).collect();
     println!(
-        "{{\"mode\": \"saves\", \"keys\": {}, \"clusters\": {}, \"late\": {}, \"way\": \"{}\", \"batch\": {}, \"every_s\": {}, \"limit_mb\": {}, \"paced\": {}, \
+        "{{\"mode\": \"saves\", \"keys\": {}, \"clusters\": {}, \"late\": {}, \"producers\": {}, \"way\": \"{}\", \"batch\": {}, \"every_s\": {}, \"limit_mb\": {}, \"paced\": {}, \
          \"accepted_m_s\": {:.2}, \"durable_m_s\": {:.2}, \"during_m_s\": {during:.2}, \"between_m_s\": {between:.2}, \
          \"saving_share\": {:.2}, \"saves\": {}, \"save_s\": {:.2}, \"save_max_s\": {:.2}, \"save_m_s\": {:.2}, \
          \"write_during_p50_us\": {:.1}, \"write_during_p99_us\": {:.1}, \"write_between_p50_us\": {:.1}, \
@@ -228,6 +228,7 @@ fn report(case: &Case, written: &[Vec<Written>], mut reads: Vec<f64>, saves: &[(
         *KEYS,
         *CLUSTERS,
         *LATE,
+        *PRODUCERS,
         case.way,
         case.batch,
         case.every,

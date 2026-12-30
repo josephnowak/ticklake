@@ -652,9 +652,30 @@ impl<O: Own> Layout for PerKey<O> {
             (0..ids.len()).for_each(|at| own.add(row(at)));
             return;
         }
-        let mut each = vec![Vec::new(); groups];
-        ids.iter().enumerate().for_each(|(at, id)| each[*id as usize % groups].push(at as u32));
-        for (group, own) in self.groups.iter().zip(each).filter(|(_, own)| !own.is_empty()) {
+        if groups > ids.len() {
+            // Most rows are of another lock than the one before, so each takes its own.
+            for (at, &id) in ids.iter().enumerate() {
+                self.groups[id as usize % groups].write().unwrap()[id as usize / groups].add(row(at));
+            }
+            return;
+        }
+        // The rows of each lock together, in the order in which they came.
+        let mut ends = vec![0u32; groups + 1];
+        ids.iter().for_each(|&id| ends[id as usize % groups + 1] += 1);
+        (0..groups).for_each(|at| ends[at + 1] += ends[at]);
+        let mut rows = vec![0u32; ids.len()];
+        for (at, &id) in ids.iter().enumerate() {
+            let next = &mut ends[id as usize % groups];
+            rows[*next as usize] = at as u32;
+            *next += 1;
+        }
+        let mut start = 0;
+        for (group, &end) in self.groups.iter().zip(&ends) {
+            let own = &rows[start as usize..end as usize];
+            start = end;
+            if own.is_empty() {
+                continue;
+            }
             let mut group = group.write().unwrap();
             own.iter().for_each(|&at| group[ids[at as usize] as usize / groups].add(row(at as usize)));
         }
@@ -736,6 +757,10 @@ pub fn layout(name: &str, keys: &Keys) -> Arc<dyn Layout> {
         "keys/column/16" => Arc::new(PerKey::<ByColumn>::new(keys, 16)),
         "keys/row" => Arc::new(PerKey::<ByRow>::new(keys, 1)),
         "keys/row/16" => Arc::new(PerKey::<ByRow>::new(keys, 16)),
+        "keys/row/each" => Arc::new(PerKey::<ByRow>::new(keys, keys.len())),
+        _ if name.starts_with("keys/row/") => {
+            Arc::new(PerKey::<ByRow>::new(keys, name.rsplit('/').next().unwrap().parse().unwrap()))
+        }
         _ => panic!("no layout {name}"),
     }
 }
@@ -757,7 +782,8 @@ mod tests {
         }
         let (mut index, keys) = known(*crate::live::KEYS);
         let frames = Frames::new(1, 100);
-        let made = ["batches", "one", "keys/row", "keys/row/16", "keys/column"].map(|name| layout(name, &keys));
+        let made = ["batches", "one", "keys/row", "keys/row/16", "keys/row/64", "keys/row/each", "keys/column"]
+            .map(|name| layout(name, &keys));
         for at in 0..700 {
             let rows = frames.get(at);
             let ids = Arc::new(index.number(&rows).unwrap().ids);
