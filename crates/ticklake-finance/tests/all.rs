@@ -7,12 +7,14 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Date32Type, Float64Type, TimestampMicrosecondType};
-use arrow_array::{ArrayRef, Date32Array, Float64Array, Int64Array, RecordBatch, TimestampMicrosecondArray};
+use arrow_array::{
+    ArrayRef, Date32Array, Float64Array, Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray,
+};
 use chrono::NaiveTime;
 use ticklake_core::Rng;
 use ticklake_finance::{
-    Adjust, Asof, Change, Direction, OrderBook, Rules, Sessions, Side, WindowJoin, adjust, asof_join, dividend_factors,
-    split_factors, window_join,
+    Adjust, Asof, Change, Direction, OrderBook, Rules, Sessions, Side, WindowJoin, adjust, asof_join, changes,
+    dividend_factors, split_factors, window_join,
 };
 use ticklake_table::col;
 
@@ -285,9 +287,14 @@ fn books_keep_what_the_feed_says() {
         (best(&book, Side::Bid), best(&book, Side::Ask)),
         (vec![(10.0, 5.0, 0)], vec![(11.5, 3.0, 0), (12.0, 2.0, 0)])
     );
-    book.apply(&change(5, "clear", None, None, None, None)).unwrap();
-    assert_eq!(best(&book, Side::Bid).len(), 1, "its number was applied before");
-    assert!(book.apply(&change(6, "add", Some("B"), Some(1.0), Some(1.0), Some(1))).is_err());
+    let bad = change(6, "add", Some("B"), Some(1.0), Some(1.0), Some(1));
+    assert!(book.apply(&bad).is_err());
+    book.take(&bad);
+    assert_eq!((best(&book, Side::Bid).len(), book.unknown), (1, 1), "it is counted, and the book stays");
+    book.take(&change(1, "set", Some("B"), Some(9.0), Some(4.0), None));
+    assert_eq!(best(&book, Side::Bid).len(), 2, "the numbers of the feed started again");
+    book.take(&change(2, "clear", None, None, None, None));
+    assert_eq!((best(&book, Side::Bid).len(), book.unknown), (0, 0), "from here on the book is whole");
 
     let mut book = OrderBook::new(3);
     let feed = [
@@ -306,4 +313,25 @@ fn books_keep_what_the_feed_says() {
     assert_eq!(book.unknown, 1);
     let places: Vec<_> = book.state().iter().map(|row| row.3).collect();
     assert_eq!(places, [Some(2), Some(1)]);
+}
+
+#[test]
+fn changes_with_one_number_are_one_event() {
+    // The rows of an event come in any order, and the feed has sent one of them twice.
+    let rows = [("set", Some(10.0)), ("set", Some(9.0)), ("clear", None), ("set", Some(10.0)), ("set", Some(8.0))];
+    let columns: [(&str, ArrayRef); 7] = [
+        ("time", Arc::new(TimestampMicrosecondArray::from(vec![5; 5]))),
+        ("seq", Arc::new(Int64Array::from(vec![7; 5]))),
+        ("action", Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.0)))),
+        ("side", Arc::new(rows.iter().map(|row| row.1.map(|_| "B")).collect::<StringArray>())),
+        ("price", Arc::new(rows.iter().map(|row| row.1).collect::<Float64Array>())),
+        ("size", Arc::new(rows.iter().map(|row| row.1).collect::<Float64Array>())),
+        ("order_id", Arc::new(rows.iter().map(|_| None::<i64>).collect::<Int64Array>())),
+    ];
+    let found = changes(&[RecordBatch::try_from_iter(columns).unwrap()]).unwrap();
+    assert_eq!(found.len(), 4);
+    let mut book = OrderBook::new(2);
+    found.iter().for_each(|change| book.take(change));
+    let prices: Vec<f64> = book.side(Side::Bid).iter().map(|level| level.price).collect();
+    assert_eq!((prices, book.unknown), (vec![10.0, 9.0, 8.0], 0));
 }

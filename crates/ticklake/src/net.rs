@@ -182,11 +182,17 @@ async fn answer(
     if !is_same(&hello.secret, secret) {
         return Err(Error::Unavailable("a stranger".into()));
     }
+    let stranger = hello.refusal();
     let (frames, queue) = mpsc::channel::<Outgoing>(256);
     let writer = tokio::spawn(write_frames(write, queue));
     let mut work = tokio::task::JoinSet::new();
     while let Ok(frame) = read_frame(&mut read, MOST_BYTES).await {
         while work.try_join_next().is_some() {}
+        if let Some(why) = &stranger {
+            let (head, body) = wire::write_reply(Err(Error::invalid(why.clone())))?;
+            let _ = frames.send(Outgoing { id: frame.id, head, body }).await;
+            break;
+        }
         let request = wire::read_request(&frame.head, frame.body);
         if is_full && !request.as_ref().is_ok_and(is_of_the_cluster) {
             let why =
@@ -346,7 +352,7 @@ impl TcpNetwork {
         let (read, write) = tokio::io::split(stream);
         let (frames, queue) = mpsc::channel(256);
         let waiting: Waiting = Arc::new(Mutex::new(Some(HashMap::new())));
-        let hello = wire::Hello { secret: secret.into(), identity: self.identity.clone() };
+        let hello = wire::Hello::new(secret, self.identity.clone());
         let head = serde_json::to_vec(&hello).map_err(broken)?;
         let end = |waiting: &Waiting| drop(waiting.lock().unwrap_or_else(PoisonError::into_inner).take());
         let own = waiting.clone();

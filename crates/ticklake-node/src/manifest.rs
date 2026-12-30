@@ -63,7 +63,6 @@ pub struct Segment {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub table: String,
     pub node: NodeId,

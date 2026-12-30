@@ -179,7 +179,8 @@ the whole identity, so a cluster is one range. Nodes own ranges.
 can be seen, so a reader that knows only the key finds its cluster there. The list is never shortened. A bulk write reads only the part
 of the list that can have its series, such as that of one index, so other keys do not slow it down. A node knows the whole list, and reads
 only the files that are new. The small files of the list are
-joined when there are 32.
+joined when there are 32. **Each live batch with a new key waits for a commit to the list**, so a thousand new keys in one batch cost
+as much as one, and a thousand batches with one new key each cost a thousand times that.
 
 **Partitions** are Iceberg's: `partition_by` takes any columns as they are (`identity`), or their `bucket`, `truncate`, `year`,
 `month`, `day` or `hour`. By default the day of `time`. Partitions have no manifests of their own: each commit writes one manifest
@@ -250,7 +251,10 @@ commit was faster, it starts again on that one: up to 100 times, waiting 5 to 25
 
 * **Once.** Each change has an id in its snapshot. If the answer to a commit is lost, the retry finds its id and does nothing.
 * **Watermarks.** Each snapshot says how far it has the rows of every life of every node. They never go back. Those of a life go
-  a day after its manifest (section 21), or each start of a node would make every snapshot larger.
+  a day after its manifest (section 21), or each start of a node would make every snapshot larger. Other engines do not write
+  them, so those of the last commit of ours count. The property `ticklake.live` says which one that is, and it does not expire
+  before the next one. If another engine removes that snapshot, reads and commits fail with an error: nobody could say which live
+  rows the table has.
 * **Terms.** Commits of the scheduler carry its term. One that was replaced and wakes up is refused.
 * **Replace** removes the partitions that the new files are in. If somebody writes to them meanwhile, the replace fails and
   changes nothing, so a new file is never dropped: call it again. It is refused while files of an older kind of partition may
@@ -591,8 +595,13 @@ Level 2 has the size at each price, and level 3 every order.
 
 A book at a time is the last snapshot before it, and the changes since. The scheduler makes snapshots every hour, 5 minutes behind
 the present. **A change that is later than those 5 minutes is missing from later books until `rebuild_book`.** Changes with the
-same number of the feed count once. Changes of orders that the book does not know are counted in `unknown`: there is a gap in
-the feed.
+same time and number are one event, such as a message with several levels: a `clear` among them comes first, and equal rows count
+once. An event has at most one row for each price or order, because nothing says which of two comes first. The numbers may start again, such as every day, as long as time goes on.
+
+A change that cannot be applied is counted in `unknown`, and the book goes on without it: an order that the book does not have,
+or a row without its price. It means a gap in the feed. Snapshots keep the count, and a `clear` sets it back to 0. **A gap
+in a book of level 2 cannot be seen**, because every level stands for itself. Snapshot tables of 0.1.0 have no column for the count,
+so there it starts again with each snapshot. A key without any changes is `NotFound`, and not an empty book.
 
 ## 18. Finance functions
 
@@ -633,6 +642,11 @@ everybody, and somebody must be admin: the nodes are. Nodes learn changes within
 store itself: use the policies of the bucket for that.
 
 The gateway and the SQL server need a token as soon as they listen beyond this machine.
+
+**Versions.** A client begins with the version of the messages that it speaks, and with the oldest one that it still can. A node
+that cannot work with it says so, instead of failing on a message that it does not understand. 0.1.0 says nothing, and is let
+in. Manifests of nodes may have fields that a later version adds. Other documents on the store are strict still: a new field there needs
+all nodes to be updated first.
 
 ## 21. Maintenance
 

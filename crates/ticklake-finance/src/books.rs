@@ -5,7 +5,7 @@
 //! | column | content |
 //! |---|---|
 //! | the key, `time` | the series, and the time of the event |
-//! | `seq` | the feed's number of the change. It orders those of one time, and one that comes twice counts once |
+//! | `seq` | the feed's number of the change. It orders those of one time, and may start again, such as every day |
 //! | `action` | see below |
 //! | `side` | `B` (bids) or `A` (asks) |
 //! | `price`, `size`, `order_id` | what the action needs |
@@ -14,10 +14,14 @@
 //! 3 (single orders) it is `add`, `modify` (an order keeps its place unless its price changes or it grows), `cancel`
 //! (by `size`, or all of it) or `execute` (by `size`). `clear` empties both kinds.
 //!
+//! Changes with one time and one number are one event, such as a message with several levels. A `clear` among them comes
+//! first, so a whole book can be one event. Equal rows of an event count once: a feed may repeat what it has sent. Nothing
+//! else says in which order they are, so an event has one row for each price or order: `modify`, not `cancel` and `add`.
+//!
 //! `lake.book_snapshots` has the whole book now and then. It only bounds how many changes a read goes through.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -102,6 +106,7 @@ pub fn book_tables(key: &[(String, PrimitiveType)], cluster_by: &[String]) -> Re
         ("size", Double, false),
         ("order_id", Long, false),
         ("seq", Long, true),
+        ("unknown", Long, false),
     ];
     Ok([make(&deltas, Transform::Day)?, make(&snapshots, Transform::Month)?])
 }
@@ -187,7 +192,8 @@ pub struct OrderBook {
     levels: [BTreeMap<Price, f64>; 2],
     orders: HashMap<i64, Order>,
     next_place: u64,
-    /// Changes of orders that the book does not have. They mean a gap in the feed or in the stored rows.
+    /// Changes since the last `clear` that could not be applied: of orders that the book does not have, or without what they
+    /// need. They mean a gap in the feed or in the stored rows, so the book may be wrong. Snapshots keep it.
     pub unknown: u64,
     /// The number of the last change.
     pub seq: Option<i64>,
@@ -198,16 +204,22 @@ impl OrderBook {
         Self { level, ..Self::default() }
     }
 
-    /// Apply a change, unless its number is not above the last one: then it was applied before.
-    pub fn apply(&mut self, change: &Change) -> Result<()> {
-        if self.seq.is_some_and(|last| change.seq <= last) {
-            return Ok(());
+    /// Apply a change, or count it as unknown if that is not possible: one bad row must not stop all books.
+    pub fn take(&mut self, change: &Change) {
+        if self.apply(change).is_err() {
+            self.unknown += 1;
+            self.seq = Some(change.seq);
         }
+    }
+
+    /// Apply the next change. After an error the book is as it was.
+    pub fn apply(&mut self, change: &Change) -> Result<()> {
         let need = || Error::invalid(format!("a change without what it needs: {change:?}"));
         match (self.level, change.action.as_str()) {
             (_, "clear") => {
                 self.levels = Default::default();
                 self.orders.clear();
+                self.unknown = 0;
             }
             (2, "set") => {
                 let side = Side::of(change.side.as_deref().ok_or_else(need)?)?;
@@ -304,9 +316,12 @@ impl OrderBook {
         let (orders, seqs, ranks) = (integers(rows, "order_id")?, integers(rows, "seq")?, integers(rows, "rank")?);
         let mut order: Vec<usize> = (0..rows.num_rows()).collect();
         order.sort_by_key(|&row| ranks[row]);
+        // Books of older versions do not have it.
+        let unknown = rows.column_by_name("unknown").map(|_| integers(rows, "unknown")).transpose()?;
         let mut book = Self::new(level);
         for row in order {
             book.seq = seqs[row];
+            book.unknown = unknown.as_ref().and_then(|unknown| unknown[row]).unwrap_or(0) as u64;
             let (Some(side), Some(price), Some(size)) = (&sides[row], prices[row], sizes[row]) else { continue };
             if side.is_empty() {
                 continue;
@@ -360,8 +375,33 @@ pub fn changes(rows: &[RecordBatch]) -> Result<Vec<Change>> {
             });
         }
     }
-    all.sort_by_key(|change| (change.time, change.seq));
+    all.sort_by_key(|change| (change.time, change.seq, rank(&change.action)));
+    let mut seen = HashSet::new();
+    let mut event = None;
+    let is_new: Vec<bool> = all
+        .iter()
+        .map(|change| {
+            if event.replace((change.time, change.seq)) != Some((change.time, change.seq)) {
+                seen.clear();
+            }
+            let (price, size) = (change.price.map(f64::to_bits), change.size.map(f64::to_bits));
+            seen.insert((change.action.as_str(), change.side.as_deref(), price, size, change.order_id))
+        })
+        .collect();
+    let mut is_new = is_new.into_iter();
+    all.retain(|_| is_new.next().unwrap_or(true));
     Ok(all)
+}
+
+/// The order of actions within one event.
+fn rank(action: &str) -> u8 {
+    match action {
+        "clear" => 0,
+        "add" | "set" => 1,
+        "modify" => 2,
+        "execute" => 3,
+        _ => 4,
+    }
 }
 
 /// The month in UTC that has a time, in microseconds.
@@ -383,7 +423,7 @@ pub fn snapshot_rows(
 ) -> Result<RecordBatch> {
     let mut picks = Vec::new();
     let (mut ranks, mut sides, mut prices) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut sizes, mut orders, mut seqs) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut sizes, mut orders, mut seqs, mut unknown) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (at, (_, _, book)) in books.iter().enumerate() {
         for (rank, (side, price, size, order)) in book.state().into_iter().enumerate() {
             picks.push(at);
@@ -393,6 +433,7 @@ pub fn snapshot_rows(
             sizes.push(size);
             orders.push(order);
             seqs.push(book.seq.unwrap_or(-1));
+            unknown.push(book.unknown as i64);
         }
     }
     let mut columns: Vec<(String, ArrayRef)> = Vec::new();
@@ -412,5 +453,6 @@ pub fn snapshot_rows(
     columns.push(("size".into(), Arc::new(Float64Array::from(sizes))));
     columns.push(("order_id".into(), Arc::new(Int64Array::from(orders))));
     columns.push(("seq".into(), Arc::new(Int64Array::from(seqs))));
+    columns.push(("unknown".into(), Arc::new(Int64Array::from(unknown))));
     RecordBatch::try_from_iter(columns).map_err(arrow)
 }

@@ -5,6 +5,7 @@
 """Build the offline documentation bundle after cargo doc. See website/README.md."""
 
 import ast
+import copy
 import html
 import json
 import re
@@ -224,8 +225,21 @@ Use `leases` or `commits` in place of `cluster` to isolate those protocols. See 
     )
 
 
-def python_items(tree, prefix):
+def of_lake(item, tree):
+    """`read = _of_table(Lake.read)`, as the method that it makes."""
+    if not (isinstance(item, ast.Assign) and ast.unparse(item.value).startswith("_of_table(")):
+        return item
+    lake = next(c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "Lake")
+    name = item.value.args[0].attr
+    method = copy.deepcopy(next(f for f in lake.body if getattr(f, "name", "") == name))
+    del method.args.args[1]
+    return method
+
+
+def python_items(tree, prefix, module=None):
+    module = module or tree
     for item in tree.body:
+        item = of_lake(item, module)
         if not isinstance(item, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         if item.name.startswith("_") and item.name not in (
@@ -237,7 +251,7 @@ def python_items(tree, prefix):
         name = prefix + item.name
         signature = name
         if isinstance(item, ast.ClassDef):
-            python_items(item, name + ".")
+            python_items(item, name + ".", module)
             fields = [ast.unparse(f) for f in item.body if isinstance(f, ast.AnnAssign)]
             if fields:
                 signature += "(\n    " + ",\n    ".join(fields) + "\n)"

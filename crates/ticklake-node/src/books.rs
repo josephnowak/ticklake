@@ -103,7 +103,7 @@ impl Client {
     }
 
     /// The book of one series at some times, in order, with every change up to each, live ones included. `lookup` gives
-    /// the key.
+    /// the key. A key that has no changes at all is `NotFound`: an empty book would hide a wrong name.
     pub async fn books_at(&self, name: &str, lookup: &Lookup, times: &[i64]) -> Result<Vec<OrderBook>> {
         let spec = self.book_spec(name).await?;
         let (Some(&first), Some(&last)) = (times.first(), times.last()) else { return Ok(Vec::new()) };
@@ -115,13 +115,16 @@ impl Client {
         if stored.len() > 1 || changes.len() > 1 {
             return Err(Error::invalid("a book is of one series: give its whole key"));
         }
+        if stored.is_empty() && changes.is_empty() && self.last(&spec.deltas(), lookup).await?.num_rows() == 0 {
+            return Err(Error::NotFound(format!("{name} has no changes of this key")));
+        }
         let mut book = stored.into_values().next().unwrap_or_else(|| OrderBook::new(spec.level));
         let mut waiting =
             changes.into_values().next().map_or_else(Vec::new, |(_, changes)| changes).into_iter().peekable();
         let mut found = Vec::with_capacity(times.len());
         for &time in times {
             while let Some(change) = waiting.next_if(|change| change.time <= time) {
-                book.apply(&change)?;
+                book.take(&change);
             }
             found.push(book.clone());
         }
@@ -224,9 +227,9 @@ impl Client {
                     break;
                 }
                 while let Some(change) = own.next_if(|change| change.time <= time) {
-                    book.apply(&change)?;
+                    book.take(&change);
                 }
-                if time < day || !book.is_empty() {
+                if time < day || !book.is_empty() || book.unknown > 0 {
                     let at: ArrayRef = Arc::new(TimestampMicrosecondArray::from(vec![time]));
                     let rows = snapshot_rows(&[(&row, 0, &book)], &key, at)?;
                     work += rows.num_rows();

@@ -112,10 +112,17 @@ trades = pa.schema(
         ("size", pa.float64()),
     ]
 )
-lake.create_table("market.trades", trades, key="option_id", cluster_by="underlying", time="time")
+table = lake.create_table("market.trades", trades, key="option_id", cluster_by="underlying", time="time")
 
 assert lake.tables() == ["market.trades"]
-assert lake.schema("market.trades").names == trades.names
+assert table.schema.names == trades.names
+```
+
+`lake.table("market.trades")` gives a table that exists. What `Lake` does with the name of a table, a `Table` does without it, so
+these two are the same, and this guide uses the first:
+
+```python
+assert lake.read("market.trades").num_rows == lake.table("market.trades").read().num_rows == 0
 ```
 
 * `key` says what a row is about, such as an option with an identifier of its own. It can be several columns, of integers or text:
@@ -346,6 +353,9 @@ with lake.producer("market.trades", "opra-feed", ahead=10_000) as feed:
 ```
 
 An error may then be about rows of an earlier call.
+
+**Send many new keys together.** A batch with keys that the table has never seen waits until they are in its list of series, which is a
+commit on the store. One batch with all options of the day costs one commit, and a batch for each of them costs thousands.
 
 **One producer owns a key.** Two feeds of the same data cannot both store it:
 
@@ -688,6 +698,10 @@ book = lake.book("market.book", start + timedelta(seconds=1), where={"symbol": "
 assert book.bids.tolist() == [[10.0, 5.0, 0.0]] and book.asks[0][0] == 10.5
 ```
 
+Rows with the same `time` and `seq` are one event, such as a message with several levels. A whole book is one, too: a `clear`, and
+all of its levels. Two changes of one price or order need two numbers. If changes could not be applied, `book.complete` is false, and the book may be wrong. A gap in a book of level 2
+cannot be seen. A key that has no changes is `NotFound`.
+
 A live feed writes the changes with a producer on `market.book_deltas`. Nodes store whole books every so often, so that a
 read goes through few changes.
 
@@ -787,7 +801,7 @@ All of them are `ticklake.TicklakeError`.
 | Error | What it means | What to do |
 |---|---|---|
 | `InvalidRequest` | it can never work: a wrong column, type or setting | fix the call |
-| `NotFound`, `AlreadyExists` | a table | |
+| `NotFound`, `AlreadyExists` | a table, or the key of an order book | |
 | `Unavailable` | nodes are changing or do not answer, and the patience is over | try again. A producer still has its rows: **do not write them again** |
 | `Claimed` | another producer owns a key | find out why there are two, or use `take_over` |
 | `Forbidden` | this identity may not do that | `ticklake grant` |
@@ -806,4 +820,5 @@ All of them are `ticklake.TicklakeError`.
 | get every row exactly once into another system | `subscribe(durable=True)` |
 | run a backtest over dates and keys | `read_matrix`, or `iter_matrix` if it does not fit in memory |
 | read the same data several times | `pin` |
+| read a table as it was | `lake.table(...).at(time)` |
 | divide a read among machines | `pin(...).split`, `read_chunk` |

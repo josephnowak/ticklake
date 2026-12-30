@@ -2,13 +2,16 @@
 
     import ticklake
     lake = ticklake.connect("file:///data/lake")          # or s3://bucket/prefix
-    lake.create_table("market.trades", schema, key="option_id", cluster_by="underlying", time="time")
-    lake.write("market.trades", table)                    # history, straight into Iceberg
-    lake.read("market.trades", where={"option_id": 42}, start="2026-01-01")
+    trades = lake.create_table("market.trades", schema, key="option_id", cluster_by="underlying", time="time")
+    trades.write(table)                                   # history, straight into Iceberg
+    trades.read(where={"option_id": 42}, start="2026-01-01")
 
     node = lake.serve("node-1")                           # or `ticklake node` on each machine
-    with lake.producer("market.trades", "feed") as feed:  # live rows
+    with trades.producer("feed") as feed:                 # live rows
         feed.write(ticks)
+
+`lake.table("market.trades")` gives a table that exists. Everything that a `Table` does, `Lake` does with its name:
+`lake.read("market.trades", ...)`.
 
 Tables go in and out as Arrow, and anything that gives Arrow is accepted: pyarrow, Polars, pandas, or a
 dictionary of columns. `read_matrix` and `iter_matrix` give NumPy arrays, with a row for each time and a column for each key.
@@ -23,9 +26,10 @@ import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from functools import partial
+from functools import partial, wraps
+from inspect import signature
 from types import EllipsisType
-from typing import Any, Self
+from typing import Any, Concatenate, ParamSpec, Self, TypeVar
 
 import numpy as np
 import pyarrow as pa
@@ -65,6 +69,7 @@ __all__ = [
     "Partition",
     "Snapshot",
     "Table",
+    "TableInfo",
     "TicklakeError",
     "Unavailable",
     "aggregate",
@@ -202,7 +207,7 @@ def _encode_measures(measures: Mapping[str, Aggregate]) -> str:
 
 
 @dataclass(frozen=True)
-class Table:
+class TableInfo:
     """What a table was made with. `Lake.describe` tells it."""
 
     name: str
@@ -398,7 +403,14 @@ class Book:
     seq: int | None
     """The number of the last change."""
     unknown: int
-    """Changes of orders that the book did not have: there is a gap in the feed."""
+    """Changes since the last `clear` that could not be applied: of orders that the book did not have, or without what they
+    need."""
+
+    @property
+    def complete(self) -> bool:
+        """Whether all changes could be applied. If not, there is a gap in the feed, and the book may be wrong. A gap in a book
+        of level 2 cannot be seen."""
+        return self.unknown == 0
 
 
 class Lake:
@@ -411,6 +423,7 @@ class Lake:
         self._cached = cache_bytes > 0 or cache_dir is not None
         self._core = _Lake(url, cache_bytes, None if cache_dir is None else (cache_dir, cache_dir_bytes))
         self._known: dict[str, _Table] = {}
+        self._nodes: list[Node] = []
 
     def __repr__(self) -> str:
         return f"Lake({self.url!r})"
@@ -443,8 +456,8 @@ class Lake:
         keep_commits_bytes: int | str | None = None,
         claim_idle: timedelta | None = timedelta(hours=8),
         units: Mapping[str, int] | None = None,
-    ) -> None:
-        """Create `namespace.table`.
+    ) -> Table:
+        """Create `namespace.table`, and return it.
 
         * `key` is the column, or the columns, that say what a row is about, and `cluster_by` keeps related keys together: an
           option and its underlying.
@@ -481,11 +494,17 @@ class Lake:
             "units": dict(units or {}),
         }
         self._core.create_table(name, schema, json.dumps(definition))
+        return Table(self, name)
+
+    def table(self, name: str) -> Table:
+        """A table that exists. If it does not, this is `NotFound`."""
+        self._table(name)
+        return Table(self, name)
 
     def tables(self) -> list[str]:
         return self._core.tables()
 
-    def describe(self, name: str) -> Table:
+    def describe(self, name: str) -> TableInfo:
         """What a table was made with: its columns, key, partitions and the rest."""
         found = json.loads(self._core.definition(name))
         partition_by, chosen = _partitions_of(found)
@@ -504,7 +523,7 @@ class Lake:
             "keep_commits_bytes",
             "units",
         )
-        return Table(
+        return TableInfo(
             name=name,
             schema=self.schema(name),
             key=tuple(found["key"]),
@@ -794,8 +813,8 @@ class Lake:
         batch = self._core.aggregate(table, known.selection(where, start, end), bars._encode(known))
         return pa.Table.from_batches([batch])
 
-    def create_bars(self, table: str, name: str, bars: Bars) -> None:
-        """Create a table that keeps the bars of another. Nodes keep it up to date, or `update_bars` does.
+    def create_bars(self, table: str, name: str, bars: Bars) -> Table:
+        """Create a table that keeps the bars of another, and return it. Nodes keep it up to date, or `update_bars` does.
 
         Functions of `ticklake.aggregate` are in this process and not in the table. The nodes cannot fold such bars row by row: the
         scheduler computes them from all their rows, and only if its process has the functions too. You get a warning."""
@@ -806,6 +825,7 @@ class Lake:
                 stacklevel=2,
             )
         self._core.create_bars(table, name, bars._encode(self._table(table)))
+        return Table(self, name)
 
     def update_bars(self, name: str) -> bool:
         """Bring a table of bars up to date with its source. Returns whether there was anything new."""
@@ -849,7 +869,8 @@ class Lake:
         self._core.create_book(name, columns, _list(cluster_by), level, _span(every, "us"), _span(lateness, "us"))
 
     def book(self, name: str, at: Time | Sequence[Time], *, where: Mapping[str, Any]) -> Any:
-        """The book of one key at a time, or at several, with all changes up to then, live ones included."""
+        """The book of one key at a time, or at several, with all changes up to then, live ones included. A key that has no
+        changes at all is `NotFound`."""
         many = isinstance(at, (list, tuple, np.ndarray))
         times = [_whole_time(time, "us") for time in (at if many else [at])]
         known = self._table(f"{name}_deltas")
@@ -980,7 +1001,11 @@ class Lake:
         every = (flush_every, promote_every, maintain_every, delete_after)
         limits = (memory_bytes, open_files)
         directory = None if isinstance(log, bool) else log
-        return Node(self._core.serve(name, bind, advertise, directory, log is not False, limits, every, encrypt))
+        node = Node(self._core.serve(name, bind, advertise, directory, log is not False, limits, every, encrypt))
+        # It works for as long as the lake is here, also if nobody keeps what this returns.
+        self._nodes.append(node)
+        node._owner = self._nodes
+        return node
 
     def nodes(self) -> list[dict[str, Any]]:
         """Each node, whether it answers, and what of its own work does not succeed at the moment."""
@@ -1268,10 +1293,15 @@ class Server:
 
 
 class Node:
-    """A node in this process."""
+    """A node in this process. It works until `stop` or `leave`, or until its `Lake` is gone."""
 
     def __init__(self, core: Any) -> None:
         self._core = core
+        self._owner: list[Node] = []
+
+    def _forget(self) -> None:
+        if self in self._owner:
+            self._owner.remove(self)
 
     @property
     def address(self) -> str | None:
@@ -1280,13 +1310,83 @@ class Node:
     def stop(self) -> None:
         """Publish everything and stop. The node keeps its keys for its next start."""
         self._core.stop(False)
+        self._forget()
 
     def leave(self) -> None:
         """Give the keys to the other nodes, and stop."""
         self._core.stop(True)
+        self._forget()
 
     def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_: object) -> None:
         self.stop()
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _of_table(method: Callable[Concatenate[Lake, str, _P], _R]) -> Callable[Concatenate[Table, _P], _R]:
+    """The same method, of a table instead of a lake and a name."""
+
+    @wraps(method)
+    def call(self: Table, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        return method(self.lake, self.name, *args, **kwargs)
+
+    whole = signature(method)
+    own, _, *rest = whole.parameters.values()
+    call.__signature__ = whole.replace(parameters=[own, *rest])  # type: ignore[attr-defined]
+    del call.__wrapped__  # type: ignore[attr-defined]
+    return call
+
+
+class Table:
+    """A table of a lake: `lake.table("market.trades")`. Each method is that of `Lake` with the same name."""
+
+    def __init__(self, lake: Lake, name: str) -> None:
+        self.lake = lake
+        self.name = name
+
+    def __repr__(self) -> str:
+        return f"Table({self.name!r}, {self.lake!r})"
+
+    @property
+    def schema(self) -> pa.Schema:
+        return self.lake.schema(self.name)
+
+    def at(self, as_of: Time) -> Snapshot:
+        """The table as it was then, for reads that all see the same. `pin()` is the one of now, with the live rows."""
+        return self.lake.pin(self.name, as_of=as_of)
+
+    def drop(self, *, delete_files: bool = False) -> None:
+        """See `Lake.drop_table`."""
+        self.lake.drop_table(self.name, delete_files=delete_files)
+
+    describe = _of_table(Lake.describe)
+    set_retention = _of_table(Lake.set_retention)
+    promote = _of_table(Lake.promote)
+    maintain = _of_table(Lake.maintain)
+
+    write = _of_table(Lake.write)
+    write_matrix = _of_table(Lake.write_matrix)
+    stage = _of_table(Lake.stage)
+    publish = _of_table(Lake.publish)
+
+    read = _of_table(Lake.read)
+    read_matrix = _of_table(Lake.read_matrix)
+    iter_matrix = _of_table(Lake.iter_matrix)
+    last = _of_table(Lake.last)
+    recent = _of_table(Lake.recent)
+    read_known = _of_table(Lake.read_known)
+    scan = _of_table(Lake.scan)
+    pin = _of_table(Lake.pin)
+    replay = _of_table(Lake.replay)
+    aggregate = _of_table(Lake.aggregate)
+    create_bars = _of_table(Lake.create_bars)
+
+    producer = _of_table(Lake.producer)
+    retire = _of_table(Lake.retire)
+    subscribe = _of_table(Lake.subscribe)
+    mirror = _of_table(Lake.mirror)

@@ -280,6 +280,8 @@ fn canonical(value: &mut Value, location: &str, ids: &HashMap<i64, String>) {
                     "timestamp-ms" | "last-updated-ms" => *value = json!("<time>"),
                     "table-uuid" => *value = json!("<uuid>"),
                     "manifest-list" => *value = json!("<manifest-list>"),
+                    // The reference does not have it. It is a number in a text.
+                    "properties" => drop(value.as_object_mut().map(|all| all.remove("ticklake.live"))),
                     "ticklake.commit-id" => *value = json!("<commit-id>"),
                     "snapshot-id" | "parent-snapshot-id" | "current-snapshot-id" => {
                         if let Some(name) = value.as_i64().and_then(|id| ids.get(&id)) {

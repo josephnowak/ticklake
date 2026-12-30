@@ -26,13 +26,7 @@ pub struct Producer(pub Mutex<ticklake::node::Producer>);
 impl Producer {
     fn write(&self, py: Python<'_>, data: PyArrowType<ArrowArrayStreamReader>) -> PyResult<()> {
         let batches = data.0.collect::<Result<Vec<_>, _>>().map_err(wrong)?;
-        wait(py, async {
-            let mut producer = self.0.lock().await;
-            for batch in &batches {
-                producer.write(batch).await?;
-            }
-            Ok(())
-        })
+        wait(py, async { self.0.lock().await.write_all(&batches).await })
     }
 
     fn receive(&self, py: Python<'_>) -> PyResult<()> {
