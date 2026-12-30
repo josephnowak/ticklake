@@ -80,7 +80,7 @@ different sets of columns. A reader placed the retained columns back into the fu
 values and the original instrument order.
 
 For example, an index with 500 constituents on each date used about 1,100 distinct instruments per partition
-as membership changed. Its weights could skip most of the 34,000 instruments in the wider universe.
+as membership changed. Its weights could skip most of the 34,000 instruments in the dataset.
 This reduces work when loading weights for portfolio risk calculations. Keeping the dates aligned also lets
 a backtest compare weights with returns without pivoting individual observations into a matrix.
 
@@ -99,7 +99,7 @@ disk. The results are medians of three runs. Lower is better for every measure.
 | Peak memory during reads, 4 threads | 2,207 MB | 2,384 MB |
 
 The prototype used Parquet files, but reconstructing each matrix required custom rules for sharing axes
-across files and mapping each field group back to the full universe. Other readers would need those rules too.
+across files and mapping each field group back to the full list of instruments. Other readers would need those rules too.
 Writes and sparse reads improved, but reading all 11 fields saved only 3.5 seconds and used more memory.
 Empty columns already compress well in Parquet, so storage fell by just 0.16 GB. For now we prefer the
 interoperability of ordinary Iceberg tables. The study did not measure the current Rust engine or S3 performance.

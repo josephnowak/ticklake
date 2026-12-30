@@ -393,8 +393,7 @@ strong {
   margin-right: 4px;
 }
 .block {
-  padding-top: 104px;
-  padding-bottom: 104px;
+  padding-block: clamp(68px, 6vw, 90px);
 }
 h2 {
   font-size: clamp(40px, 4.2vw, 64px);
@@ -439,8 +438,7 @@ article svg {
 article svg .accent {
   fill: #24553f;
 }
-#explore,
-#about {
+#explore {
   background: var(--panel);
 }
 .switch {
@@ -580,15 +578,17 @@ button:disabled {
   font: 500 14px var(--mono);
 }
 .track {
+  display: block;
   margin: 12px 0 24px;
   height: 12px;
   background: var(--panel);
 }
-.track div {
+.track span {
+  display: block;
   background: var(--mint);
   height: 100%;
 }
-#about p + p {
+#start p + p {
   margin-top: 16px;
 }
 .snippet {
@@ -909,4 +909,27 @@ footer .brand {
   footer .bar {
     padding-right: 56px;
   }
+}
+
+.packet {
+  vector-effect: non-scaling-stroke;
+  stroke: #b6ffda;
+  stroke-width: 3;
+  stroke-dasharray: 6 94;
+  stroke-dashoffset: 6;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .packet { animation: transmit 1.3s linear 3; }
+  .reverse .packet { animation-direction: reverse; animation-delay: 0.6s; }
+  .lane div { animation: arrive 0.45s ease-out both; }
+}
+@keyframes transmit {
+  to { stroke-dashoffset: -94; }
+}
+@keyframes arrive {
+  from { opacity: 0.2; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
 }
