@@ -136,7 +136,15 @@ impl SeriesTable {
         match catalog.create_table(&list, list_spec.create(list_schema)?).await {
             // Left by a crash before the table itself was created. If not, that one exists too.
             Err(Error::AlreadyExists(taken)) => {
-                if TableSpec::of(catalog.load(&list).await?.metadata())? != list_spec {
+                let there = match catalog.load(&list).await {
+                    Err(Error::NotFound(_)) => {
+                        return Err(Error::AlreadyExists(format!(
+                            "the files of a table {name} that was dropped: drop it again with its files to use the name"
+                        )));
+                    }
+                    there => there?,
+                };
+                if TableSpec::of(there.metadata())? != list_spec {
                     return Err(Error::AlreadyExists(taken));
                 }
             }

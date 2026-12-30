@@ -486,7 +486,7 @@ def test_a_table_is_deleted_with_its_files(tmp_path):
     lake.write("market.ticks", ticks(0, 10))
     lake.drop_table("market.ticks")
     assert files()
-    with pytest.raises(ticklake.AlreadyExists):
+    with pytest.raises(ticklake.AlreadyExists, match="that was dropped"):
         create()
     lake.drop_table("market.ticks", delete_files=True)
     assert not files()
