@@ -204,7 +204,8 @@ fn a_deleted_table_leaves_nothing() {
     // Which node dies, if any, and when: before the deletion, or so many milliseconds after it begins.
     let times = [None, Some(1), Some(20), Some(60), Some(200)];
     let deaths = ["a", "b"].into_iter().flat_map(|name| times.map(|at| Some((name, at))));
-    for death in [None].into_iter().chain(deaths) {
+    let cases = [None].into_iter().chain(deaths).flat_map(|death| [(death, true), (death, false)]);
+    for (death, at_once) in cases {
         Small::run(async |world| {
             let (client, _) = world.client().await;
             let mut nodes = Vec::new();
@@ -253,10 +254,10 @@ fn a_deleted_table_leaves_nothing() {
                 let store = world.machine("client").store;
                 store.list(prefix).await.unwrap().into_iter().map(|found| found.key).collect::<Vec<_>>()
             };
-            // Longer than a node waits before it publishes.
-            for _ in 0..2 {
-                assert_eq!(left("market/").await, [""; 0], "{death:?}");
-                assert_eq!(left("nodes/manifests/").await, [""; 0], "{death:?}");
+            // Another table can have the name at once, or after longer than a node waits before it publishes.
+            for _ in 0..if at_once { 0 } else { 2 } {
+                assert_eq!(left("market/").await, [""; 0], "{death:?} {at_once}");
+                assert_eq!(left("nodes/manifests/").await, [""; 0], "{death:?} {at_once}");
                 sleep(Duration::from_secs(40)).await;
             }
             // The old client goes on, and does not know the series of the new table.
@@ -264,18 +265,18 @@ fn a_deleted_table_leaves_nothing() {
             spec.split.keys = Some(20);
             client.create_table(TABLE, &spec, schema()).await.unwrap();
             let read = async |lookup: &Lookup| sorted(&client.read(TABLE, lookup).await.unwrap());
-            assert_eq!(read(&Lookup::default()).await, [0; 0], "{death:?}");
+            assert_eq!(read(&Lookup::default()).await, [0; 0], "{death:?} {at_once}");
             if let Some((name, _)) = death {
                 world.start(name).await;
             }
             let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
             feed.write(&rows(5000..5100)).await.unwrap();
-            assert_eq!(read(&Lookup::default()).await, (5000..5100).collect::<Vec<_>>(), "{death:?}");
+            assert_eq!(read(&Lookup::default()).await, (5000..5100).collect::<Vec<_>>(), "{death:?} {at_once}");
             feed.flush().await.unwrap();
             client.promote(TABLE).await.unwrap();
             sleep(Duration::from_secs(60)).await;
-            assert_eq!(read(&Lookup::default()).await, (5000..5100).collect::<Vec<_>>(), "{death:?}");
-            assert_eq!(client.unpromoted(TABLE).await.unwrap(), 0, "{death:?}");
+            assert_eq!(read(&Lookup::default()).await, (5000..5100).collect::<Vec<_>>(), "{death:?} {at_once}");
+            assert_eq!(client.unpromoted(TABLE).await.unwrap(), 0, "{death:?} {at_once}");
         });
     }
 }
