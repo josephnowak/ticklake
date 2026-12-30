@@ -140,7 +140,7 @@ impl Plan {
     /// `unique` says whether the table has unique rows.
     fn groups(&self, unique: bool) -> PyResult<Vec<Group>> {
         let group = |chunk: &Chunk| {
-            let merge = unique && chunk.files.len() + chunk.live.len() > 1;
+            let merge = unique && chunk.has_copies();
             Ok((self.0.paths(chunk).map_err(raise)?, out(chunk.live.clone()), merge))
         };
         self.0.chunks.iter().map(group).collect()
@@ -235,7 +235,7 @@ impl Pinned {
     }
 
     /// `ahead` has the rows that come again, and the batches that are read ahead.
-    fn scan_matrix(
+    fn iter_matrix(
         &self,
         py: Python<'_>,
         calendar: Vec<i64>,
@@ -248,7 +248,7 @@ impl Pinned {
         ahead: (usize, usize),
     ) -> PyResult<DenseBatches> {
         let scan = scan_of(calendar, by_day, fields, series, lives, rows, bytes, ahead)?;
-        Ok(DenseBatches(Mutex::new(wait(py, self.0.scan_matrix(scan))?)))
+        Ok(DenseBatches(Mutex::new(wait(py, self.0.iter_matrix(scan))?)))
     }
 
     /// Parts of a read as bytes, for `Lake.read_chunk` of any process.

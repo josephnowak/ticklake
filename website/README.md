@@ -57,7 +57,7 @@ The Latin font files and their licenses are in [fonts](fonts/).
 - [playground.js](playground.js) illustrates a fixed sample. [examples.js](examples.js) supplies
   complete Python and Rust programs. The language preference is shared with the documentation.
   Subscribe and Mirror start a node when run locally. Python Write and Query use the Polars extra.
-  Both Backtest examples use `scan_matrix` on the same calendar. SQL uses DataFusion and requires
+  Both Backtest examples use `read_matrix` on the same calendar. SQL uses DataFusion and requires
   the additional `ticklake-sql` crate in Rust.
 - [python.js](python.js) starts [Pyodide](https://pyodide.org/en/stable/usage/webworker.html)
   in a module worker only on Run. The first run downloads the pinned runtime from jsDelivr.

@@ -184,7 +184,7 @@ print(lake.sql("""${stmt}""").to_pylist())`;
       ],
       "guide-7": ["Lake.scan Lake.read Lake.pin", "Table::scan TableScan::collect Client::pin"],
       "guide-8": ["Lake.subscribe Subscription", "TableScan::subscribe Subscription"],
-      "guide-9": ["Lake.scan_matrix Batch", "Table::scan_matrix MatrixScan Batch"],
+      "guide-9": ["Lake.read_matrix Lake.iter_matrix Batch", "Table::read_matrix Table::iter_matrix MatrixRead"],
       "guide-10": ["Bars Bars.ohlcv col", "Bars TableScan::aggregate"],
       "guide-11": ["Book", "finance::OrderBook"],
       "guide-12": ["finance.asof_join finance.SessionCalendar", "finance::asof_join finance::Sessions"],

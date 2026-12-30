@@ -101,6 +101,14 @@ fn group(mut items: Vec<Item>, meet: impl Fn(&Item, &Item) -> bool) -> Vec<Vec<I
     groups.into_values().collect()
 }
 
+impl Chunk {
+    /// Whether a series and time can be in it more than once. A file has each only once, if the table has unique rows, but
+    /// live rows are as they came.
+    pub fn has_copies(&self) -> bool {
+        self.files.len() > 1 || !self.live.is_empty()
+    }
+}
+
 impl SeriesTable {
     /// Together a read of a table that was loaded before into chunks of about `rows` rows.
     pub async fn split(
@@ -238,7 +246,7 @@ impl SeriesTable {
             let mut lookup = chunk.selection.lookup(&spec, table.metadata().current_schema())?;
             lookup.columns = chunk.columns.clone();
             let files = chunk.files.iter().map(|file| file.open(&table)).collect::<Result<Vec<_>>>()?;
-            if spec.unique && files.len() + chunk.live.len() > 1 {
+            if spec.unique && chunk.has_copies() {
                 let rows = Self::gather(&table, &spec, lookup, None, files, chunk.live).await?;
                 return Ok(stream::iter(rows.into_iter().map(Ok)).boxed());
             }

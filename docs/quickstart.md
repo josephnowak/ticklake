@@ -70,11 +70,7 @@ Choose the order of the columns explicitly. The first column below is instrument
 ```python
 calendar = np.array(days, dtype="datetime64[D]")
 instruments = [10, 20]
-prices = next(
-    lake.scan_matrix(
-        table, calendar, series=instruments, fields=["close"], batch_size=len(days)
-    )
-)
+prices = lake.read_matrix(table, calendar, keys=instruments, fields=["close"])
 np.testing.assert_array_equal(prices["close"], [[100, 50], [102, 49], [101, 52]])
 ```
 
@@ -90,8 +86,8 @@ Read two new dates per batch. With `overlap=1` the next batch includes the previ
 
 ```python
 changes = []
-for batch in lake.scan_matrix(
-    table, calendar, series=instruments, fields=["close"], batch_size=2, overlap=1
+for batch in lake.iter_matrix(
+    table, calendar, keys=instruments, fields=["close"], batch_rows=2, overlap=1
 ):
     changes.extend(np.diff(batch["close"], axis=0).tolist())
 

@@ -48,7 +48,7 @@ first table is likely such a case, as the same read of a table with one index to
 Would another file format read a matrix faster? One index, whose files are *semi-dense*: a row for every day of the year for each
 security that has any weight in it. So the place of a value can be computed, without decoding the keys and days of all rows.
 
-* **Parquet, ordinary**: `scan_matrix`, which decodes them.
+* **Parquet, ordinary**: `iter_matrix`, which decodes them.
 * **Parquet, semi-dense**: a reader that computes the places.
 * **Vortex**: the same rows and the same way to read them, in one Vortex file for each year. It has no snapshots, so its times lack
   what Ticklake needs to open a table and to find its files.

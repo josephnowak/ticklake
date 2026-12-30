@@ -39,7 +39,7 @@ use crate::bars::Bars;
 use crate::encode::{batch, cores};
 use crate::grid::{Input, numbers_of, time_at, time_of};
 use crate::matrix::{self, Codec, Matrix, time_datum};
-use crate::scan::{Batches, Calendar, Life, MatrixScan, Plan};
+use crate::scan::{Batches, Calendar, Life, MatrixRead, Plan};
 use crate::spec::{column, missing};
 use crate::tail::{Data, FileRef, Piece, Selection, Tail, read_files};
 use crate::write::{Seen, arrow, arrow_schema, conform, last_of, newest, stamp, write_as};
@@ -55,6 +55,9 @@ const LARGE_ROWS: u64 = 100_000;
 const FEW_VALUES: usize = 64;
 /// Writes between two looks at the size of partitions, after the first ones.
 const TUNE_EVERY: usize = 64;
+/// Answers of the list that are kept, and how many series each may have.
+const ANSWERS: usize = 16;
+const LARGE_ANSWER: usize = 1000;
 
 /// The series that this process knows to be listed.
 #[derive(Debug, Default)]
@@ -63,6 +66,8 @@ struct Known {
     list: Option<u128>,
     /// The snapshot of the list that was read last.
     snapshot: Option<i64>,
+    /// The files of that snapshot. As long as they are all still there, only the others have something new.
+    files: BTreeSet<String>,
     /// Each series, and the producer that writes it live, if there is one. Series are never taken out of the
     /// list, and only a `Claim` changes the producer.
     series: HashMap<SeriesKey, Option<Arc<str>>>,
@@ -83,6 +88,14 @@ const PRODUCER: &str = "_producer";
 /// What it says of a key that was taken from its producer.
 const NOBODY: &str = "";
 
+/// The series that a snapshot of the list has for some values.
+#[derive(Debug)]
+struct Answer {
+    snapshot: i64,
+    asked: Vec<(String, Vec<Datum>)>,
+    series: HashSet<SeriesKey>,
+}
+
 /// Keep it between writes: it remembers the series that are listed.
 #[derive(Debug)]
 pub struct SeriesTable {
@@ -91,6 +104,8 @@ pub struct SeriesTable {
     name: String,
     list: String,
     known: Mutex<Known>,
+    /// The last ones. A read asks the same twice: for the nodes, and again for the table that it loads after them.
+    answers: Mutex<Vec<Answer>>,
     /// One change of the list at a time, so that of two producers that want a new key one gets it.
     /// Has when the list was last looked at.
     listing: tokio::sync::Mutex<Option<Instant>>,
@@ -168,6 +183,7 @@ impl SeriesTable {
             name: name.into(),
             list,
             known: Mutex::default(),
+            answers: Mutex::default(),
             listing: tokio::sync::Mutex::default(),
             writes: AtomicUsize::new(0),
             bars: tokio::sync::OnceCell::new(),
@@ -590,26 +606,48 @@ impl SeriesTable {
     }
 
     async fn learn(&self, identity: &[&str], schema: &Schema, join: bool) -> Result<Table> {
-        let list = self.load_list().await?;
-        let snapshot = list.metadata().current_snapshot_id();
-        if self.known().snapshot == snapshot && snapshot.is_some() {
+        loop {
+            let list = self.load_list().await?;
+            let snapshot = list.metadata().current_snapshot_id();
+            let (before, old) = {
+                let known = self.known();
+                (known.snapshot, known.files.clone())
+            };
+            if before == snapshot && snapshot.is_some() {
+                return Ok(list);
+            }
+            let mut tasks = tasks_of(&list, &Lookup::default()).await?;
+            let files: BTreeSet<String> = tasks.iter().map(|task| task.data_file_path().to_owned()).collect();
+            // Files that come are newer than all that were there. Only a join takes some away, and what it writes is as old as
+            // they were: then everything is read again.
+            let goes_on = before.is_some() && old.is_subset(&files);
+            if goes_on {
+                tasks.retain(|task| !old.contains(task.data_file_path()));
+            }
+            let mut found = HashMap::new();
+            for batch in read_by_commit(&list, tasks).await? {
+                last_owners(&batch, identity, &mut found)?;
+            }
+            if join && files.len() >= JOIN_AT {
+                self.join_list(identity, schema).await?;
+            }
+            let mut known = self.known();
+            if !goes_on {
+                known.series.clear();
+            } else if known.snapshot != before {
+                continue; // it was forgotten, or somebody else has learned more
+            }
+            for (series, owner) in found {
+                match owner {
+                    // A bulk write names nobody, and takes nothing away.
+                    None => drop(known.series.entry(series).or_default()),
+                    Some(owner) => drop(known.series.insert(series, Some(owner).filter(|owner| &**owner != NOBODY))),
+                }
+            }
+            (known.snapshot, known.files) = (snapshot, files);
+            drop(known);
             return Ok(list);
         }
-        let mut series = HashMap::new();
-        let (batches, count) = read_in_order(&list, &Lookup::default(), None).await?;
-        for batch in batches {
-            last_owners(&batch, identity, &mut series)?;
-        }
-        for owner in series.values_mut() {
-            *owner = owner.take().filter(|owner| &**owner != NOBODY);
-        }
-        if join && count >= JOIN_AT {
-            self.join_list(identity, schema).await?;
-        }
-        let mut known = self.known();
-        (known.snapshot, known.series) = (snapshot, series);
-        drop(known);
-        Ok(list)
     }
 
     /// Divide the files to come differently if the table has outgrown its partitions. Returns the table
@@ -664,17 +702,28 @@ impl SeriesTable {
         if !spec.key.iter().all(|name| given(name)) || identity.iter().all(|name| given(name)) {
             return Ok(None);
         }
-        let mut asked = Lookup::default();
-        for name in &identity {
-            if let Some(values) = lookup.values(name) {
-                asked = asked.with(name, values.iter().cloned());
+        let asked = identity.iter().filter_map(|name| Some(((*name).to_owned(), lookup.values(name)?.to_vec())));
+        let asked: Vec<(String, Vec<Datum>)> = asked.collect();
+        let list = self.catalog.load(&self.list).await?;
+        let snapshot = list.metadata().current_snapshot_id();
+        let answers = || self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        let same = |answer: &&Answer| Some(answer.snapshot) == snapshot && answer.asked == asked;
+        if let Some(known) = answers().iter().find(same) {
+            return Ok(Some(known.series.clone()));
+        }
+        let ask = asked.iter().fold(Lookup::default(), |ask, (name, values)| ask.with(name, values.iter().cloned()));
+        let mut series = HashSet::new();
+        for batch in ask.read(&list).await? {
+            series.extend(series_of(&batch, &identity)?);
+        }
+        if let Some(snapshot) = snapshot.filter(|_| series.len() <= LARGE_ANSWER) {
+            let mut answers = answers();
+            if answers.len() >= ANSWERS {
+                answers.remove(0);
             }
+            answers.push(Answer { snapshot, asked, series: series.clone() });
         }
-        let mut found = HashSet::new();
-        for batch in asked.read(&self.catalog.load(&self.list).await?).await? {
-            found.extend(series_of(&batch, &identity)?);
-        }
-        Ok(Some(found))
+        Ok(Some(series))
     }
 
     /// The lookup with the clusters of its keys, or `None` if no series has these keys.
@@ -698,11 +747,21 @@ impl SeriesTable {
 
     /// Where the series that a lookup asks for are placed, to ask only their nodes.
     pub async fn spans(&self, lookup: &Lookup) -> Result<Vec<Span>> {
+        Ok(self.aim(lookup).await?.1)
+    }
+
+    /// The same, with the spec of the table, which it needs anyway.
+    pub async fn aim(&self, lookup: &Lookup) -> Result<(TableSpec, Vec<Span>)> {
         let spec = TableSpec::of(self.catalog.load(&self.name).await?.metadata())?;
-        let Some(series) = self.locate(&spec, lookup).await? else { return lookup.spans(&spec) };
-        let placement = spec.placement()?;
-        let positions = series.iter().map(|series| placement.position(series)).collect::<Result<BTreeSet<_>>>()?;
-        positions.into_iter().map(|position| Span::new(position, position)).collect()
+        let spans = match self.locate(&spec, lookup).await? {
+            None => lookup.spans(&spec)?,
+            Some(series) => {
+                let placement = spec.placement()?;
+                let places = series.iter().map(|series| placement.position(series)).collect::<Result<BTreeSet<_>>>()?;
+                places.into_iter().map(|place| Span::new(place, place)).collect::<Result<_>>()?
+            }
+        };
+        Ok((spec, spans))
     }
 
     /// The rows, in no order between files. In a table with unique rows, the newest of each series and time.
@@ -792,22 +851,22 @@ impl SeriesTable {
 impl SeriesTable {
     // Matrices.
 
-    /// Dense grids over a calendar, batch after batch. See `MatrixScan`.
-    pub async fn scan_matrix(&self, scan: MatrixScan) -> Result<Batches> {
-        self.scan_matrix_with(scan, &Tail::default()).await
+    /// Dense grids over a calendar, batch after batch. See `MatrixRead`.
+    pub async fn iter_matrix(&self, scan: MatrixRead) -> Result<Batches> {
+        self.iter_matrix_with(scan, &Tail::default()).await
     }
 
     /// The same, together with a tail that was taken before.
-    pub async fn scan_matrix_with(&self, scan: MatrixScan, tail: &Tail) -> Result<Batches> {
-        self.scan_matrix_table(self.catalog.load(&self.name).await?, scan, tail).await
+    pub async fn iter_matrix_with(&self, scan: MatrixRead, tail: &Tail) -> Result<Batches> {
+        self.iter_matrix_table(self.catalog.load(&self.name).await?, scan, tail).await
     }
 
     /// Scan a version of this table that was loaded before.
-    pub async fn scan_matrix_table(&self, table: Table, scan: MatrixScan, tail: &Tail) -> Result<Batches> {
+    pub async fn iter_matrix_table(&self, table: Table, scan: MatrixRead, tail: &Tail) -> Result<Batches> {
         Batches::new(self.plan(table, &scan, tail).await?, scan.size, scan.overlap, scan.prefetch)
     }
 
-    async fn plan(&self, table: Table, scan: &MatrixScan, tail: &Tail) -> Result<Plan> {
+    async fn plan(&self, table: Table, scan: &MatrixRead, tail: &Tail) -> Result<Plan> {
         let metadata = table.metadata();
         let schema = metadata.current_schema();
         let spec = TableSpec::of(metadata)?;
@@ -923,19 +982,27 @@ async fn read_in_order(
     lookup: &Lookup,
     only: Option<&BTreeSet<String>>,
 ) -> Result<(Vec<RecordBatch>, usize)> {
-    let tasks: Vec<_> = lookup.scan(table)?.plan_files().await.map_err(ours)?.try_collect().await.map_err(ours)?;
-    let wanted = |task: &FileScanTask| only.is_none_or(|only| only.contains(task.data_file_path()));
+    let mut tasks = tasks_of(table, lookup).await?;
+    tasks.retain(|task| only.is_none_or(|only| only.contains(task.data_file_path())));
+    let count = tasks.len();
+    Ok((read_by_commit(table, tasks).await?, count))
+}
+
+async fn tasks_of(table: &Table, lookup: &Lookup) -> Result<Vec<FileScanTask>> {
+    lookup.scan(table)?.plan_files().await.map_err(ours)?.try_collect().await.map_err(ours)
+}
+
+/// The rows of files, those of the oldest commit first.
+async fn read_by_commit(table: &Table, tasks: Vec<FileScanTask>) -> Result<Vec<RecordBatch>> {
     let mut by_commit = BTreeMap::<Option<i64>, Vec<_>>::new();
-    let mut count = 0;
-    for task in tasks.into_iter().filter(wanted) {
+    for task in tasks {
         by_commit.entry(task.data_sequence_number()).or_default().push(task);
-        count += 1;
     }
     let mut found = Vec::new();
     for tasks in by_commit.into_values() {
         found.extend(read_tasks(table, tasks).await?);
     }
-    Ok((found, count))
+    Ok(found)
 }
 
 /// The last producer that rows of the list name for each series, or `NOBODY` if it was taken from it. A bulk write lists series

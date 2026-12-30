@@ -36,14 +36,14 @@ pub type Life = (Option<i64>, Option<i64>);
 pub enum BatchSize {
     /// So many. Only the last batch may have fewer.
     Rows(usize),
-    /// About as many as take so much memory, and at least one. It ends where a file does if one ends near it, because a file
+    /// About as many as take so much memory, together with those that come again, and at least one. It ends where a file does if one ends near it, because a file
     /// with rows in two batches is decoded twice.
     Bytes(usize),
 }
 
-/// What to scan. Rows are those of the calendar, and other data is not used.
+/// What to read. Rows are those of the calendar, and other data is not used.
 #[derive(Clone, Debug)]
-pub struct MatrixScan {
+pub struct MatrixRead {
     pub calendar: Calendar,
     /// All fields if there is none.
     pub fields: Option<Vec<String>>,
@@ -58,7 +58,7 @@ pub struct MatrixScan {
     pub prefetch: usize,
 }
 
-impl MatrixScan {
+impl MatrixRead {
     pub fn new(calendar: Calendar) -> Self {
         let size = BatchSize::Bytes(1 << 30);
         Self { calendar, fields: None, series: None, lives: None, size, overlap: 0, prefetch: 1 }
@@ -66,7 +66,12 @@ impl MatrixScan {
 
     /// Everything in one batch.
     pub fn whole(calendar: Calendar) -> Self {
-        Self { size: BatchSize::Rows(usize::MAX), prefetch: 0, ..Self::new(calendar) }
+        Self::new(calendar).at_once()
+    }
+
+    /// The same data in one batch.
+    pub fn at_once(self) -> Self {
+        Self { size: BatchSize::Rows(usize::MAX), overlap: 0, prefetch: 0, ..self }
     }
 }
 
@@ -112,12 +117,12 @@ impl Plan {
     }
 
     /// The new rows of each batch.
-    fn parts(&self, size: BatchSize) -> Result<Vec<Range<usize>>> {
+    fn parts(&self, size: BatchSize, overlap: usize) -> Result<Vec<Range<usize>>> {
         let (most, exact) = match size {
             BatchSize::Rows(rows) => (rows, true),
             BatchSize::Bytes(bytes) => {
                 let row_bytes = 8 * self.names.len().max(1) * self.fields.len().max(1);
-                (if bytes == 0 { 0 } else { (bytes / row_bytes).max(1) }, false)
+                (if bytes == 0 { 0 } else { (bytes / row_bytes).saturating_sub(overlap).max(1) }, false)
             }
         };
         if most == 0 {
@@ -261,8 +266,13 @@ impl Loader {
 }
 
 impl Batches {
+    /// The only batch, if all rows are in one.
+    pub async fn whole(mut self) -> Result<Batch> {
+        self.next().await?.ok_or_else(|| Error::invalid("a matrix needs at least one time in its calendar"))
+    }
+
     pub(crate) fn new(plan: Plan, size: BatchSize, overlap: usize, prefetch: usize) -> Result<Self> {
-        let parts = plan.parts(size)?.into_iter();
+        let parts = plan.parts(size, overlap)?.into_iter();
         let plan = Arc::new(plan);
         let mut loader = Loader { plan: plan.clone(), parts, overlap, before: None };
         if prefetch == 0 {

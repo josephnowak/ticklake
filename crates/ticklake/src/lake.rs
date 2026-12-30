@@ -9,7 +9,7 @@ use ticklake_core::{Component, Error, Result, SeriesKey};
 use ticklake_iceberg::{Change, Committed};
 use ticklake_node::{Client, Producer, ProducerSettings, Shared, Start, Subscription};
 use ticklake_store::CacheLimits;
-use ticklake_table::{Bars, Batches, FileRef, Load, Lookup, MatrixScan, Selection, SeriesTable, TableSpec};
+use ticklake_table::{Bars, Batch, Batches, FileRef, Load, Lookup, MatrixRead, Selection, SeriesTable, TableSpec};
 
 use crate::{Grant, Identity, Rights, Running, Serve, cached, open_store, own_identity, serve, share};
 
@@ -162,8 +162,13 @@ impl Table {
 
     /// Read dense grids over a calendar, a row for each time and a column for each series, batch after batch. Live rows are in
     /// them, and the whole scan sees one moment of the table.
-    pub async fn scan_matrix(&self, scan: MatrixScan) -> Result<Batches> {
-        self.client.scan_matrix(self.name(), scan).await
+    pub async fn iter_matrix(&self, scan: MatrixRead) -> Result<Batches> {
+        self.client.iter_matrix(self.name(), scan).await
+    }
+
+    /// The same as one grid for each field, whatever memory that takes: 8 bytes for each cell.
+    pub async fn read_matrix(&self, read: MatrixRead) -> Result<Batch> {
+        self.client.read_matrix(self.name(), read).await
     }
 
     /// Make a table `name` that keeps bars of this one, with those of the rows that it has now. The nodes keep it up to date.

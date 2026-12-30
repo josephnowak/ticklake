@@ -11,7 +11,7 @@ use iceberg::table::Table;
 use ticklake_core::{Error, Rng, SeriesKey, SystemClock};
 use ticklake_iceberg::{Catalog, Change, Divide, Goal, Held, Remove, Retry, Split, iceberg};
 use ticklake_store::{Ids, MemoryStore};
-use ticklake_table::{Calendar, Claim, Lookup, MatrixScan, SeriesTable, TableSpec, write};
+use ticklake_table::{Calendar, Claim, Lookup, MatrixRead, SeriesTable, TableSpec, write};
 
 const TABLE: &str = "lake.quotes";
 const DAY: i64 = 86_400_000_000_000;
@@ -368,8 +368,8 @@ async fn a_matrix_of_one_index_does_not_look_at_the_others() {
         for (at, name) in UNDERLYINGS.iter().enumerate() {
             let key = SeriesKey::new([(*name).into(), (at as i64).into()]).unwrap();
             let days = Calendar::Days((-1..5).collect());
-            let scan = MatrixScan { series: Some(vec![key]), ..MatrixScan::whole(days) };
-            let found = table.scan_matrix(scan).await.unwrap().next().await.unwrap().unwrap();
+            let scan = MatrixRead { series: Some(vec![key]), ..MatrixRead::whole(days) };
+            let found = table.iter_matrix(scan).await.unwrap().next().await.unwrap().unwrap();
             assert!(found.grids()[0].iter().any(|value| !value.is_nan()), "{name} by {by:?}");
         }
         let source = |name| loaded.metadata().current_schema().field_id_by_name(name).unwrap();

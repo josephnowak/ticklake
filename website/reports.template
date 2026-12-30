@@ -19,7 +19,7 @@
 <div class="jump"><a href="#rust-questdb">All QuestDB scenarios →</a><a href="#matrixwrite">Icechunk layout study →</a></div>
 
 <h2 id="indexes">34,000 securities in one read</h2>
-<p>One <code>scan_matrix</code> call read the full history from S3 Express in <b>0.64 seconds</b>. The 1 GB result spans 3,780 weekdays and 34,000 securities, with one field containing 64.1 million synthetic weights.</p>
+<p>One <code>read_matrix</code> call read the full history from S3 Express in <b>0.64 seconds</b>. The 1 GB result spans 3,780 weekdays and 34,000 securities, with one field containing 64.1 million synthetic weights.</p>
 <p>The timer includes opening the table and returning the matrix in a single batch on an AWS m6i.2xlarge with eight vCPUs. Strategy calculations are outside the measurement.</p>
 <div class="units" id="index-units">Median of five reads in seconds. Lower is better.</div>
 <div class="sheet"><table aria-describedby="index-units"><thead><tr><th>Securities</th><th>History</th><th>Read time</th></tr></thead><tbody>

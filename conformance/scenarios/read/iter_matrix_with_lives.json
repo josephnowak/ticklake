@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "name": "scan_matrix_with_lives",
+  "name": "iter_matrix_with_lives",
   "component": "bulk",
   "description": "Lives hide the values outside of a key's life. The columns stay.",
   "steps": [
@@ -52,7 +52,7 @@
       }
     },
     {
-      "op": "scan_matrix",
+      "op": "iter_matrix",
       "table": "lake.px",
       "calendar": [
         "2026-01-29",
@@ -125,7 +125,7 @@
       }
     },
     {
-      "op": "scan_matrix",
+      "op": "iter_matrix",
       "table": "lake.px",
       "calendar": [
         "2026-01-29",
@@ -188,7 +188,7 @@
       }
     },
     {
-      "op": "scan_matrix",
+      "op": "iter_matrix",
       "table": "lake.px",
       "calendar": [
         "2026-01-29",
@@ -212,7 +212,7 @@
       }
     },
     {
-      "op": "scan_matrix",
+      "op": "iter_matrix",
       "table": "lake.px",
       "calendar": [
         "2026-01-29",

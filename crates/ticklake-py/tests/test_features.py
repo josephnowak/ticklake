@@ -123,7 +123,7 @@ def test_pinned_tables_and_past_ones(lake, table):
     lake.write(table, ticks(100, 100))
     assert prices(pinned.read()) == list(range(100))
     assert prices(lake.pin(table, as_of=before).read(where={"symbol": "A"})) == list(range(0, 100, 3))
-    assert next(pinned.scan_matrix([START], series=["A"], fields=["price"], by_day=False))["price"].tolist() == [[0.0]]
+    assert pinned.read_matrix([START], keys=["A"], fields=["price"], by_day=False)["price"].tolist() == [[0.0]]
     with pytest.raises(ticklake.NotFound):
         lake.pin(table, as_of="2020-01-01")
 
@@ -522,3 +522,24 @@ def test_a_table_is_deleted_with_its_files(tmp_path):
         assert lake.read("market.ticks", where={"symbol": "A"}).num_rows > 0
     with lake.serve("node", log=log):
         assert prices(lake.read("market.ticks")) == [float(n) for n in range(100, 105)]
+
+
+def test_unique_rows_are_read_once(lake):
+    """Also if all copies came in one batch, and nothing else has rows of that time."""
+    lake.create_table("market.last", TICKS, key="symbol", time="time", unique=True)
+
+    def found():
+        frame = lake.scan("market.last").collect()
+        rows = [frame.to_arrow(), lake.sql("SELECT * FROM market.last"), lake.read("market.last")]
+        rows += [pa.Table.from_batches(lake.replay("market.last")), lake.recent("market.last")]
+        return [prices(each) for each in rows]
+
+    with lake.serve("node"), lake.producer("market.last", "feed") as feed:
+        feed.write({"symbol": ["A", "B", "A"], "time": [START] * 3, "price": [1.0, 2.0, 3.0]})
+        assert found() == [[2.0, 3.0]] * 5
+        feed.write({"symbol": ["A"], "time": [START], "price": [4.0]})
+        assert found() == [[2.0, 4.0]] * 5
+        feed.flush()
+        feed.write({"symbol": ["B"], "time": [START], "price": [5.0]})
+        assert found() == [[4.0, 5.0]] * 5
+        assert lake.read_matrix("market.last", [START], keys=["A", "B"], by_day=False)["price"].tolist() == [[4.0, 5.0]]

@@ -1,4 +1,4 @@
-//! Stored rows once more in the order of their time, as fast as possible or at a pace.
+//! All rows of a table, live ones included, in the order of their time: as fast as possible or at a pace.
 
 use std::collections::VecDeque;
 use std::time::Duration;

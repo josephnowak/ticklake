@@ -21,7 +21,7 @@ use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::client::{ANSWER, Client, passes};
-use crate::manifest::{Manifest, Position, is_void};
+use crate::manifest::{self, Manifest, Position, is_void};
 use crate::protocol::{Progress, Reply, Request, View, ask, odd};
 
 /// What to do when rows that are not published fill the buffer.
@@ -287,7 +287,8 @@ impl Producer {
         self.door.buffered()
     }
 
-    /// Batches whose copy was given up while only the memory of a node had them. They may be stored all the same.
+    /// Batches whose copy was given up while only the memory of a node had them, or because their node ended more than 30 days
+    /// ago. They may be stored all the same.
     pub fn forgotten(&self) -> u64 {
         self.door.counts.forgotten.load(Relaxed)
     }
@@ -688,13 +689,21 @@ impl Inner {
             let Some(stream) = self.streams.get(&key) else { continue };
             if !stream.parts.is_empty() || !self.door.kept().is_empty(&key) {
                 let store = self.client.shared.store.clone();
-                let found = Manifest::store(store, self.table.name(), &key.0, key.1).read().await?;
+                let found = Manifest::store(store.clone(), self.table.name(), &key.0, key.1).read().await?;
+                let mut is_known = true;
                 let cut = match found {
                     Some(found) if !found.body.sealed => {
                         return Err(Error::Unavailable(format!("{} has not been closed yet", key.0)));
                     }
                     Some(found) => found.body.producers.get(&self.name).copied().unwrap_or_default(),
-                    None => Position::default(),
+                    None => match Manifest::fate(&store, self.table.name(), &key.0, key.1, &self.name).await? {
+                        manifest::Fate::Nothing => Position::default(),
+                        manifest::Fate::Upto(position) => position,
+                        manifest::Fate::Unknown => {
+                            is_known = false;
+                            Position::default()
+                        }
+                    },
                 };
                 let cut = if cut.epoch == self.epoch { cut } else { Position::default() };
                 if let Some(stream) = self.streams.get_mut(&key) {
@@ -705,6 +714,12 @@ impl Inner {
                     let lost = copies.gone.iter().filter(|(seq, _)| !cut.has(*seq)).map(|(_, rows)| rows);
                     self.door.counts.lost.fetch_add(lost.sum(), Relaxed);
                     let parts = copies.parts.into_iter().chain(parts);
+                    if !is_known {
+                        // They were stored long ago, or never will be. To send them again could store them twice.
+                        self.door.counts.forgotten.fetch_add(parts.count() as u64, Relaxed);
+                        self.streams.remove(&key);
+                        continue;
+                    }
                     self.loose.extend(parts.filter(|part| !cut.has(part.seq)).map(|part| part.rows));
                 }
             }

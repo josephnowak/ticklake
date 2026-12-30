@@ -11,7 +11,7 @@ Open a `Lake`, then take a `Table` handle. Build a query with `table.scan()` and
 | Connect and serve | `Lake::open`, `Lake::serve` |
 | Write Arrow batches | `Table::write` or `Producer::write` |
 | Freeze a research view | `Client::pin` |
-| Run window calculations | `ticklake::MatrixScan` |
+| Run window calculations | `ticklake::MatrixRead` |
 | Execute SQL or serve Flight | `ticklake_sql::Sql`, `ticklake_sql::serve_flight` |
 
 ## 2. Install
@@ -133,19 +133,19 @@ Process every batch, including any returned by the first call. For replay bounda
 For a two-observation calculation, retain the previous observation across batches. The calendar uses microseconds here. Use `Calendar::Days` for daily closes in UTC.
 
 ```rust
-use ticklake::{BatchSize, Calendar, MatrixScan};
-let mut scan = MatrixScan::new(Calendar::Times(vec![1_000_000, 2_000_000, 3_000_000]));
+use ticklake::{BatchSize, Calendar, MatrixRead};
+let mut scan = MatrixRead::new(Calendar::Times(vec![1_000_000, 2_000_000, 3_000_000]));
 scan.size = BatchSize::Rows(2);
 scan.fields = Some(vec!["price".into()]);
 scan.overlap = 1;
-let mut batches = table.scan_matrix(scan).await?;
+let mut batches = table.iter_matrix(scan).await?;
 while let Some(batch) = batches.next().await? {
     let prices = batch.field("price").ok_or("missing price")?;
     println!("{:?} -> {} cells", batch.times(), prices.len());
 }
 ```
 
-`batch.series()` identifies the columns. Use `batch.overlap()` to avoid processing repeated observations twice. The default reads one batch ahead. Set `scan.prefetch = 0` before scanning to disable that behavior. Specify listing intervals with `lives` and restrict each calculation to information available at that time.
+`batch.series()` identifies the columns. `table.read_matrix` gives everything as one batch. `BatchSize::Bytes` limits the memory of a batch, overlap included. Use `batch.overlap()` to avoid processing repeated observations twice. The default reads one batch ahead. Set `scan.prefetch = 0` before scanning to disable that behavior. Specify listing intervals with `lives` and restrict each calculation to information available at that time.
 
 ## 10. Bars
 

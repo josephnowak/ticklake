@@ -154,6 +154,7 @@ A lake is one prefix. Everything a cluster knows is here:
 | `<namespace>/<table>/data/…parquet` | data files | nodes, bulk writes, compaction |
 | `<namespace>/<table>__series/…` | the list of a table's series, itself an Iceberg table | whoever writes a new series |
 | `nodes/manifests/<table>/<life>.json` | the files that one life of a node has published | that node, and at the end whoever seals it |
+| `nodes/ended/<table>/<node>.json` | the newest life of a node whose manifest was deleted, and for 30 days how far each life and its producers got. The file stays | the scheduler |
 | `nodes/<node>/lease.json` | a node's sign of life | that node, every 4 s |
 | `scheduler/lease.json` | who leads, its address and term | nodes |
 | `scheduler/cluster.json` | the nodes and their addresses | the scheduler |
@@ -176,7 +177,8 @@ the whole identity, so a cluster is one range. Nodes own ranges.
 
 **The list of series.** `<table>__series` has a row for each series and its producer. A series is listed before its first row
 can be seen, so a reader that knows only the key finds its cluster there. The list is never shortened. A bulk write reads only the part
-of the list that can have its series, such as that of one index, so other keys do not slow it down. The small files of the list are
+of the list that can have its series, such as that of one index, so other keys do not slow it down. A node knows the whole list, and reads
+only the files that are new. The small files of the list are
 joined when there are 32.
 
 **Partitions** are Iceberg's: `partition_by` takes any columns as they are (`identity`), or their `bucket`, `truncate`, `year`,
@@ -198,18 +200,18 @@ properties of the table are respected.
 
 | Option | Behaviour |
 |---|---|
-| `unique` | one row for each series and time. The newer one wins, also if a key has moved to another node in between. Such live rows go to Iceberg in one commit for each second, and not all together, because files of one commit have no order. Old copies stay in files until a compaction, and reads leave them out |
+| `unique` | one row for each series and time. The newer one wins, also if a key has moved to another node in between. Such live rows go to Iceberg in one commit for each second, and not all together, because files of one commit have no order. Old copies stay in files until a compaction, and reads leave them out. Iceberg does not enforce uniqueness, so other engines can see the old copies until then |
 | `known_at` | a timestamp that says when each row became known. Rows without it get the time of writing, once, so a repeated batch keeps it |
 | `keep_days` | files whose rows are all older are removed. Single rows are not |
 | `keep_bytes` | while the files of the newest snapshot have more bytes, those of the oldest day are removed. Never those of the newest day, or of today if some rows have a later time |
 | `keep_commits_days`, `keep_commits_bytes` | when old snapshots are forgotten. The bytes are those of files that no newer snapshot than the forgotten ones has |
 | `units` | an integer column counts parts of 1. Matrices show the real value, and other engines see the count |
 
-**Dropping a table** removes its name. The files stay, and block the name for another table. With `delete_files` the scheduler takes the name
-away and waits until every node has let go of the table and its rows, and then the client deletes the manifests of the nodes, the files, and the
-versions of the metadata last. As long as one of those is there, no table can be made in its place, so a deletion that stopped half way
+**Dropping a table.** The scheduler takes the name away and waits until every node has let go of the table, with the rows that are not in
+Iceberg yet. The files stay, and block the name for another table. With `delete_files` the client then deletes the manifests of the nodes,
+the files, and the versions of the metadata last. As long as one of those is there, no table can be made in its place, so a deletion that stopped half way
 cannot damage a new table. If no scheduler runs, the client does it alone. The log of a node belongs to one table and not
-to its name, so a new table never gets rows of the old one. All nodes must be newer than 0.1.0 for this.
+to its name, so a new table never gets rows of the old one. All nodes must be newer than 0.1.0 for this. If another engine drops a table, the nodes notice it within 30 s.
 
 There is no command to add or rename columns yet. If another engine does it, reads handle it, but nodes and producers that have
 the table open go on with the old columns until they start again.
@@ -247,7 +249,8 @@ A commit builds a snapshot on the newest version N, and creates `v(N+1).metadata
 commit was faster, it starts again on that one: up to 100 times, waiting 5 to 250 ms.
 
 * **Once.** Each change has an id in its snapshot. If the answer to a commit is lost, the retry finds its id and does nothing.
-* **Watermarks.** Each snapshot says how far it has the rows of every life of every node. They never go back.
+* **Watermarks.** Each snapshot says how far it has the rows of every life of every node. They never go back. Those of a life go
+  a day after its manifest (section 21), or each start of a node would make every snapshot larger.
 * **Terms.** Commits of the scheduler carry its term. One that was replaced and wakes up is refused.
 * **Replace** removes the partitions that the new files are in. If somebody writes to them meanwhile, the replace fails and
   changes nothing, so a new file is never dropped: call it again. It is refused while files of an older kind of partition may
@@ -313,7 +316,8 @@ the machine some room.
 
 **The log** is on by default, on the disk of the node, in a directory for each lake and name of a node. A node that restarts
 publishes what its log has. If somebody took over meanwhile (after about 6 s), the log is thrown away, because the producers have
-sent those rows elsewhere. It limits what a node can take to what its disk can write: 3.2 M rows/s
+sent those rows elsewhere. That also holds for a disk that comes back months later, when the manifest of that life is long
+deleted. It limits what a node can take to what its disk can write: 3.2 M rows/s
 [on one disk](../benchmarks/rust-questdb/RESULTS.md). What follows a damaged record is not used: a
 producer is told how far the node got, and would never send what is missing in between. An incomplete last write is normal after a
 crash, because nobody was told of it. If more can be damaged, the log is kept as `damaged-…`, and the node says so.
@@ -436,7 +440,7 @@ The hash space of each table starts as 64 intervals, shared equally.
 | A node joins | it takes its share from those with the most intervals. They publish what they have of it, and then it owns them |
 | A node leaves (`leave`) | the same towards the others, and then it is off the list |
 | A node stops (`stop`) and comes back | it keeps its keys. Writes of them wait. If it stays away for more than about 5 s, the others take over |
-| A node dies | it misses three questions over at least 5 s. Its manifests are sealed, and its keys go to the others |
+| A node dies | it misses three questions over at least 5 s. Its manifests are sealed, and its keys go to the others. Nothing waits for it meanwhile: a move from or to a node that does not answer is left for later |
 | A node cannot reach the store for 10 s | it cannot publish, so it counts as dead |
 | Nobody answers the scheduler | maybe the scheduler itself is cut off. Then a node is dead only if it also stopped renewing its sign on the store |
 | One node has 1.5 times the traffic of the least busy one, for 30 s, and more than 10 MB in 10 s. What its subscribers get counts, once for each of them | one interval moves. If one interval alone is the load, it is split first |
@@ -466,7 +470,7 @@ For several readers that need the same view, [pin once and split the work](paral
 
 `read` does this, in the caller's process:
 
-1. If only the key is given, find its cluster in the list of series.
+1. If only the key is given, find its cluster in the list of series. The answer is kept until the list changes.
 2. Ask the nodes that own those series for what is not in Iceberg yet: rows for unpublished data, and names of files for the rest.
 3. Read the manifests of all other lives.
 4. Load the table. Leave out what its watermarks say it already has.
@@ -527,11 +531,12 @@ since then when the call returns. Without it, only what comes from now on.
 `write_matrix` stores a row for each cell that has a value in some field. Any table with a time will do. Values are exact or
 refused: a price that a decimal or a count of units cannot hold is an error.
 
-`scan_matrix` reads dense grids over a calendar, in batches of consecutive rows. Values are decoded straight into the grids, on all cores,
+`iter_matrix` reads dense grids over a calendar, in batches of consecutive rows, and `read_matrix` all in one. Values are decoded straight into the grids, on all cores,
 and the caller gets these grids and no copies, in Python too. If a cell has several rows, the newest wins. On a calendar of days, a
 table with finer times gives the last value of each day.
 
-A task reads the next batches while you work: one by default, and never more than `prefetch`. Batches of a size in bytes end where a
+A task reads the next batches while you work: one by default, and never more than `prefetch`. A size in bytes (`batch_size`) counts
+all fields and the rows that come again. Such batches end where a
 file does if one ends near, because a file with rows in two batches is decoded twice. Each batch has memory of its own, so whoever
 keeps an array keeps that batch and no more. Rows that come again (`overlap`) are copied from the batch before, on all cores, instead of
 clearing them. The whole scan sees one moment of the table. Without a list of series it has a column for every series of the
@@ -633,15 +638,15 @@ The gateway and the SQL server need a token as soon as they listen beyond this m
 
 The scheduler assigns live series to nodes. Each owner publishes its own files. The node holding the scheduler
 lease also runs table maintenance directly. By default it starts a pass every hour and processes one table at
-a time, checking its lease before each table. A manual `maintain` request goes to that same node for the named table.
+a time, checking its lease before each table. Promotion does not wait for it. A manual `maintain` request goes to that same node for the named table.
 
 | Task | What it does |
 |---|---|
 | Retention | removes files that are older than `keep_days`, and after the compaction the oldest days beyond `keep_bytes`. In a table with `unique`, a file stays while an older one stays that may have older copies of its rows |
 | Compaction | joins the small files of a partition when there are 8 or more and they are worth it, up to 256 MB at once. Small is less than half of the target size. Worth it: together they make a file of the target size, or there are 240 of them, or their partition has got nothing for 2 hours. Otherwise nothing is done until the next time, so that the same rows are not written every hour. `maintain` does not wait for that. Files of an old kind of partition are written again under the new one |
 | Snapshots | forgets those older than `keep_commits_days` (7 days), and the oldest beyond `keep_commits_bytes`. Never the newest, nor by their size those of the last hour |
-| Orphans | deletes files that nothing has named for a day (`delete_after`) |
-| Old lives | deletes manifests of ended lives a day after Iceberg has all of them |
+| Orphans | deletes files that nothing has named for a day (`delete_after`). A node that could not publish a segment for half of that writes its files again |
+| Old lives | deletes manifests of ended lives a day after Iceberg has all of them, and first notes that they have ended. Another day later their watermarks go, too |
 
 Each step can stop anywhere and be done again. A compaction never loses a row that is written meanwhile: if its inputs change, it
 gives up and starts again later. Readers keep working, because old files stay as long as a snapshot names them. **A read that takes
@@ -699,8 +704,10 @@ is missing or doubled. Damaged disks, several bulk loads and other engines have 
 ## 24. How it is tested, and how fast it is
 
 **Tests.** The simulator (`ticklake-sim cluster`) runs four nodes, three producers, a reader and a subscriber with the production
-code in simulated time, while nodes crash, stop for a while, leave and lose the network, clocks are wrong, and the store fails. At
-the end each row must be there exactly once. A seed gives the same history on every machine, up to each request and the content of
+code in simulated time, while nodes crash, stop for a while, leave, die while they leave, are replaced by others and lose the network,
+clocks are wrong, and the store fails. At
+the end each row must be there exactly once, also after a last maintenance, which must work. A seed gives the same history on every
+machine, up to each request and the content of
 each data file. CI runs the same 100 for each change, the workflow `nightly` 1000 new ones, and `replay` any others. Mistakes that were made on purpose, to see whether it
 notices, were all found. Joins, matrices and loads are compared with simple definitions on random data. DuckDB and pyiceberg read
 the files. The code of the Python guide runs as a test.

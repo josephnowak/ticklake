@@ -153,6 +153,8 @@ struct World {
     claimed: RefCell<BTreeSet<i64>>,
     /// Nodes come and leave, and none dies or loses the network.
     peaceful: bool,
+    /// How long what nothing names is kept. A short one, so that also lives are forgotten in a history of minutes.
+    grace: Duration,
     delivered: RefCell<BTreeMap<i64, u32>>,
     /// The option and the time of each row, and those that a bulk write brought.
     facts: RefCell<BTreeMap<i64, (i64, i64)>>,
@@ -167,6 +169,9 @@ struct World {
     trouble: RefCell<Vec<String>>,
     note: RefCell<String>,
 }
+
+/// Nobody is away for so long.
+const LONG: Duration = Duration::from_secs(900);
 
 pub fn simulate(seed: u64, minutes: u64) -> Result<Outcome, String> {
     ticklake_table::run_inline();
@@ -184,6 +189,7 @@ pub fn simulate(seed: u64, minutes: u64) -> Result<Outcome, String> {
             confirmed: RefCell::default(),
             claimed: RefCell::default(),
             peaceful,
+            grace: if seed % 3 == 1 { Duration::from_secs(120) } else { LONG },
             delivered: RefCell::default(),
             facts: RefCell::default(),
             loaded: RefCell::default(),
@@ -303,6 +309,7 @@ impl World {
             timeout(Duration::from_secs(1800), rest).await.map_err(|_| "it never came to rest".to_owned())??;
         let written = self.written.borrow().clone();
         self.compare("the table", &found, &written, &written);
+        self.maintain(&client, &written).await?;
         // The listener gets a moment for the last rows.
         for _ in 0..3_000 {
             if self.delivered.borrow().len() >= written.len() - self.loaded.borrow().len() {
@@ -357,6 +364,26 @@ impl World {
             delivered: delivered.len(),
             history: self.dice.history(),
         })
+    }
+
+    /// Compact, forget and clean once more, when nothing disturbs it. It must work, and every row must still be there. While
+    /// the cluster runs nobody sees that it fails, because it is tried again.
+    async fn maintain(&self, client: &Client, written: &BTreeSet<i64>) -> Result<(), String> {
+        for name in [TABLE, BARS] {
+            let until = Instant::now() + Duration::from_secs(120);
+            while let Err(error) = client.maintain(name).await {
+                if !matches!(error, Error::Unavailable(_) | Error::StaleTerm(_) | Error::Outdated(_))
+                    || Instant::now() > until
+                {
+                    return Err(format!("the maintenance of {name}: {error}"));
+                }
+                sleep(Duration::from_secs(1)).await;
+            }
+        }
+        let table = client.table(TABLE).await.map_err(|error| error.to_string())?;
+        let found = table.read(&Lookup::default()).await.map_err(|error| format!("after maintenance: {error}"))?;
+        self.compare("the table after maintenance", &numbers(&found), written, written);
+        Ok(())
     }
 
     /// Print where the rows are that the subscription did not give.
@@ -506,6 +533,8 @@ impl World {
                     Err(Error::Unavailable(_) | Error::Storage(_) | Error::UnknownOutcome(_)) => {
                         sleep(Duration::from_millis(500)).await;
                     }
+                    // It was away for longer than anything is kept, and is told so.
+                    Err(Error::Outdated(_)) if self.grace < LONG => break,
                     Err(error) => {
                         self.wrong(format!("the follower failed: {error}"));
                         return;
@@ -533,7 +562,8 @@ impl World {
 
     /// One machine. Its process ends now and then, well or not, and starts again.
     async fn node(self: Rc<Self>, index: usize) {
-        let endpoint = format!("node-{index}");
+        let mut endpoint = format!("node-{index}");
+        let mut replaced = 0;
         // The last ones come later, to a cluster that works.
         sleep(self.dice.millis(0..if index < 2 { 100 } else { 60_000 })).await;
         loop {
@@ -548,7 +578,7 @@ impl World {
                 compaction: Compaction { files: 4, ..Compaction::default() },
                 quiet: Some(Duration::from_secs(50)),
                 keep_snapshots: Duration::from_secs(60),
-                grace: Duration::from_secs(900),
+                grace: self.grace,
             };
             let Ok(node) = Node::new(config, self.machine(&endpoint, !self.ending.get())) else { continue };
             let nodes = || self.wires.nodes.lock().unwrap_or_else(PoisonError::into_inner);
@@ -576,7 +606,9 @@ impl World {
                     sleep(Duration::from_millis(500)).await;
                 }
             } else if self.dice.chance(0.3) {
-                let _ = timeout(Duration::from_secs(60), async {
+                // Whoever stops it may not have the patience, and then it dies half way.
+                let patience = if self.dice.chance(0.3) { 5..2_000 } else { 60_000..60_001 };
+                let _ = timeout(self.dice.millis(patience), async {
                     if self.dice.chance(0.5) { node.leave().await } else { node.stop().await }
                 })
                 .await;
@@ -586,6 +618,13 @@ impl World {
             running.abort();
             nodes().remove(&endpoint);
             drop(node);
+            if !self.peaceful && self.dice.chance(0.3) {
+                // The machine is gone, and another one with another name comes, often at once.
+                replaced += 1;
+                endpoint = format!("node-{index}-{replaced}");
+                sleep(self.dice.millis(10..3_000)).await;
+                continue;
+            }
             sleep(self.dice.millis(100..if self.ending.get() { 200 } else { 30_000 })).await;
         }
     }
@@ -739,23 +778,23 @@ impl World {
                 }
             }
             if self.dice.chance(0.2) {
-                self.scan_matrix(&client).await;
+                self.iter_matrix(&client).await;
             }
         }
     }
 
     /// The matrix has the value of the last row of each option and day, as an ordinary read has it.
-    async fn scan_matrix(&self, client: &Client) {
+    async fn iter_matrix(&self, client: &Client) {
         let days = vec![20_832, 20_833];
         let series: Vec<SeriesKey> = (0..SYMBOLS as i64).map(SeriesKey::from).collect();
         let before = self.confirmed.borrow().clone();
         let Ok(rows) = client.read(TABLE, &Lookup::default()).await else { return };
-        let scan = ticklake_table::MatrixScan {
+        let scan = ticklake_table::MatrixRead {
             series: Some(series.clone()),
             fields: Some(vec!["n".into()]),
-            ..ticklake_table::MatrixScan::whole(ticklake_table::Calendar::Days(days.clone()))
+            ..ticklake_table::MatrixRead::whole(ticklake_table::Calendar::Days(days.clone()))
         };
-        let Ok(mut batches) = client.scan_matrix(TABLE, scan).await else { return };
+        let Ok(mut batches) = client.iter_matrix(TABLE, scan).await else { return };
         let Ok(Some(batch)) = batches.next().await else { return };
         let mut last = BTreeMap::<(i64, i64), (i64, i64)>::new();
         for batch in &rows {
@@ -803,6 +842,10 @@ impl World {
                     Ok(None) => {}
                     Err(Error::Unavailable(_) | Error::Storage(_) | Error::UnknownOutcome(_)) => {
                         sleep(Duration::from_millis(500)).await;
+                    }
+                    Err(Error::Outdated(_)) if self.grace < LONG => {
+                        self.delivered.borrow_mut().clear();
+                        break;
                     }
                     Err(error) => {
                         self.wrong(format!("the subscription failed: {error}"));

@@ -5,15 +5,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use arrow_array::RecordBatch;
+use arrow_array::{BooleanArray, RecordBatch};
+use arrow_select::filter::filter_record_batch;
 use iceberg::spec::Schema;
 use iceberg::table::Table;
 use ticklake_control::{Lease, Member, Members, SCHEDULER_LEASE_KEY, TableMap};
 use ticklake_core::{Error, NodeId, Result, SeriesKey, Span};
 use ticklake_iceberg::iceberg;
 use ticklake_table::{
-    Age, Bars, Batches, Chunk, Cover, Data, Lookup, MatrixScan, Part, Piece, Selection, SeriesTable, TableSpec, Tail,
-    Together, last_of,
+    Age, Bars, Batch, Batches, Chunk, Cover, Data, Lookup, MatrixRead, Part, Piece, Selection, SeriesTable, TableSpec,
+    Tail, Together, last_of, positions,
 };
 use tokio::time::{Instant, sleep};
 
@@ -78,6 +79,31 @@ pub(crate) struct Capture {
 /// Whether to try again: the cluster is changing, or does not answer.
 pub(crate) fn passes(error: &Error) -> bool {
     matches!(error, Error::Moved { .. } | Error::Unavailable(_) | Error::Fenced(_)) || error.is_storage()
+}
+
+/// What some nodes gave, first the rows of series that they have no more, and then the others.
+fn owners_last(
+    found: Vec<(NodeId, Vec<RecordBatch>)>,
+    map: Option<&TableMap>,
+    spec: &TableSpec,
+) -> Result<Vec<RecordBatch>> {
+    let Some(map) = map else { return Ok(found.into_iter().flat_map(|(_, rows)| rows).collect()) };
+    let (identity, placement) = (spec.identity(), spec.placement()?);
+    let (mut before, mut now) = (Vec::new(), Vec::new());
+    for (node, batches) in found {
+        for rows in batches {
+            let places = positions(&rows, &identity, &placement)?;
+            let some = |own: bool| {
+                let mask = places.iter().map(|&place| Some((*map.map.lookup(place).node == node) == own));
+                let mask: BooleanArray = mask.collect();
+                filter_record_batch(&rows, &mask).map_err(|error| Error::invalid(error.to_string()))
+            };
+            before.push(some(false)?);
+            now.push(some(true)?);
+        }
+    }
+    before.append(&mut now);
+    Ok(before)
 }
 
 impl Client {
@@ -420,8 +446,7 @@ impl Client {
             let (own, tail) = self.bars_tail(&table, lookup).await?;
             return table.read_table(&own, lookup, &tail).await;
         }
-        let spec = table.spec().await?;
-        let spans = table.spans(lookup).await?;
+        let (spec, spans) = table.aim(lookup).await?;
         let capture = self.capture(&table, &spans, &Selection::of(lookup, &spec), None).await?;
         table.read_with(lookup, &capture.tail).await
     }
@@ -431,8 +456,8 @@ impl Client {
     pub(crate) async fn bars_tail(&self, series: &SeriesTable, lookup: &Lookup) -> Result<(Table, Tail)> {
         let (_, source) =
             series.bars().await?.ok_or_else(|| Error::invalid(format!("{} has no bars", series.name())))?;
-        let spans = series.spans(lookup).await?;
-        let selection = Selection::of(lookup, &series.spec().await?);
+        let (spec, spans) = series.aim(lookup).await?;
+        let selection = Selection::of(lookup, &spec);
         let capture = self.capture(series, &spans, &selection, None).await?;
         let own = self.shared.catalog.load(series.name()).await?;
         let at = self.shared.catalog.load(&source).await?;
@@ -441,8 +466,8 @@ impl Client {
         }
         let source = self.table(&source).await?;
         let around = series.source_lookup(lookup).await?;
-        let selection = Selection::of(&around, &source.spec().await?);
-        let spans = source.spans(&around).await?;
+        let (spec, spans) = source.aim(&around).await?;
+        let selection = Selection::of(&around, &spec);
         let rows = self.capture(&source, &spans, &selection, None).await?.tail;
         let own = self.shared.catalog.load(series.name()).await?;
         let recent = series.recent_bars(&own, lookup, &rows).await?;
@@ -454,8 +479,7 @@ impl Client {
     /// Bars of any rows, computed now, live rows included.
     pub async fn aggregate(&self, table: &str, lookup: &Lookup, bars: &Bars) -> Result<RecordBatch> {
         let table = self.table(table).await?;
-        let spec = table.spec().await?;
-        let spans = table.spans(lookup).await?;
+        let (spec, spans) = table.aim(lookup).await?;
         let capture = self.capture(&table, &spans, &Selection::of(lookup, &spec), None).await?;
         table.aggregate(lookup, bars, &capture.tail).await
     }
@@ -500,8 +524,7 @@ impl Client {
         if table.bars().await?.is_some() {
             return table.last(lookup, &self.bars_tail(&table, lookup).await?.1).await;
         }
-        let spec = table.spec().await?;
-        let spans = table.spans(lookup).await?;
+        let (spec, spans) = table.aim(lookup).await?;
         let capture = self.capture(&table, &spans, &Selection::of(lookup, &spec), None).await?;
         table.last(lookup, &capture.tail).await
     }
@@ -513,31 +536,38 @@ impl Client {
         loop {
             let done = async {
                 let view = self.recent_view(table).await?;
-                let asked = view.members.values().map(|member| {
+                let asked = view.members.iter().map(|(node, member)| {
                     let request = Request::Recent { table: table.into(), selection: selection.clone(), last };
                     async move {
                         match ask(&*self.shared.network, &member.endpoint, request, ANSWER).await? {
                             Reply::Arrived(found) => {
-                                Ok(found.rows.into_iter().map(|rows| rows.batch).collect::<Vec<_>>())
+                                let rows =
+                                    found.rows.into_iter().map(|rows| rows.batch).filter(|rows| rows.num_rows() > 0);
+                                Ok((node.clone(), rows.collect::<Vec<_>>()))
                             }
                             _ => Err(odd()),
                         }
                     }
                 });
-                futures_util::future::try_join_all(asked).await
+                let found = futures_util::future::try_join_all(asked).await?;
+                Ok((view.clone(), found))
             };
             match done.await {
-                Ok(found) => {
-                    let several = found.iter().filter(|rows| !rows.is_empty()).count() > 1;
-                    let rows: Vec<RecordBatch> = found.into_iter().flatten().collect();
-                    if !last || !several {
-                        return Ok(rows);
-                    }
-                    // A series that has moved is at two nodes.
-                    let spec = self.table(table).await?.spec().await?;
+                Ok((view, found)) => {
+                    let several = found.iter().filter(|(_, rows)| !rows.is_empty()).count() > 1;
+                    let spec = if several { Some(self.table(table).await?.spec().await?) } else { None };
+                    let Some(spec) = spec.filter(|spec| last || spec.unique) else {
+                        return Ok(found.into_iter().flat_map(|(_, rows)| rows).collect());
+                    };
+                    // A series that has moved is at two nodes. The one that has it now got the later rows.
+                    let rows = owners_last(found, view.map.as_ref(), &spec)?;
                     let all = arrow_select::concat::concat_batches(&rows[0].schema(), &rows);
                     let all = all.map_err(|error| Error::invalid(error.to_string()))?;
-                    return Ok(vec![last_of(&all, &spec.identity(), spec.time.as_deref())?]);
+                    let (identity, time) = (spec.identity(), spec.time.as_deref());
+                    if last {
+                        return Ok(vec![last_of(&all, &identity, time)?]);
+                    }
+                    return Ok(vec![last_of(&all, &identity.into_iter().chain(time).collect::<Vec<_>>(), None)?]);
                 }
                 Err(error) if passes(&error) && Instant::now() < until => {
                     self.views.lock().unwrap_or_else(PoisonError::into_inner).remove(table);
@@ -568,10 +598,15 @@ impl Client {
     }
 
     /// Dense grids over a calendar, live rows included. The whole scan sees the table as it was at this moment.
-    pub async fn scan_matrix(&self, table: &str, scan: MatrixScan) -> Result<Batches> {
+    pub async fn iter_matrix(&self, table: &str, scan: MatrixRead) -> Result<Batches> {
         let table = self.table(table).await?;
         let tail = self.whole_tail(&table).await?;
-        table.scan_matrix_with(scan, &tail).await
+        table.iter_matrix_with(scan, &tail).await
+    }
+
+    /// The same as one grid for each field, whatever memory that takes.
+    pub async fn read_matrix(&self, table: &str, read: MatrixRead) -> Result<Batch> {
+        self.iter_matrix(table, read.at_once()).await?.whole().await
     }
 
     /// Rows as they come in. See `Start`.
@@ -603,7 +638,11 @@ impl Pinned {
         self.series.read_table(&self.at, lookup, &self.tail).await
     }
 
-    pub async fn scan_matrix(&self, scan: MatrixScan) -> Result<Batches> {
-        self.series.scan_matrix_table(self.at.clone(), scan, &self.tail).await
+    pub async fn iter_matrix(&self, scan: MatrixRead) -> Result<Batches> {
+        self.series.iter_matrix_table(self.at.clone(), scan, &self.tail).await
+    }
+
+    pub async fn read_matrix(&self, read: MatrixRead) -> Result<Batch> {
+        self.iter_matrix(read.at_once()).await?.whole().await
     }
 }

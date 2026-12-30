@@ -11,7 +11,7 @@ This is an early version: the API and what is stored can still change.
 
 ```toml
 [dependencies]
-ticklake = "0.1"
+ticklake = "0.2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -75,7 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-A program that only uses a lake that others serve does the same without `serve`. `table.scan_matrix` reads dense grids for
+A program that only uses a lake that others serve does the same without `serve`. `table.iter_matrix` reads dense grids for
 backtests. Bars, books and older versions of a table
 are in `lake.client()`.
 

@@ -37,18 +37,17 @@ with lake.mirror(
 ) as mirror:
     print(mirror.rows())
     print(mirror.last()["price"][0].as_py())`,
-    replay: `# Play stored ticks in time order
+    replay: `# Play all ticks in time order
 for batch in lake.replay(
     table, batch_rows=1, speed=2
 ):
     print(batch.column("price")[0].as_py())`,
     backtest: `# One NumPy column per symbol
-batch = next(lake.scan_matrix(
-    table, calendar, series=["${symbol}"],
+prices = lake.read_matrix(
+    table, calendar, keys=["${symbol}"],
     fields=["price"], by_day=False,
-    batch_size=len(calendar),
-))
-p = batch["price"][:, 0]
+)
+p = prices["price"][:, 0]
 print(f"{p[-1] / p[0] - 1:+.2%}")`,
   };
   const polars = mode === "write" || mode === "query";
@@ -125,16 +124,13 @@ let mut replay = lake.client().replay(
 while let Some(batch) = replay.next().await? {
     println!("{:?}", prices(&[batch]));
 }`,
-    backtest: `use ticklake::{BatchSize, Calendar, MatrixScan};
+    backtest: `use ticklake::{Calendar, MatrixRead};
 
-let size = times.len();
-let mut scan = MatrixScan::new(Calendar::Times(times));
-scan.size = BatchSize::Rows(size);
-scan.fields = Some(vec!["price".into()]);
+let mut read = MatrixRead::new(Calendar::Times(times));
+read.fields = Some(vec!["price".into()]);
 
-let mut batches = table.scan_matrix(scan).await?;
-let batch = batches.next().await?.ok_or("no ticks")?;
-let p = batch.field("price").ok_or("no prices")?;
+let matrix = table.read_matrix(read).await?;
+let p = matrix.field("price").ok_or("no prices")?;
 let change = p[p.len()-1] / p[0] - 1.0;
 println!("{:+.2}%", change * 100.0);`,
   };
@@ -148,8 +144,8 @@ fn prices(rows: &[RecordBatch]) -> Vec<f64> {
 }
 ` : "";
   const program = `// Cargo.toml dependencies
-// ticklake = "0.1"
-${mode === "sql" ? '// ticklake-sql = "0.1"\n' : ""}// tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+// ticklake = "0.2"
+${mode === "sql" ? '// ticklake-sql = "0.2"\n' : ""}// tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 use std::sync::Arc;
 ${mode === "subscribe" ? "use std::time::Duration;\n" : ""}use ticklake::arrow_array::{ArrayRef, Float64Array, RecordBatch, StringArray, TimestampMicrosecondArray};
 use ticklake::{Lake, TableSpec};
@@ -157,7 +153,7 @@ ${helper}
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let lake = Lake::open("memory://sample").await?;
-    let data = vec![${values.join(", ")}];
+    let data = vec![${values.map((p) => Number(p).toFixed(2)).join(", ")}];
     let times: Vec<i64> = (0..data.len()).map(|i| 1767605400000000 + i as i64 * 1_000_000).collect();
     let columns: [(&str, ArrayRef); 3] = [
         ("symbol", Arc::new(StringArray::from(vec!["${symbol}"; data.len()]))),

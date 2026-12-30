@@ -23,7 +23,7 @@ REPORTS = {
     ),
     "rust-indexes": (
         "34,000 securities in one read",
-        "One scan_matrix call returned the full 3,780-weekday history from S3 Express in 0.64 s. Median of five reads.",
+        "One read_matrix call returned the full 3,780-weekday history from S3 Express in 0.64 s. Median of five reads.",
     ),
     "rust-matrix": (
         "Matrix batches in memory",
@@ -242,7 +242,7 @@ def securities_report(source: str) -> str:
     commands = setup[setup.index("```bash") : setup.index("**Every read")].strip()
     return f"""## Full history and smaller selections
 
-One call to `scan_matrix` returned a 1 GB matrix in one batch. Each of the 34,000 columns represents
+One call to `read_matrix` returned a 1 GB matrix in one batch. Each of the 34,000 columns represents
 a security and each of the 3,780 rows represents a weekday. The synthetic dataset spans more than
 14 years and contains 64.1 million weights. Securities have different membership periods, so some
 cells have no value.

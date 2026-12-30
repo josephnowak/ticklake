@@ -21,7 +21,7 @@ use ticklake_iceberg::{iceberg, watermarks};
 use ticklake_store::SharedStore;
 use ticklake_table::{
     Age, ByKey, Claim, Data, FileRef, KeyIndex, Numbered, Piece, Selection, SeriesTable, TableSpec, arrow_schema,
-    conform_to, cpu, size_of, time_values,
+    conform_to, cpu, last_of, size_of, time_values,
 };
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until, timeout};
@@ -48,6 +48,9 @@ pub struct Limits {
     pub queue_bytes: usize,
     /// Segments stay in the manifest for so long after Iceberg has them, for subscribers that catch up.
     pub keep: Duration,
+    /// Files of a segment that could not be published for so long are written again. A node sets this to half of
+    /// `Maintenance::grace`, after which files without a name are deleted.
+    pub unnamed: Duration,
 }
 
 impl Default for Limits {
@@ -58,6 +61,7 @@ impl Default for Limits {
             memory_bytes: 1 << 30,
             queue_bytes: 64 << 20,
             keep: Duration::from_secs(600),
+            unnamed: Duration::from_secs(43_200),
         }
     }
 }
@@ -247,6 +251,8 @@ struct State {
 /// A segment that is being published. It stays until it is, so a retry writes nothing twice.
 #[derive(Debug)]
 struct Prepared {
+    /// Its files are not older than this.
+    since: Instant,
     /// All rows as one batch, which stays in memory in place of the many.
     whole: Option<Chunk>,
     files: Option<Vec<FileRef>>,
@@ -553,6 +559,8 @@ impl Shard {
         let bytes = chunk.bytes;
         let until = Instant::now() + TURN;
         let mut slow = Vec::new();
+        // Before the lock, or every reader and producer of the table would wait for it.
+        let mut record = self.wal.as_ref().map(|_| Wal::encode(&chunk.rows)).transpose()?;
         let taken = loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
@@ -579,9 +587,8 @@ impl Shard {
                     let position = Position { void, voids, ..position };
                     let map = state.map.as_ref().map_or(0, |map| map.version);
                     let chunk = Chunk { seq: state.next, map, ..chunk };
-                    let logged = self.wal.as_ref().map(|wal| {
-                        wal.append(&Record { producer: producer.into(), position, rows: chunk.rows.clone() })
-                    });
+                    let logged = self.wal.as_ref().zip(record.take());
+                    let logged = logged.map(|(wal, rows)| wal.append(producer, position, rows));
                     state.next += 1;
                     state.received.insert(producer.into(), position);
                     state.positions.push_back((chunk.seq, producer.into(), position));
@@ -846,7 +853,8 @@ impl Shard {
         wanted.bounds.filter(&rows.map_err(|error| Error::invalid(error.to_string()))?, &self.spec)
     }
 
-    /// The rows in memory, whether they are published or not. With `last` only the newest one of each series.
+    /// The rows in memory, whether they are published or not. With `last` only the newest one of each series. In a table with
+    /// unique rows, only the newest copy of each.
     pub fn recent(&self, selection: &Selection, last: bool) -> Result<Vec<RecordBatch>> {
         let wanted = self.wanted(selection);
         let chunks: Vec<Chunk> = {
@@ -855,7 +863,12 @@ impl Shard {
             hot.chain(&state.going).chain(&state.pending).filter(|chunk| !chunk.ids.is_empty()).cloned().collect()
         };
         if !last {
-            return chunks.iter().filter_map(|chunk| self.pick(chunk, &wanted).transpose()).collect();
+            let found = chunks.iter().filter_map(|chunk| self.pick(chunk, &wanted).transpose());
+            let found = found.collect::<Result<Vec<RecordBatch>>>()?;
+            let Some(first) = found.first().filter(|_| self.spec.unique) else { return Ok(found) };
+            let all = concat_batches(&first.schema(), &found).map_err(|error| Error::invalid(error.to_string()))?;
+            let cell: Vec<&str> = self.spec.identity().into_iter().chain(self.spec.time.as_deref()).collect();
+            return Ok(vec![last_of(&all, &cell, None)?]);
         }
         let time = self.spec.time.as_deref().ok_or_else(|| Error::invalid("the table has no time"))?;
         if wanted.bounds == Selection::default()
@@ -1072,6 +1085,7 @@ impl Shard {
             let map = state.going.last().map_or(0, |chunk| chunk.map);
             let boards = if state.going.is_empty() { Vec::new() } else { state.boards.clone() };
             publisher.prepared = Some(Prepared {
+                since: Instant::now(),
                 whole: None,
                 files: None,
                 first: state.durable_last + 1,
@@ -1088,24 +1102,37 @@ impl Shard {
         let Some(prepared) = &mut publisher.prepared else { return Ok(()) };
         // Side by side, because whoever waits for a release waits for both.
         let (first, last) = (prepared.first, prepared.last);
-        let rows = async {
-            if prepared.files.is_none() {
-                let (files, whole) = self.rows_of_segment(last).await?;
-                (prepared.files, prepared.whole) = (Some(files), whole);
+        loop {
+            let rows = async {
+                if prepared.files.is_none() {
+                    let (files, whole) = self.rows_of_segment(last).await?;
+                    (prepared.files, prepared.whole) = (Some(files), whole);
+                }
+                Ok::<_, Error>(())
+            };
+            let bars = async {
+                if prepared.bars.is_none() {
+                    prepared.bars = Some(bars_of_segment(&prepared.boards, first, last).await?);
+                }
+                Ok::<_, Error>(())
+            };
+            let (rows, bars) = futures_util::future::join(rows, bars).await;
+            rows.and(bars)?;
+            if prepared.since.elapsed() <= self.limits.unnamed {
+                break;
             }
-            Ok::<_, Error>(())
-        };
-        let bars = async {
-            if prepared.bars.is_none() {
-                prepared.bars = Some(bars_of_segment(&prepared.boards, first, last).await?);
-            }
-            Ok::<_, Error>(())
-        };
-        let (rows, bars) = futures_util::future::join(rows, bars).await;
-        rows.and(bars)?;
+            // Nothing names these files yet, so whoever cleans the table may be about to delete them. The rows are still here.
+            (prepared.files, prepared.whole, prepared.bars) = (None, None, None);
+            prepared.since = Instant::now();
+        }
 
         let mut next = match &publisher.manifest {
             Some(found) => found.body.clone(),
+            // A process that slept for days must not start again with a new one.
+            None if self.was_forgotten().await? => {
+                self.end();
+                return Err(self.ended());
+            }
             None => Manifest::new(self.table.name(), &self.node, self.instance),
         };
         let now = self.clock.now_us();
@@ -1380,11 +1407,20 @@ impl Shard {
     /// Put back what the log of an earlier life has beyond its manifest, publish it, and seal that
     /// life. If somebody sealed it before, the producers send those rows again, and nothing is done.
     pub async fn recover(self, records: Vec<Record>) -> Result<()> {
-        let Some(found) = self.manifests.read().await? else { return self.bring_back(None, records).await };
+        let Some(found) = self.manifests.read().await? else {
+            if self.was_forgotten().await? {
+                return Ok(());
+            }
+            return self.bring_back(None, records).await;
+        };
         if found.body.sealed {
             return Ok(());
         }
         self.bring_back(Some(found), records).await
+    }
+
+    async fn was_forgotten(&self) -> Result<bool> {
+        Manifest::was_forgotten(&self.store, self.table.name(), &self.node, self.instance).await
     }
 
     async fn bring_back(self, manifest: Option<Snapshot<Manifest>>, records: Vec<Record>) -> Result<()> {

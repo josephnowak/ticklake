@@ -125,7 +125,7 @@ print(sum(counts))
 ```
 
 Row counts add across independent parts. A rolling signal may need observations from the preceding part.
-Use [`scan_matrix`](guide-python.md#9-matrices) for a continuous calendar or pass
+Use [`iter_matrix`](guide-python.md#9-matrices) for a continuous calendar or pass
 the required overlap to your workers. Complete reads before their [snapshots expire](how-it-works.md#21-maintenance).
 
 **Next** · [Live cluster setup](guide-python.md#14-run-it-on-several-machines) · [Read consistency](how-it-works.md#13-reads) · [Python call index](guide-python.md#16-which-call-do-i-need)

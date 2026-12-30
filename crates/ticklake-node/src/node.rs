@@ -194,6 +194,36 @@ impl Node {
         self.health.forget(table);
     }
 
+    /// Let go of the tables that are gone, if nobody has told it: another engine can drop one, too.
+    async fn forget_gone(&self) -> Result<()> {
+        let tables = self.shared.catalog.live_tables().await?;
+        for shard in self.shards() {
+            let name = shard.table.name();
+            if !tables.iter().any(|table| table == name) && self.is_gone(name).await {
+                self.forget(name).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn is_gone(&self, table: &str) -> bool {
+        matches!(self.shared.catalog.load(table).await, Err(Error::NotFound(_)))
+    }
+
+    /// Publish the last rows of all tables.
+    async fn finish(&self) -> Result<()> {
+        for shard in self.shards() {
+            match shard.finish().await {
+                Ok(()) | Err(Error::Fenced(_)) => {}
+                Err(Error::NotFound(_)) if self.is_gone(shard.table.name()).await => {
+                    self.forget(shard.table.name()).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
     /// The table whose bars a table has. `None` if it is an ordinary one.
     async fn source_of(&self, table: &str) -> Result<Option<String>> {
         let life = self.life()?;
@@ -239,7 +269,8 @@ impl Node {
             memory: self.memory.clone(),
             health: self.health.clone(),
         };
-        Shard::open(series, shared.store.clone(), owner, shared.clock.clone(), self.config.limits, log).await
+        let limits = Limits { unnamed: self.config.maintenance.grace / 2, ..self.config.limits };
+        Shard::open(series, shared.store.clone(), owner, shared.clock.clone(), limits, log).await
     }
 
     /// Answer a request.
@@ -282,10 +313,15 @@ impl Node {
                     return done.map(Reply::Tail);
                 }
                 let shard = self.shard(&table, None).await?;
-                if shard.tail(&spans, &selection, None).is_err() {
-                    shard.refresh_map(true).await?;
-                }
-                Ok(Reply::Tail(shard.tail(&spans, &selection, watch)?))
+                let tail = match shard.tail(&spans, &selection, watch) {
+                    Ok(tail) => tail,
+                    // It may have got these keys a moment ago.
+                    Err(_) => {
+                        shard.refresh_map(true).await?;
+                        shard.tail(&spans, &selection, watch)?
+                    }
+                };
+                Ok(Reply::Tail(tail))
             }
             Request::Recent { table, selection, last } => {
                 let rows = match self.shard_of_bars(&table).await? {
@@ -382,6 +418,8 @@ impl Node {
         tasks.spawn(async move { node.keep_schedule().await });
         let node = self.clone();
         tasks.spawn(async move { node.keep_tables().await });
+        let node = self.clone();
+        tasks.spawn(async move { node.keep_small().await });
         // They only end by a panic, which must not go unseen.
         while let Some(ended) = tasks.join_next().await {
             if let Err(error) = ended
@@ -592,41 +630,29 @@ impl Node {
         let _ = self.lease.release().await;
     }
 
-    /// Learn what Iceberg has, and as the scheduler, publish and maintain the tables.
+    /// Learn what Iceberg has, and as the scheduler, publish the tables.
     async fn keep_tables(self: &Arc<Self>) {
-        let every = self.config.maintenance;
-        let look_every = LOOK_EVERY.min(every.promote_every);
-        let (mut looked, mut promoted, mut maintained) = (Instant::now(), Instant::now(), Instant::now());
+        let promote_every = self.config.maintenance.promote_every;
+        let look_every = LOOK_EVERY.min(promote_every);
+        let (mut looked, mut promoted) = (Instant::now(), Instant::now());
         loop {
             sleep(Duration::from_secs(1)).await;
             // One that has just begun to lead does at once what is due.
             let term = self.lease.valid();
-            let promotes = term.is_some() && promoted.elapsed() >= every.promote_every;
-            let maintains = term.is_some() && maintained.elapsed() >= every.maintain_every;
-            if !promotes && !maintains && looked.elapsed() < look_every {
+            let promotes = term.is_some() && promoted.elapsed() >= promote_every;
+            if !promotes && looked.elapsed() < look_every {
                 continue;
             }
             looked = Instant::now();
-            if (promotes || maintains)
-                && let Ok(tables) = self.shared.catalog.live_tables().await
-            {
-                if promotes {
-                    promoted = Instant::now();
-                }
-                if maintains {
-                    maintained = Instant::now();
-                }
+            if promotes && let Ok(tables) = self.shared.catalog.live_tables().await {
+                promoted = Instant::now();
                 for table in tables {
                     let Some(term) = self.lease.valid().filter(|now| Some(*now) == term) else { break };
-                    if promotes {
-                        self.health.note("promote", &table, &promote(&self.shared, &table, term).await);
-                        self.health.note("derive", &table, &update_derived(&self.shared, &table, term).await);
-                    }
-                    if maintains {
-                        self.health.note("maintain", &table, &maintain(&self.shared, &table, term, &every).await);
-                    }
+                    self.health.note("promote", &table, &promote(&self.shared, &table, term).await);
+                    self.health.note("derive", &table, &update_derived(&self.shared, &table, term).await);
                 }
             }
+            self.health.note("forget", "", &self.forget_gone().await);
             for shard in self.shards() {
                 let name = shard.table.name();
                 self.health.note("find bars", name, &self.find_boards(&shard).await);
@@ -635,16 +661,30 @@ impl Node {
         }
     }
 
+    /// As the scheduler, maintain the tables. On its own, because it can take hours, and no table waits so long to be published.
+    async fn keep_small(self: &Arc<Self>) {
+        let every = self.config.maintenance;
+        let mut maintained = Instant::now();
+        loop {
+            sleep(Duration::from_secs(1)).await;
+            let term = self.lease.valid();
+            if term.is_none() || maintained.elapsed() < every.maintain_every {
+                continue;
+            }
+            let Ok(tables) = self.shared.catalog.live_tables().await else { continue };
+            maintained = Instant::now();
+            for table in tables {
+                let Some(term) = self.lease.valid().filter(|now| Some(*now) == term) else { break };
+                self.health.note("maintain", &table, &maintain(&self.shared, &table, term, &every).await);
+            }
+        }
+    }
+
     /// Give the keys to the other nodes, publish everything and stop.
     pub async fn leave(self: &Arc<Self>) -> Result<()> {
         self.ask_scheduler(Request::Leave { node: self.config.name.clone() }, Duration::from_secs(120)).await?;
         self.state().leaving = true;
-        for shard in self.shards() {
-            match shard.finish().await {
-                Ok(()) | Err(Error::Fenced(_)) => {}
-                Err(error) => return Err(error),
-            }
-        }
+        self.finish().await?;
         self.lease.release().await?;
         self.sign.release().await
     }
@@ -653,12 +693,7 @@ impl Node {
     /// next life.
     pub async fn stop(self: &Arc<Self>) -> Result<()> {
         self.state().leaving = true;
-        for shard in self.shards() {
-            match shard.finish().await {
-                Ok(()) | Err(Error::Fenced(_)) => {}
-                Err(error) => return Err(error),
-            }
-        }
+        self.finish().await?;
         // Also of the tables that nobody asked it for: readers then know that it has nothing of them.
         let instance = self.state().life.as_ref().map(|life| life.instance);
         if let Some(instance) = instance {
