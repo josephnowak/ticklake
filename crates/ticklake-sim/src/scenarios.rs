@@ -205,7 +205,9 @@ fn a_deleted_table_leaves_nothing() {
     let times = [None, Some(1), Some(20), Some(60), Some(200)];
     let deaths = ["a", "b"].into_iter().flat_map(|name| times.map(|at| Some((name, at))));
     let cases = [None].into_iter().chain(deaths).flat_map(|death| [(death, true), (death, false)]);
-    for (death, at_once) in cases {
+    // Without a manifest of its own, only what it is told makes a node let go of its rows.
+    let cases = cases.flat_map(|(death, at_once)| [(death, at_once, true), (death, at_once, false)]);
+    for (death, at_once, is_published) in cases {
         Small::run(async |world| {
             let (client, _) = world.client().await;
             let mut nodes = Vec::new();
@@ -214,11 +216,13 @@ fn a_deleted_table_leaves_nothing() {
             }
             sleep(Duration::from_secs(5)).await;
             let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
-            feed.write(&rows(0..1000)).await.unwrap();
-            feed.flush().await.unwrap();
-            client.promote(TABLE).await.unwrap();
-            feed.write(&rows(1000..2000)).await.unwrap();
-            feed.flush().await.unwrap();
+            if is_published {
+                feed.write(&rows(0..1000)).await.unwrap();
+                feed.flush().await.unwrap();
+                client.promote(TABLE).await.unwrap();
+                feed.write(&rows(1000..2000)).await.unwrap();
+                feed.flush().await.unwrap();
+            }
             feed.write(&rows(2000..3000)).await.unwrap();
             drop(feed);
             let crash = |name: &str| {
@@ -256,8 +260,8 @@ fn a_deleted_table_leaves_nothing() {
             };
             // Another table can have the name at once, or after longer than a node waits before it publishes.
             for _ in 0..if at_once { 0 } else { 2 } {
-                assert_eq!(left("market/").await, [""; 0], "{death:?} {at_once}");
-                assert_eq!(left("nodes/manifests/").await, [""; 0], "{death:?} {at_once}");
+                assert_eq!(left("market/").await, [""; 0], "{death:?} {at_once} {is_published}");
+                assert_eq!(left("nodes/manifests/").await, [""; 0], "{death:?} {at_once} {is_published}");
                 sleep(Duration::from_secs(40)).await;
             }
             // The old client goes on, and does not know the series of the new table.
@@ -265,18 +269,26 @@ fn a_deleted_table_leaves_nothing() {
             spec.split.keys = Some(20);
             client.create_table(TABLE, &spec, schema()).await.unwrap();
             let read = async |lookup: &Lookup| sorted(&client.read(TABLE, lookup).await.unwrap());
-            assert_eq!(read(&Lookup::default()).await, [0; 0], "{death:?} {at_once}");
+            assert_eq!(read(&Lookup::default()).await, [0; 0], "{death:?} {at_once} {is_published}");
             if let Some((name, _)) = death {
                 world.start(name).await;
             }
             let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
             feed.write(&rows(5000..5100)).await.unwrap();
-            assert_eq!(read(&Lookup::default()).await, (5000..5100).collect::<Vec<_>>(), "{death:?} {at_once}");
+            assert_eq!(
+                read(&Lookup::default()).await,
+                (5000..5100).collect::<Vec<_>>(),
+                "{death:?} {at_once} {is_published}"
+            );
             feed.flush().await.unwrap();
             client.promote(TABLE).await.unwrap();
             sleep(Duration::from_secs(60)).await;
-            assert_eq!(read(&Lookup::default()).await, (5000..5100).collect::<Vec<_>>(), "{death:?} {at_once}");
-            assert_eq!(client.unpromoted(TABLE).await.unwrap(), 0, "{death:?} {at_once}");
+            assert_eq!(
+                read(&Lookup::default()).await,
+                (5000..5100).collect::<Vec<_>>(),
+                "{death:?} {at_once} {is_published}"
+            );
+            assert_eq!(client.unpromoted(TABLE).await.unwrap(), 0, "{death:?} {at_once} {is_published}");
         });
     }
 }
