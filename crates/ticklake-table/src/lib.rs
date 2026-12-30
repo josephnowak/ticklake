@@ -22,7 +22,7 @@ mod write;
 
 pub use bars::{Bars, Cover, Fold, MAP as BARS_MAP, Part, UPTO as BARS_UPTO, bars_of, is_late, upto as bars_upto};
 pub use chunks::{Chunk, Together};
-pub use encode::{cpu, run_inline};
+pub use encode::{cores, cpu, run_inline};
 pub use functions::{Function, call_function, register_function};
 pub use keys::{ByKey, KeyIndex, Numbered};
 pub use live_fold::{Found, LiveFold, Place};

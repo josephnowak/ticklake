@@ -4,6 +4,9 @@
 This is about the memory of a node, so
 nothing here reads from disk or S3. What it costs to write a segment to S3 has a section of its own, from another machine.
 
+**Since this was measured a node keeps its rows like `keys/row/each`.** "Today" below is the list of batches that it had before. The node itself,
+before and after, is in [rust-questdb](../rust-questdb/RESULTS.md).
+
 ## What comes out
 
 * **A structure for each key, with whole rows in it (`keys/row`), costs the least in total and is by far the fastest to read.** With 5,000 keys and

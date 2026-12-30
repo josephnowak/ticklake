@@ -38,7 +38,7 @@ pub(crate) fn parquet_error(error: ParquetError) -> Error {
 }
 
 /// How many things to do at once. A simulation is the same on every machine, whatever that has.
-pub(crate) fn cores() -> usize {
+pub fn cores() -> usize {
     if INLINE.load(Relaxed) {
         return 4;
     }

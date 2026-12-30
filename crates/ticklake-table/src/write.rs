@@ -187,7 +187,12 @@ impl std::fmt::Debug for RowGroup {
 }
 
 /// So many files are written at once, each by all cores: the next one starts while the last parts of another are sent.
-const FILES_AT_ONCE: usize = 2;
+const FILES_AT_ONCE: usize = 8;
+/// A segment becomes about so many files. Each is sent over a connection of its own, so all are on the store much sooner than one
+/// large file, and a compaction joins them soon.
+const FILES_OF_SEGMENT: usize = 4;
+/// But not files for fewer bytes of rows than this.
+const LEAST_FILE_BYTES: f64 = (16 << 20) as f64;
 
 /// Whether the rows of a series can go to files without a look at the others: its partitions depend only on its key and on
 /// the hour, files are sorted by series, and no row takes the place of another one.
@@ -260,7 +265,9 @@ pub(crate) async fn write_in_order(table: &Table, ids: &Ids, mut groups: Vec<Row
     let path = key.as_ref().map(PartitionKey::to_path);
     let names = Names::new(metadata, key.as_ref(), ids)?;
     let row_bytes = (size_of(&first) as f64 / first.num_rows().max(1) as f64).max(1.0);
-    let most = (spec.split.bytes as f64 / row_bytes) as usize;
+    let all = rest.rows + groups.iter().map(|group| group.rows).sum::<usize>();
+    let most = all.div_ceil(FILES_OF_SEGMENT).max((LEAST_FILE_BYTES / row_bytes) as usize);
+    let most = most.min((spec.split.bytes as f64 / row_bytes) as usize);
     let first = RowGroup { rows: rest.rows, batches: Box::new(std::iter::once(Ok(first)).chain(rest.batches)) };
     let (mut files, mut held) = (vec![Vec::new()], 0);
     for group in std::iter::once(first).chain(groups) {

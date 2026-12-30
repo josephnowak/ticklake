@@ -1,5 +1,6 @@
 //! Our object store as the storage of `iceberg-rust`.
 
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -20,8 +21,11 @@ use tokio::task::JoinHandle;
 
 use crate::convert::theirs;
 
-/// Parts of a multipart upload. A smaller file is one request.
+/// Parts of a multipart upload.
 const PART_BYTES: usize = 8 << 20;
+/// A file up to this size is one request, once it is complete. In parts it would be one for each, and two more. A larger one
+/// is on the store sooner in parts, and does not have to be in memory.
+const WHOLE_BYTES: usize = 32 << 20;
 
 /// The store of one catalog. Iceberg wants storage that serializes, to send plans between machines; a
 /// store does not, so one that was deserialized refuses every call.
@@ -89,7 +93,7 @@ impl Storage for StoreStorage {
     async fn write(&self, path: &str, data: Bytes) -> IcebergResult<()> {
         let (store, key) = self.at(path)?;
         // Every file has a name of its own, so nobody's is written over.
-        if data.len() <= PART_BYTES {
+        if data.len() <= WHOLE_BYTES {
             publish(&**store, &key, data, None).await.map_err(theirs)?;
         } else {
             store.put_parts(&key, parts_of(data)).await.map_err(theirs)?;
@@ -99,7 +103,15 @@ impl Storage for StoreStorage {
 
     async fn writer(&self, path: &str) -> IcebergResult<Box<dyn FileWrite>> {
         let (store, key) = self.at(path)?;
-        Ok(Box::new(Writer { store: store.clone(), key, data: BytesMut::new(), size: 0, upload: None, closed: false }))
+        Ok(Box::new(Writer {
+            store: store.clone(),
+            key,
+            data: BytesMut::new(),
+            ready: VecDeque::new(),
+            size: 0,
+            upload: None,
+            closed: false,
+        }))
     }
 
     async fn delete(&self, path: &str) -> IcebergResult<()> {
@@ -140,6 +152,19 @@ fn parts_of(mut data: Bytes) -> Vec<Bytes> {
     parts
 }
 
+/// Some pieces as one, without a copy if it is only one.
+fn joined(mut pieces: VecDeque<Bytes>) -> Bytes {
+    if pieces.len() < 2 {
+        return pieces.pop_front().unwrap_or_default();
+    }
+    let mut whole = BytesMut::with_capacity(pieces.iter().map(Bytes::len).sum());
+    // Each is gone once it is copied, so there are never two of the whole.
+    while let Some(piece) = pieces.pop_front() {
+        whole.extend_from_slice(&piece);
+    }
+    whole.freeze()
+}
+
 struct Reader {
     store: SharedStore,
     key: String,
@@ -161,6 +186,8 @@ struct Writer {
     key: String,
     /// What is too small for a part.
     data: BytesMut,
+    /// Parts that are not on their way: all of a file that may be small, and later the last one, which takes the end with it.
+    ready: VecDeque<Bytes>,
     size: u64,
     upload: Option<Sending>,
     closed: bool,
@@ -208,13 +235,21 @@ impl FileWrite for Writer {
             }
             std::mem::take(&mut self.data).freeze()
         };
-        let upload = self.upload.get_or_insert_with(|| Sending::start(self.store.clone(), self.key.clone()));
-        if upload.parts.send(Some(part)).await.is_err()
-            && let Some(upload) = self.upload.take()
+        self.ready.push_back(part);
+        if self.upload.is_none() && self.size <= WHOLE_BYTES as u64 {
+            return Ok(());
+        }
+        while self.ready.len() > 1
+            && let Some(part) = self.ready.pop_front()
         {
-            self.closed = true;
-            upload.finish().await.map_err(theirs)?;
-            return Err(theirs(Error::Storage(format!("the upload of {} ended early", self.key))));
+            let upload = self.upload.get_or_insert_with(|| Sending::start(self.store.clone(), self.key.clone()));
+            if upload.parts.send(Some(part)).await.is_err()
+                && let Some(upload) = self.upload.take()
+            {
+                self.closed = true;
+                upload.finish().await.map_err(theirs)?;
+                return Err(theirs(Error::Storage(format!("the upload of {} ended early", self.key))));
+            }
         }
         Ok(())
     }
@@ -223,7 +258,8 @@ impl FileWrite for Writer {
         if std::mem::replace(&mut self.closed, true) {
             return Err(theirs(Error::invalid(format!("{} is closed", self.key))));
         }
-        let data = std::mem::take(&mut self.data).freeze();
+        self.ready.extend(Some(std::mem::take(&mut self.data).freeze()).filter(|data| !data.is_empty()));
+        let data = joined(std::mem::take(&mut self.ready));
         let done = match self.upload.take() {
             None => self.store.put(&self.key, data, Condition::Always).await,
             Some(upload) => {
@@ -250,10 +286,19 @@ mod tests {
         let store: SharedStore = Arc::new(MemoryStore::default());
         let io = StoreStorage::file_io(store.clone(), "memory://lake".into());
         let piece = |size: usize, fill: usize| Bytes::from_iter((0..size).map(|at| (at * 7 + fill) as u8));
-        for (number, sizes) in [vec![], vec![10], vec![PART_BYTES], vec![3 << 20; 9], vec![20 << 20, 5, 9 << 20, 100]]
-            .into_iter()
-            .enumerate()
-        {
+        let files = [
+            vec![],
+            vec![10],
+            vec![PART_BYTES],
+            vec![3 << 20; 9],
+            vec![WHOLE_BYTES],
+            vec![WHOLE_BYTES + 1],
+            vec![WHOLE_BYTES, 1],
+            vec![3 << 20; 15],
+            vec![20 << 20, 5, 9 << 20, 100],
+            vec![20 << 20, 20 << 20, 5, 9 << 20, 100],
+        ];
+        for (number, sizes) in files.into_iter().enumerate() {
             let mut file = io.new_output(format!("memory://lake/{number}")).unwrap().writer().await.unwrap();
             let mut whole = Vec::new();
             for (fill, size) in sizes.into_iter().enumerate() {
@@ -266,7 +311,9 @@ mod tests {
             assert!(store.get(&number.to_string()).await.unwrap().data == whole, "file {number}");
         }
         let mut file = io.new_output("memory://lake/lost").unwrap().writer().await.unwrap();
-        file.write(piece(20 << 20, 0)).await.unwrap();
+        for fill in 0..3 {
+            file.write(piece(20 << 20, fill)).await.unwrap();
+        }
         drop(file);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(matches!(store.head("lost").await, Err(Error::NotFound(_))));

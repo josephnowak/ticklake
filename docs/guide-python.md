@@ -91,7 +91,7 @@ the scheduler, which decides who owns what.
 |---|---|---|
 | `bind`, `advertise` | `127.0.0.1:0` | where it listens, and how others reach it. Port 0 is any free one |
 | `memory_bytes` | 1 GB | for rows in memory. Published rows stay there until the room is needed |
-| `flush_every` | 30 seconds | how long rows wait before they become files on the store, or until they are 64 MB. Everybody sees them before that. Each time costs requests to the store |
+| `flush_every` | 30 seconds | how long rows wait before they become files on the store, or until they are 256 MB. Everybody sees them before that. Each time costs requests to the store |
 | `promote_every` | 10 minutes | how often those files are added to the Iceberg table, where other engines see them |
 | `maintain_every` | 1 hour | how often small files are joined, if there is enough to join, and old data and versions are removed |
 | `delete_after` | 1 day | how long a file stays that nothing uses any more. An hour at least. A load that takes longer from its first file to its commit would lose files |

@@ -6,7 +6,7 @@
     python network.py down NAME
 
 It runs where Coiled and the binaries are. Nodes keep their tables on S3 below LAKE (s3://BUCKET/testing/ticklake-RUN), which
-is deleted. `COILED_SOFTWARE` is an environment with a Dask that fits this one, and the credentials for S3 come from the
+is deleted. `COILED_SOFTWARE` can be an environment with a Dask that fits this one, and the credentials for S3 come from the
 variables of this process and go only to the two machines.
 """
 
@@ -54,11 +54,11 @@ class Machines:
         workers = sorted(self.client.scheduler_info(n_workers=-1)["workers"])
         self.server, self.sender = workers[:2]
         self.ip = self.server.split("//")[1].split(":")[0]
-        self.env = {key: os.environ[key] for key in KEYS if os.environ.get(key)}
+        self.cluster.send_private_envs({key: os.environ[key] for key in KEYS if os.environ.get(key)})
 
     def on(self, worker: str, script: str, timeout: float = 300, env: dict[str, str] | None = None) -> str:
         task = self.client.submit(
-            bash, script, timeout, {**self.env, **(env or {})}, workers=[worker], pure=False, retries=0
+            bash, script, timeout, env or {}, workers=[worker], pure=False, retries=0
         )
         return task.result(timeout + 60)
 
@@ -79,9 +79,9 @@ def up(name: str, kind: str, zone: str, count: int = 2) -> None:
         worker_vm_types=[kind],
         scheduler_vm_types=["c7i.large"],
         worker_disk_size=200,
+        software=os.environ.get("COILED_SOFTWARE"),
         region="us-east-2",
         backend_options={"zone_name": zone, "multizone": False},
-        software=os.environ["COILED_SOFTWARE"],
         workspace=os.environ.get("COILED_WORKSPACE"),
         idle_timeout="40 minutes",
         compute_purchase_option="on-demand",
@@ -106,14 +106,17 @@ def send(name: str) -> None:
 
 
 def start_node(machines: Machines, lake: str, words: list[str]) -> dict[str, object]:
+    # After these: `log`, and variables such as MEMORY_GB=8.
     flush_ms, flush_mb, net = words[2:5]
+    log = f"{DATA}/log" if "log" in words[5:] else ""
+    more = " ".join(word for word in words[5:] if "=" in word)
     script = f"""mkdir -p {DATA}; cd {HOME}
-        ADDRESS={machines.ip}:7420 setsid ./rust-questdb node {lake} {flush_ms} {flush_mb} {net} > {DATA}/node.log 2>&1 < /dev/null &
+        {more} ADDRESS={machines.ip}:7420 setsid ./rust-questdb node {lake} {flush_ms} {flush_mb} {net} {log} > {DATA}/node.log 2>&1 < /dev/null &
         for i in $(seq 200); do grep -q ready {DATA}/node.log && break; sleep 0.3; done
         pid=$({ALIVE} | head -1); setsid ./rust-questdb cpu $pid 7421 > /dev/null 2>&1 < /dev/null &
         sleep 0.5; grep -v ready {DATA}/node.log | head -5"""
     print(machines.on(machines.server, script).strip(), flush=True)
-    return {"server": "ticklake", "store": "s3", "flush_ms": int(flush_ms), "flush_mb": int(flush_mb), "net": net}
+    return {"server": "ticklake", "store": "s3", "flush_ms": int(flush_ms), "flush_mb": int(flush_mb), "net": net, "log": bool(log), "more": more}
 
 
 def start_questdb(machines: Machines, words: list[str]) -> dict[str, object]:
@@ -154,6 +157,9 @@ def run(name: str, cases: str, out: str, lake: str) -> None:
                     case "server":
                         machines.stop(used)
                         used = None
+                        connection = f"ws::addr={machines.ip}:9000"
+                        if words[1] == "adaptive":
+                            connection += ";request_durable_ack=local;durable_ack_keepalive_interval_millis=10"
                         note(json.dumps(start_questdb(machines, words)))
                     case "bulk" if words[1] == "ticklake":
                         # On the machine of the server, to S3 or to its disk, without a node.
@@ -169,8 +175,10 @@ def run(name: str, cases: str, out: str, lake: str) -> None:
                         note(machines.on(machines.sender, command, timeout=700, env=env).strip())
                         note(machines.on(machines.server, f"du -sb {DATA}/questdb/db").strip())
                     case system:
+                        more = " ".join(word for word in words[1:] if "=" in word)
+                        words = [word for word in words if "=" not in word]
                         where = used if system == "ticklake" else f"'{connection}'"
-                        command = f"cd {HOME} && timeout 200 ./rust-questdb {system} {where} {' '.join(words[1:])} 2>&1 | tail -4"
+                        command = f"cd {HOME} && {more} timeout 280 ./rust-questdb {system} {where} {' '.join(words[1:])} 2>&1 | tail -4"
                         note(machines.on(machines.sender, command, env=env).strip())
         finally:
             machines.stop(used)

@@ -482,7 +482,7 @@ impl Shard {
             let names: Vec<&str> = columns.iter().map(String::as_str).collect();
             let lookup = own.lookup(&self.spec, at.metadata().current_schema())?.select(&names);
             for rows in self.table.read_table(&at, &lookup, &tail).await? {
-                let ids = self.ledger().number(&rows)?.ids;
+                let ids = self.number(&rows)?.ids;
                 found.push((rows, ids));
             }
         }

@@ -5,8 +5,8 @@ mod block;
 mod boards;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::time::Duration;
 
 use arrow_array::RecordBatch;
@@ -19,7 +19,7 @@ use ticklake_iceberg::{iceberg, watermarks};
 use ticklake_store::SharedStore;
 use ticklake_table::{
     Age, Claim, Data, FileRef, KeyIndex, Numbered, Piece, RowGroup, Selection, SeriesTable, TableSpec, arrow_schema,
-    conform_to, cpu, last_of, size_of,
+    conform_to, cores, cpu, last_of, size_of,
 };
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until, timeout};
@@ -56,7 +56,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             flush_every: Duration::from_secs(30),
-            flush_bytes: 64 << 20,
+            flush_bytes: 256 << 20,
             memory_bytes: 1 << 30,
             queue_bytes: 64 << 20,
             keep: Duration::from_secs(600),
@@ -108,9 +108,10 @@ struct Arrival {
 
 /// Rows that a read gives at once.
 const ROWS_AT_ONCE: usize = 1 << 20;
-/// Rows that go to the encoder of a file at once, and those of a row group.
+/// Rows that go to the encoder of a file at once, and those of a row group at most and, if there are more, at least.
 const PIECE_ROWS: usize = 64 << 10;
 const GROUP_ROWS: usize = 1 << 20;
+const LEAST_ROWS: usize = 256 << 10;
 
 /// What this node knows of each series, by its number.
 #[derive(Debug)]
@@ -123,7 +124,7 @@ struct Ledger {
     /// Whose it is, as far as this was looked up.
     claimed: Vec<Option<Arc<str>>>,
     /// When its last row was accepted here, in microseconds.
-    heard: Vec<i64>,
+    heard: Vec<AtomicI64>,
     /// How often all claims were forgotten.
     forgotten: u64,
 }
@@ -135,7 +136,7 @@ impl Ledger {
         self.owned.resize(known, 0);
         self.starts.resize(known, 0);
         self.claimed.resize(known, None);
-        self.heard.resize(known, 0);
+        self.heard.resize_with(known, AtomicI64::default);
         Ok(found)
     }
 }
@@ -295,7 +296,8 @@ pub struct Shard {
     shape: Arc<Shape>,
     state: Mutex<State>,
     /// Whoever holds `state` may lock this, and never the other way round.
-    ledger: Mutex<Ledger>,
+    /// Batches of known series only read it, all at the same time.
+    ledger: RwLock<Ledger>,
     publisher: tokio::sync::Mutex<Publisher>,
     changed: Notify,
     store: SharedStore,
@@ -381,7 +383,7 @@ impl Shard {
             folded: Notify::new(),
             writer: writer_name(&node, instance).into(),
             schema,
-            ledger: Mutex::new(Ledger {
+            ledger: RwLock::new(Ledger {
                 keys: KeyIndex::new(&spec.identity(), spec.placement()?),
                 owned: Vec::new(),
                 starts: Vec::new(),
@@ -411,8 +413,18 @@ impl Shard {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn ledger(&self) -> MutexGuard<'_, Ledger> {
-        self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
+    fn ledger(&self) -> RwLockReadGuard<'_, Ledger> {
+        self.ledger.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn change_ledger(&self) -> RwLockWriteGuard<'_, Ledger> {
+        self.ledger.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The series of some rows, by their numbers.
+    fn number(&self, rows: &RecordBatch) -> Result<Numbered> {
+        let known = self.ledger().keys.number_known(rows)?;
+        known.map_or_else(|| self.change_ledger().number(rows), Ok)
     }
 
     fn ended(&self) -> Error {
@@ -484,8 +496,14 @@ impl Shard {
 
     /// The same for the series of a batch. What the current map says is remembered.
     fn check_series(&self, state: &State, series: &[u32]) -> Result<()> {
-        let mut ledger = self.ledger();
         let version = state.map.as_ref().map_or(0, |map| map.version);
+        if version != 0 && state.released.is_none() {
+            let ledger = self.ledger();
+            if series.iter().all(|&id| ledger.owned[id as usize] == version) {
+                return Ok(());
+            }
+        }
+        let mut ledger = self.change_ledger();
         for &id in series {
             let at = id as usize;
             if version == 0 || state.released.is_some() || ledger.owned[at] != version {
@@ -546,7 +564,7 @@ impl Shard {
         if self.look(&self.state(), producer, position)?.is_here {
             return self.confirm(producer, position).await;
         }
-        let found = self.ledger().number(&rows)?;
+        let found = self.number(&rows)?;
         let checked = self.check_series(&self.state(), &found.distinct);
         if checked.is_err() {
             self.refresh_map(true).await?;
@@ -559,7 +577,7 @@ impl Shard {
         self.wait_for_boards().await;
 
         let empty = rows.num_rows() == 0;
-        let ready = self.shape.prepare(&rows)?;
+        let ready = self.shape.prepare(&rows, &found.ids)?;
         let bytes = ready.bytes;
         let mut chunk = Chunk { seq: 0, map: 0, bytes: size_of(&rows), rows, ids: Arc::new(found.ids) };
         let until = Instant::now() + TURN;
@@ -616,7 +634,7 @@ impl Shard {
         let Some((logged, (block, number), position)) = taken else { return self.confirm(producer, position).await };
         // Next to those of others: this holds up nobody but who reads the same keys.
         let seq = chunk.seq;
-        block.append(number, &ready, &chunk.ids);
+        block.append(number, &ready);
         let slow = self.arrive(Arrival { chunk, distinct: found.distinct, producer: producer.into() });
         self.changed.notify_waiters();
         if !slow.is_empty() {
@@ -691,15 +709,20 @@ impl Shard {
         }
         let mut part = match state.pending.pop_back_if(|part| !part.is_closed) {
             Some(part) => part,
-            None => Part {
-                block: Arc::new(Block::new(self.shape.clone(), self.spec.time.as_deref())),
-                before: seq - 1,
-                last: seq - 1,
-                map,
-                bytes: 0,
-                since: Instant::now(),
-                is_closed: false,
-            },
+            None => {
+                // About as many rows come to a series as in the part before.
+                let before = state.pending.back().or(state.going.as_ref()).or(state.hot.back().map(|hot| &hot.part));
+                let room = before.map_or(0, |part| part.bytes / 2 / part.block.ids().len().max(1));
+                Part {
+                    block: Arc::new(Block::new(self.shape.clone(), self.spec.time.as_deref(), room)),
+                    before: seq - 1,
+                    last: seq - 1,
+                    map,
+                    bytes: 0,
+                    since: Instant::now(),
+                    is_closed: false,
+                }
+            }
         };
         self.memory.used.fetch_add(bytes, Relaxed);
         (part.last, part.map) = (seq, map);
@@ -759,8 +782,8 @@ impl Shard {
 
     fn hear(&self, series: &[u32]) {
         let now = self.clock.now_us();
-        let mut ledger = self.ledger();
-        series.iter().for_each(|&id| ledger.heard[id as usize] = now);
+        let ledger = self.ledger();
+        series.iter().for_each(|&id| ledger.heard[id as usize].store(now, Relaxed));
     }
 
     /// Make sure that these series are listed, and belong to the producer. If some belong to another one that still sends,
@@ -794,7 +817,7 @@ impl Shard {
         let mut state = self.state();
         // Rows of the producer before this one may still be on their way.
         state.handed_over = state.next - 1;
-        let mut ledger = self.ledger();
+        let mut ledger = self.change_ledger();
         if ledger.forgotten == forgotten {
             for (id, _) in new {
                 ledger.claimed[id as usize] = Some(claim.producer.clone());
@@ -813,15 +836,16 @@ impl Shard {
             return HashSet::new();
         }
         let ledger = self.ledger();
-        let quiet =
-            |key: &SeriesKey| ledger.keys.find(key.components()).is_none_or(|id| ledger.heard[id as usize] <= before);
+        let quiet = |key: &SeriesKey| {
+            ledger.keys.find(key.components()).is_none_or(|id| ledger.heard[id as usize].load(Relaxed) <= before)
+        };
         series.iter().map(|(key, _)| key).filter(|key| quiet(key)).cloned().collect()
     }
 
     /// Some keys may have no producer any more: look at the list before the next row.
     pub fn unclaim(&self) {
         self.table.forget_claims();
-        let mut ledger = self.ledger();
+        let mut ledger = self.change_ledger();
         ledger.claimed.fill(None);
         ledger.forgotten += 1;
     }
@@ -1054,7 +1078,9 @@ impl Shard {
         }
         let mut files = Vec::new();
         for own in divided.into_values() {
-            let groups = cut(own, GROUP_ROWS).into_iter().map(|group| {
+            // Each core gets one, if they are not too small for that.
+            let rows: usize = own.iter().map(|own| own.rows.len()).sum();
+            let groups = cut(own, rows.div_ceil(cores()).clamp(LEAST_ROWS, GROUP_ROWS)).into_iter().map(|group| {
                 let (block, names) = (block.clone(), names.clone());
                 let rows = group.iter().map(|own| own.rows.len()).sum();
                 let pieces = cut(group, PIECE_ROWS).into_iter();
@@ -1476,12 +1502,12 @@ impl Shard {
                     continue;
                 }
                 let rows = conform_to(&self.schema, &record.rows)?;
-                let ids = self.ledger().number(&rows)?.ids;
+                let ids = self.number(&rows)?.ids;
                 let map = state.map.as_ref().map_or(0, |map| map.version);
-                let ready = self.shape.prepare(&rows)?;
+                let ready = self.shape.prepare(&rows, &ids)?;
                 let seq = state.next;
                 let (block, number) = self.place(&mut state, seq, map, ready.bytes);
-                block.append(number, &ready, &ids);
+                block.append(number, &ready);
                 state.visible = seq;
                 state.next += 1;
                 state.received.insert(record.producer.clone(), record.position);

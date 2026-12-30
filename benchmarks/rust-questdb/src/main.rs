@@ -13,7 +13,8 @@
 //!
 //! `ADDRESS` is where a node listens, for clients on other machines. `SERVER_PID` can also be the address of a `cpu` there.
 //! A SHAPE of Ticklake with `+bars` also has a table with bars of a second, which the node keeps. `NAME` is that of a node.
-//! `MEMORY_GB` is the limit of a node, 6 if it is not set. `AHEAD` is how many batches of a producer of Ticklake can be on their way.
+//! `MEMORY_GB` is the limit of a node, 6 if it is not set. `AHEAD` is how many batches of a producer of Ticklake can be on their way,
+//! and `BUFFER_MB` what it keeps until that is on the store, 1024 if it is not set.
 //!
 //! Without a rate each producer sends as fast as it can. With one, a single producer gives away at the end of each window
 //! the rows that came in it, and somebody waits for them on the other side.
@@ -254,7 +255,8 @@ async fn ticklake(url: &str, case: Case) {
         // With a rate each batch is waited for, to know how long it took.
         let ahead = std::env::var("AHEAD").map_or(1 << 20, |ahead| ahead.parse().unwrap());
         let ahead = if case.rate > 0 { 0 } else { ahead };
-        let settings = ProducerSettings { buffer_bytes: 1 << 30, ahead, ..ProducerSettings::default() };
+        let buffer = std::env::var("BUFFER_MB").map_or(1 << 10, |size| size.parse::<usize>().unwrap()) << 20;
+        let settings = ProducerSettings { buffer_bytes: buffer, ahead, ..ProducerSettings::default() };
         let mut feed = connect(url).await.producer(&table, &format!("p{producer}"), settings).await.unwrap();
         for batch in &batches {
             feed.write(&with_times(batch, times(case.batch, now(), 1_000))).await.unwrap();

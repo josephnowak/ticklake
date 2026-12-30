@@ -90,11 +90,11 @@ impl Shape {
         }
     }
 
-    /// The rows side by side, but for texts, which are given apart: the column and the bytes of each row.
-    pub(super) fn prepare(&self, rows: &RecordBatch) -> Result<Prepared> {
+    /// A batch as it will be stored, so that little is left to do in its turn. `ids` has the series of each row.
+    pub(super) fn prepare(&self, rows: &RecordBatch, ids: &[u32]) -> Result<Prepared> {
         let mut words = vec![0; rows.num_rows() * self.width];
         if words.is_empty() {
-            return Ok(Prepared { words, texts: Vec::new(), bytes: 0 });
+            return Ok(Prepared::default());
         }
         let mut texts = Vec::new();
         for (column, values) in self.columns.iter().zip(rows.columns()) {
@@ -144,7 +144,14 @@ impl Shape {
             }
             bytes += text;
         }
-        Ok(Prepared { words, texts, bytes })
+        let (mut runs, mut start) = (Vec::new(), 0);
+        for end in 1..=ids.len() {
+            if end == ids.len() || ids[end] != ids[start] {
+                runs.push((ids[start], start..end));
+                start = end;
+            }
+        }
+        Ok(Prepared { words, texts, runs, bytes })
     }
 }
 
@@ -183,9 +190,13 @@ pub(super) struct Stretch {
 }
 
 /// A batch as it will be stored.
+#[derive(Default)]
 pub(super) struct Prepared {
     words: Vec<u64>,
+    /// The column and the bytes of each row.
     texts: Vec<(usize, Bytes)>,
+    /// Rows of one series that came one after another.
+    runs: Vec<(u32, Range<usize>)>,
     pub(super) bytes: usize,
 }
 
@@ -202,6 +213,7 @@ pub(super) struct Wish {
 }
 
 impl Wish {
+    #[cfg(test)]
     pub(super) const ALL: Self = Self { upto: u32::MAX, from: None, until: None };
 
     fn has(&self, time: i64) -> bool {
@@ -216,14 +228,17 @@ pub(super) struct Block {
     time: Option<usize>,
     /// By the number of the series.
     series: RwLock<Vec<Arc<OnceLock<Mutex<Own>>>>>,
+    /// Words for which a series gets room at once.
+    room: usize,
 }
 
 type Series = Arc<OnceLock<Mutex<Own>>>;
 
 impl Block {
-    pub(super) fn new(shape: Arc<Shape>, time: Option<&str>) -> Self {
+    /// `room` is how many bytes a series may have, so that its rows do not move again and again while they become more.
+    pub(super) fn new(shape: Arc<Shape>, time: Option<&str>, room: usize) -> Self {
         let time = time.and_then(|name| shape.schema.index_of(name).ok()).map(|at| shape.columns[at].at);
-        Self { shape, time, series: RwLock::default() }
+        Self { shape, time, series: RwLock::default(), room: room / size_of::<u64>() }
     }
 
     fn of(&self, ids: impl Iterator<Item = u32>) -> Vec<Option<Series>> {
@@ -231,13 +246,11 @@ impl Block {
         ids.map(|id| all.get(id as usize).cloned()).collect()
     }
 
-    /// Add a batch. `ids` has the series of each row. The batches of one series come one after another.
-    pub(super) fn append(&self, batch: u32, rows: &Prepared, ids: &[u32]) {
-        if ids.is_empty() {
-            return;
-        }
-        let Prepared { words, texts, .. } = rows;
-        let most = ids.iter().max().map_or(0, |&id| id as usize + 1);
+    /// Add a batch. The batches of one series come one after another.
+    pub(super) fn append(&self, batch: u32, rows: &Prepared) {
+        let Prepared { words, texts, runs, .. } = rows;
+        let width = self.shape.width;
+        let Some(most) = runs.iter().map(|(id, _)| *id as usize + 1).max() else { return };
         if self.series.read().unwrap_or_else(PoisonError::into_inner).len() < most {
             let mut all = self.series.write().unwrap_or_else(PoisonError::into_inner);
             if all.len() < most {
@@ -245,28 +258,27 @@ impl Block {
             }
         }
         let all = self.series.read().unwrap_or_else(PoisonError::into_inner);
-        let mut row = 0;
-        // Rows of one series often come together.
-        for run in ids.chunk_by(|one, next| one == next) {
-            let mut own = lock(all[run[0] as usize].get_or_init(Mutex::default));
-            for _ in run {
-                let start = own.words.len();
-                own.words.extend_from_slice(&words[row * self.shape.width..][..self.shape.width]);
+        for (id, run) in runs {
+            let own = all[*id as usize]
+                .get_or_init(|| Mutex::new(Own { words: Vec::with_capacity(self.room), ..Own::default() }));
+            let mut own = lock(own);
+            let first = own.words.len();
+            own.words.extend_from_slice(&words[run.start * width..run.end * width]);
+            for (start, at) in (first..).step_by(width).zip(run.clone()) {
                 own.words[start] |= u64::from(batch);
-                for (at, texts) in texts {
-                    let text = texts.of(row);
-                    own.words[start + at] = (own.bytes.len() as u64) << TEXT_BITS | text.len() as u64;
+                for (word, texts) in texts {
+                    let text = texts.of(at);
+                    own.words[start + word] = (own.bytes.len() as u64) << TEXT_BITS | text.len() as u64;
                     own.bytes.extend_from_slice(text);
                 }
-                if let Some(at) = self.time {
-                    let (time, count) = (own.words[start + at] as i64, start / self.shape.width);
-                    if time >= own.words[own.newest * self.shape.width + at] as i64 {
-                        own.newest = count;
+                if let Some(word) = self.time {
+                    let time = own.words[start + word] as i64;
+                    if time >= own.words[own.newest * width + word] as i64 {
+                        own.newest = start / width;
                     } else {
                         own.is_late = true;
                     }
                 }
-                row += 1;
             }
         }
     }
@@ -617,7 +629,7 @@ mod tests {
         for seed in 0..60 {
             let rng = &mut Rng::new(seed);
             let schema = batch(rng, 1, 0).0.schema();
-            let block = Block::new(Arc::new(Shape::new(&schema, &["name", "id"]).unwrap()), Some("time"));
+            let block = Block::new(Arc::new(Shape::new(&schema, &["name", "id"]).unwrap()), Some("time"), 100);
             let (mut all, mut places) = (Vec::new(), Vec::new());
             for number in 1..=rng.below(12) as u32 {
                 let count = rng.below(30) as usize;
@@ -625,7 +637,7 @@ mod tests {
                 // A slice, so that nothing depends on where its memory starts.
                 let start = (rng.below(3) as usize).min(count);
                 let (rows, ids) = (rows.slice(start, count - start), &ids[start..]);
-                block.append(number, &block.shape.prepare(&rows).unwrap(), ids);
+                block.append(number, &block.shape.prepare(&rows, ids).unwrap());
                 places.extend(ids.iter().map(|&id| (id, number)));
                 all.push(rows);
             }

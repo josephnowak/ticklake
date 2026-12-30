@@ -319,14 +319,15 @@ once: each waits for the table only to get its number. A series has a lock of it
 segment can be in the way. A row says in which batch it came. A batch can be read once all its rows are there, and all batches before it.
 [What was measured](../benchmarks/rust-memory/RESULTS.md).
 
-**While one part is written, the next one fills.** At 64 MB the rows of a table are closed, and new ones go to another part. Writers
+**While one part is written, the next one fills.** At 256 MB the rows of a table are closed, and new ones go to another part. Writers
 wait for the store only if the memory of the node is full before that.
 
 **Memory.** One limit for all tables of a node (1 GB by default). Published rows stay, because they make reads fast, and leave
 when room is needed: the oldest of any table first. If only unpublished rows are left, whoever writes waits until one file is
 published. **Accepted rows are never dropped.** The limit counts rows. Parsing, encoding and answers need more on top, so leave
-the machine some room. A segment is encoded in pieces of 64,000 rows, and each row group is sent as soon as it is ready, so there is no
-second copy of it. The exceptions are tables with `unique` rows, those sorted by time first, and those divided by another column than the key and
+the machine some room. A segment is encoded in pieces of 64,000 rows, so there is no second copy of its
+rows, only the compressed files. There are about four, sent at the same time: one of up to 32 MB in one request, a larger one in parts while
+it is made. The exceptions are tables with `unique` rows, those sorted by time first, and those divided by another column than the key and
 the time: their segments are put together in memory before they are written.
 
 **The log** is on by default, on the disk of the node, in a directory for each lake and name of a node. A node that restarts
@@ -342,7 +343,7 @@ those rows because they are on the store, and then tries the disk again. Until i
 
 | Setting | Default |
 |---|---|
-| publish after | 30 s, or 64 MB |
+| publish after | 30 s, or 256 MB |
 | memory for rows | 1 GB |
 | a subscriber may lag | 64 MB |
 
@@ -408,7 +409,7 @@ sequenceDiagram
 A Ticklake reader can see a received row before it is durable. [Producer acknowledgements](#10-producers)
 and the [failure table](#22-what-happens-when) describe what happens if a machine stops at each step.
 
-1. **Publish**, every 30 s or 64 MB of a table, by each node: its new rows become sorted Parquet files (lz4, because they will be joined
+1. **Publish**, every 30 s or 256 MB of a table, by each node: its new rows become sorted Parquet files (lz4, because they will be joined
    soon), and its manifest names them. **Now they are durable**, and every Ticklake reader sees them as files.
 2. **Promote**, every 10 minutes, by the scheduler: one commit adds the files of all nodes to the Iceberg table. Nothing is copied. **Now
    any engine sees them.**
@@ -708,7 +709,7 @@ is missing or doubled. Damaged disks, several bulk loads and other engines have 
 
 | What | Value | Can be changed |
 |---|---|---|
-| Publish a segment | 30 s or 64 MB | `flush_every`, `--publish-every`; the size only in Rust |
+| Publish a segment | 30 s or 256 MB | `flush_every`, `--publish-every`; the size only in Rust |
 | Memory of a node | 1 GB | `memory_bytes` |
 | Promote, maintain | 10 min, 1 hour | `promote_every`, `maintain_every`, `--promote-every`, `--maintain-every`. `promote` and `maintain` do it now |
 | The log of a node | on | `log`, `--log`, `--no-log` |
@@ -755,4 +756,19 @@ every second. The defaults of today were not measured. Details, and what was not
 In the 30-second test with four producers, Ticklake made 8.1 million rows/s readable and published
 5.9 million rows/s to S3 Express. These rates describe different stages of the same run. The test did
 not establish a long-term throughput limit.
+
+Since 2026-12-30 the rows of a series are by themselves in memory. Measured again that day on machines with 16 vCPU, with new values in each
+batch, segments of 256 MB as is the default, 8 GB for the node, and four producers:
+
+| | Ticklake | QuestDB 10.4 |
+|---|---:|---:|
+| For 40 s, accepted | **17.9 M rows/s** | 11.9 |
+| For 40 s, readable | **17.9 M rows/s** | 8.9 |
+| For 40 s, on S3 | 13.9 M rows/s | - |
+| For 40 s, accepted once it is on a disk | **11.2 M rows/s** | 5.4 |
+| A burst of 4 s, accepted | 20 M rows/s | **46** |
+| A burst of 4 s, readable | **20 M rows/s** | 12 |
+| From a producer to a reader, 1 M rows/s, p50 | 3.0 ms | 2.7 ms |
+
+The list of batches that a node had before took 30 M rows/s in such a burst, and showed rows after 1.9 ms. It took 10.5 for 40 s.
 
