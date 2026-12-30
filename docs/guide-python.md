@@ -478,7 +478,8 @@ Each mirror with keys of its own is work for the node. With 100,000 rows/s in ba
 each with its rows after about 70 ms, and fewer of them sooner: 200 after 2 ms
 ([measured](../benchmarks/rust-mirrors/RESULTS.md)).
 
-**A replay** gives stored rows again in the order of time, at once or at a pace:
+**A replay** gives all rows that the table has now, live ones included, in the order of time, at once or at a pace. For the rows that come in
+after that, `subscribe`:
 
 ```python
 for batch in lake.replay("market.trades", where={"option_id": 7}, start=start, speed=None):
@@ -498,20 +499,24 @@ close = np.round(np.random.default_rng(1).uniform(1, 500, (len(days), 3)), 2)
 weight = np.full_like(close, 1 / 3)
 lake.write_matrix("eq.daily", days, quotes, {"close": close, "weight": weight})
 
-for batch in lake.scan_matrix("eq.daily", days, series=quotes, fields=["close"]):
-    batch.times, batch.series, batch["close"]         # a row for each day, a column for each series, nothing is copied
+prices = lake.read_matrix("eq.daily", days, series=quotes)       # all at once
+np.testing.assert_array_equal(prices["close"], close)
+prices.times, prices.series, prices["close"]      # a row for each day, a column for each series, nothing is copied
 
-everything = next(lake.scan_matrix("eq.daily", days, series=quotes, batch_size=len(days)))
-np.testing.assert_array_equal(everything["close"], close)
+for batch in lake.iter_matrix("eq.daily", days, series=quotes, fields=["close"], batch_size="512MB"):
+    batch["close"]                                # the same in parts, for more than fits in memory
 ```
 
-A batch has as many days as take about 1 GiB. Say `batch_size` for a number of days, or `batch_bytes` for another size. The next
-batch is read while you compute; `prefetch=0` reads it only when you ask for it. The columns are the same in each batch.
+Each field takes 8 bytes for each day and series, so 10 years of 34,000 securities are about 0.7 GB.
+
+**`batch_size` is the memory of a batch**, with all its fields and the days that come again: 1 GiB if you do not say. For a number of days
+there is `batch_rows` instead. The next batch is read while you compute, so two of them are in memory; `prefetch=0` reads it only when
+you ask for it. The columns are the same in each batch.
 
 **To look back**, let each batch begin with some days of the one before:
 
 ```python
-for batch in lake.scan_matrix("eq.daily", days, fields=["close"], batch_size=30, overlap=5):
+for batch in lake.iter_matrix("eq.daily", days, fields=["close"], batch_rows=30, overlap=5):
     close = batch["close"]
     returns = close[5:] / close[:-5] - 1               # of 5 days, for batch.times[5:]
     windows = np.lib.stride_tricks.sliding_window_view(close, 5, axis=0)   # all windows of 5 days, without a copy
@@ -539,13 +544,13 @@ for index in (1, 2):
     lake.write_matrix("index.history", days, members, {"weight": weight})
 
 members = [(2, security) for security in securities]
-batch = next(lake.scan_matrix("index.history", days, series=members))
-np.testing.assert_array_equal(batch["weight"], weight)
+found = lake.read_matrix("index.history", days, series=members)
+np.testing.assert_array_equal(found["weight"], weight)
 
 lake.write_matrix("index.history", days, members, {"weight": weight}, replace=True)     # index 2 in this year, and no other
 ```
 
-* **Always give `series`** to `scan_matrix`. It says which index you want: without it, all of them are read, with a column for each
+* **Always give `series`.** It says which index you want: without it, all of them are read, with a column for each
   member of each index.
 * **`replace=True` empties the whole year** of that index, so give it all days of the year that you want to keep.
 * **A partition for each year suits large indexes.** For thousands of small ones, prefer
@@ -760,6 +765,6 @@ All of them are `ticklake.TicklakeError`.
 | know the last price, as fast as possible | `mirror` (in your process) or `recent` (one question) |
 | react to every row | `subscribe` |
 | get every row exactly once into another system | `subscribe(durable=True)` |
-| run a backtest over dates and series | `scan_matrix` |
+| run a backtest over dates and series | `read_matrix`, or `iter_matrix` if it does not fit in memory |
 | read the same data several times | `pin` |
 | divide a read among machines | `pin(...).split`, `read_chunk` |

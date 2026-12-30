@@ -1,6 +1,6 @@
 # Matrix scans in Rust
 
-## Batched `scan_matrix` reads in memory
+## Batched `iter_matrix` reads in memory
 
 For an S3 Express measurement of the current API, see [one index from a table of 100](../rust-indexes/RESULTS.md).
 This test isolates batching and overlap using an in-memory object store. Times are in seconds. Lower is better.
@@ -10,12 +10,12 @@ runs, by `matrix_speed` in the test `all` of `ticklake-table`.
 
 | Configuration | All dates | First batch |
 |---|---:|---:|
-| `scan_matrix`, batches of 1 GiB (4 of them) | **2.3 s** | 0.5 s |
+| `iter_matrix`, batches of 1 GiB (4 of them) | **2.3 s** | 0.5 s |
 | 1 GiB batches with 249 dates of overlap | 2.6 s | 0.5 s |
 | Five batches of 250 new dates with 249 dates of overlap | 3.5 s | 0.4 s |
 | Earlier `scan_window` API, 1,001 windows of 250 dates | 2.8 s | N/A |
 
-* The windows looked at every value to find out which series they had. `scan_matrix` has the same columns in each batch.
+* The windows looked at every value to find out which series they had. `iter_matrix` has the same columns in each batch.
 * 249 dates more in three batches are 2 GB that are copied from the batch before, which took 0.3 s. They are not decoded again.
 * Batches with a fixed number of dates do not end where files do. Files with dates in two batches are decoded twice.
 

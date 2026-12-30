@@ -521,11 +521,12 @@ since then when the call returns. Without it, only what comes from now on.
 `write_matrix` stores a row for each cell that has a value in some field. Any table with a time will do. Values are exact or
 refused: a price that a decimal or a count of units cannot hold is an error.
 
-`scan_matrix` reads dense grids over a calendar, in batches of consecutive rows. Values are decoded straight into the grids, on all cores,
+`iter_matrix` reads dense grids over a calendar, in batches of consecutive rows, and `read_matrix` all in one. Values are decoded straight into the grids, on all cores,
 and the caller gets these grids and no copies, in Python too. If a cell has several rows, the newest wins. On a calendar of days, a
 table with finer times gives the last value of each day.
 
-A task reads the next batches while you work: one by default, and never more than `prefetch`. Batches of a size in bytes end where a
+A task reads the next batches while you work: one by default, and never more than `prefetch`. A size in bytes (`batch_size`) counts
+all fields and the rows that come again. Such batches end where a
 file does if one ends near, because a file with rows in two batches is decoded twice. Each batch has memory of its own, so whoever
 keeps an array keeps that batch and no more. Rows that come again (`overlap`) are copied from the batch before, on all cores, instead of
 clearing them. The whole scan sees one moment of the table. Without a list of series it has a column for every series of the

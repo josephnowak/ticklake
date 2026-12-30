@@ -739,23 +739,23 @@ impl World {
                 }
             }
             if self.dice.chance(0.2) {
-                self.scan_matrix(&client).await;
+                self.iter_matrix(&client).await;
             }
         }
     }
 
     /// The matrix has the value of the last row of each option and day, as an ordinary read has it.
-    async fn scan_matrix(&self, client: &Client) {
+    async fn iter_matrix(&self, client: &Client) {
         let days = vec![20_832, 20_833];
         let series: Vec<SeriesKey> = (0..SYMBOLS as i64).map(SeriesKey::from).collect();
         let before = self.confirmed.borrow().clone();
         let Ok(rows) = client.read(TABLE, &Lookup::default()).await else { return };
-        let scan = ticklake_table::MatrixScan {
+        let scan = ticklake_table::MatrixRead {
             series: Some(series.clone()),
             fields: Some(vec!["n".into()]),
-            ..ticklake_table::MatrixScan::whole(ticklake_table::Calendar::Days(days.clone()))
+            ..ticklake_table::MatrixRead::whole(ticklake_table::Calendar::Days(days.clone()))
         };
-        let Ok(mut batches) = client.scan_matrix(TABLE, scan).await else { return };
+        let Ok(mut batches) = client.iter_matrix(TABLE, scan).await else { return };
         let Ok(Some(batch)) = batches.next().await else { return };
         let mut last = BTreeMap::<(i64, i64), (i64, i64)>::new();
         for batch in &rows {

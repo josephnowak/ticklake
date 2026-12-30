@@ -6,7 +6,7 @@ Ticklake is an open-source time-series database for backtesting, market data and
 Visit the [website](https://josephnowak.github.io/ticklake/) for interactive diagrams, code examples and detailed measurements.
 
 - **Run backtests in parallel.** Workers read history directly from S3 and write their own Parquet files. Publish a set of files to one Iceberg table in a single commit.
-- **Scan a portfolio as a matrix.** Use [`scan_matrix`](https://josephnowak.github.io/ticklake/docs.html#guide-9) to read batches of dates with a consistent column per instrument. Carry observations across batches for rolling calculations.
+- **Scan a portfolio as a matrix.** Use [`iter_matrix`](https://josephnowak.github.io/ticklake/docs.html#guide-9) to read batches of dates with a consistent column per instrument. Carry observations across batches for rolling calculations.
 - **Add live feeds when you need them.** [Nodes](https://josephnowak.github.io/ticklake/cluster.html) buffer recent rows, serve subscriptions and rebalance series ownership. The bucket is the only shared state.
 - **Use your existing tools.** Work in Python or Rust, query with [DataFusion SQL](https://josephnowak.github.io/ticklake/docs.html#sql), or serve results over [Arrow Flight SQL](https://josephnowak.github.io/ticklake/docs.html#flight).
 

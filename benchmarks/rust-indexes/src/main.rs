@@ -22,7 +22,7 @@ use ticklake_iceberg::{Catalog, Change, Retry, ours};
 use ticklake_s3::{S3Settings, S3Store};
 use ticklake_store::{Ids, LocalStore, SharedStore};
 use ticklake_table::partition::{identity, year};
-use ticklake_table::{Calendar, Matrix, MatrixScan, SeriesTable, TableSpec};
+use ticklake_table::{Calendar, Matrix, MatrixRead, SeriesTable, TableSpec};
 
 /// The first is Monday, 4 January 2010.
 pub const FIRST: i64 = 14_613;
@@ -195,11 +195,11 @@ fn key(index: i64, security: usize) -> SeriesKey {
 }
 
 async fn read(table: &SeriesTable, index: i64, times: &[i64], question: &Question) -> Result<ScalarBuffer<f64>> {
-    let scan = MatrixScan {
+    let scan = MatrixRead {
         series: Some(question.series.iter().map(|&at| key(index, at)).collect()),
-        ..MatrixScan::whole(Calendar::Days(question.days.iter().map(|&at| times[at]).collect()))
+        ..MatrixRead::whole(Calendar::Days(question.days.iter().map(|&at| times[at]).collect()))
     };
-    let batch = table.scan_matrix(scan).await?.next().await?.expect("a batch");
+    let batch = table.iter_matrix(scan).await?.next().await?.expect("a batch");
     // Shared, and not copied.
     Ok(batch.grids()[0].clone())
 }

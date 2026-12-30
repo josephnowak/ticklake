@@ -75,7 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-A program that only uses a lake that others serve does the same without `serve`. `table.scan_matrix` reads dense grids for
+A program that only uses a lake that others serve does the same without `serve`. `table.iter_matrix` reads dense grids for
 backtests. Bars, books and older versions of a table
 are in `lake.client()`.
 

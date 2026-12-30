@@ -15,7 +15,7 @@ use ticklake_core::{Result, Rng, SeriesKey, SystemClock};
 use ticklake_iceberg::{Catalog, Change, Divide, Retry, iceberg, ours};
 use ticklake_s3::{S3Settings, S3Store};
 use ticklake_store::{Condition, ETag, Ids, LocalStore, MemoryStore, Object, ObjectMeta, ObjectStore, SharedStore};
-use ticklake_table::{BatchSize, Calendar, Matrix, MatrixScan, SeriesTable, TableSpec};
+use ticklake_table::{BatchSize, Calendar, Matrix, MatrixRead, SeriesTable, TableSpec};
 
 /// Memory that keeps data files without hashing them, which costs more than all the rest.
 #[derive(Debug, Default)]
@@ -199,9 +199,9 @@ async fn run() -> Result<()> {
         let mut seconds = 0.0;
         for (field, name) in names.iter().enumerate() {
             let started = Instant::now();
-            let whole = MatrixScan::whole(Calendar::Days(times.clone()));
-            let scan = MatrixScan { series: Some(all_series.clone()), fields: Some(vec![name.clone()]), ..whole };
-            let found = table.scan_matrix(scan).await?.next().await?.expect("one batch");
+            let whole = MatrixRead::whole(Calendar::Days(times.clone()));
+            let scan = MatrixRead { series: Some(all_series.clone()), fields: Some(vec![name.clone()]), ..whole };
+            let found = table.iter_matrix(scan).await?.next().await?.expect("one batch");
             seconds += started.elapsed().as_secs_f64();
             if setting("VERIFY", 0) == 1 {
                 let wanted = values(field, 0..days, days, series, prices);
@@ -219,7 +219,7 @@ async fn run() -> Result<()> {
         for (what, size, overlap) in runs {
             let started = Instant::now();
             let mut batches = table
-                .scan_matrix(MatrixScan { size, overlap, ..MatrixScan::new(Calendar::Days(times.clone())) })
+                .iter_matrix(MatrixRead { size, overlap, ..MatrixRead::new(Calendar::Days(times.clone())) })
                 .await?;
             let (mut count, mut first) = (0, 0.0);
             while let Some(batch) = batches.next().await? {
@@ -236,7 +236,7 @@ async fn run() -> Result<()> {
         let some: Vec<SeriesKey> = (0..50).map(|at| SeriesKey::from(at * series as i64 / 50)).collect();
         let started = Instant::now();
         table
-            .scan_matrix(MatrixScan { series: Some(some), ..MatrixScan::whole(Calendar::Days(times)) })
+            .iter_matrix(MatrixRead { series: Some(some), ..MatrixRead::whole(Calendar::Days(times)) })
             .await?
             .next()
             .await?;

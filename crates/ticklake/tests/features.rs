@@ -650,8 +650,8 @@ async fn a_scan_is_narrowed_step_by_step() {
     let later = std::time::UNIX_EPOCH + Duration::from_secs(3600);
     assert_eq!(count(some().with("symbol", [2]).until(later)).await, 1);
     let calendar = ticklake::Calendar::Times(vec![0, 23 * hour, 47 * hour, 48 * hour]);
-    let grid = ticklake::MatrixScan { fields: Some(vec!["price".into()]), ..ticklake::MatrixScan::whole(calendar) };
-    let batch = table.scan_matrix(grid).await.unwrap().next().await.unwrap().unwrap();
+    let grid = ticklake::MatrixRead { fields: Some(vec!["price".into()]), ..ticklake::MatrixRead::whole(calendar) };
+    let batch = table.read_matrix(grid).await.unwrap();
     let values = batch.field("price").unwrap();
     assert_eq!(
         (batch.shape(), &values[..9]),

@@ -11,13 +11,14 @@
         feed.write(ticks)
 
 Tables go in and out as Arrow, and anything that gives Arrow is accepted: pyarrow, Polars, pandas, or a
-dictionary of columns. `scan_matrix` gives matrices as NumPy arrays, with a row for each time and a column for each series.
+dictionary of columns. `read_matrix` and `iter_matrix` give NumPy arrays, with a row for each time and a column for each series.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import sys
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -44,6 +45,7 @@ from ticklake._expressions import functions as _functions
 from ticklake._partitions import Auto, Partition, PartitionBy, auto, bucket, day, hour, month, truncate, year
 from ticklake._partitions import decode as _partitions_of
 from ticklake._partitions import encode as _partitions
+from ticklake._partitions import size as _size
 
 __all__ = [
     "Aggregate",
@@ -543,7 +545,7 @@ class Lake:
         table of bars, the bars with the newest rows of their source."""
         return _read(partial(self._core.read, table), self._table(table), where, start, end, columns)
 
-    def scan_matrix(
+    def read_matrix(
         self,
         table: str,
         calendar: Any,
@@ -551,38 +553,47 @@ class Lake:
         fields: Sequence[str] | None = None,
         series: Iterable[Any] | None = None,
         lives: Mapping[Any, tuple[Time | None, Time | None]] | None = None,
-        batch_size: int | None = None,
-        batch_bytes: int | None = None,
+        by_day: bool = True,
+    ) -> Batch:
+        """A dense NumPy array for each field: a row for each time of the calendar and a column for each series, all at once.
+        Each field takes `8 * len(calendar) * len(series)` bytes. For more than fits in memory there is `iter_matrix`, which
+        explains the arguments."""
+        return _read_matrix(
+            partial(self._core.iter_matrix, table), self._table(table), calendar, fields, series, lives, by_day
+        )
+
+    def iter_matrix(
+        self,
+        table: str,
+        calendar: Any,
+        *,
+        fields: Sequence[str] | None = None,
+        series: Iterable[Any] | None = None,
+        lives: Mapping[Any, tuple[Time | None, Time | None]] | None = None,
+        batch_size: int | str | None = None,
+        batch_rows: int | None = None,
         overlap: int = 0,
         prefetch: int = 1,
         by_day: bool = True,
     ) -> Iterator[Batch]:
-        """Dense NumPy arrays over a calendar of days, batch after batch: a row for each time and a column for each series.
+        """The same as `read_matrix`, but batch after batch, for more than fits in memory.
 
         * `series` are the columns, in this order. Without it they are all series of the table, sorted, also those that are listed
           later: their names alone tell something of the future.
         * `lives` says when each series was listed and delisted: `{key: (first, end)}`, where `end` is not in it any more and
           `None` is open. Values outside are hidden.
-        * A batch has `batch_size` new rows, or as many as take `batch_bytes`, which is 1 GiB unless you say otherwise.
+        * `batch_size` is the memory that a batch takes, such as `"512MB"`, with all its fields and the rows of `overlap`. It is
+          1 GiB unless you say otherwise. A batch has at least one new row, also if that takes more.
+        * With `batch_rows`, each batch has so many new rows instead, whatever memory that takes.
         * With `overlap`, a batch begins with so many rows of before, for calculations that look back.
-        * `prefetch` batches are read ahead while you compute, and take memory. With 0, each is read when you ask for it.
+        * `prefetch` batches are read ahead while you compute, and take memory too: with 1, two batches are there. With 0, each is
+          read when you ask for it.
         * With `by_day=False` the calendar has exact times. Otherwise a cell is the last value of its day (UTC).
 
-        For everything at once: `next(lake.scan_matrix(table, days, batch_size=len(days)))`. The whole scan sees one moment of the table."""
-        call = partial(self._core.scan_matrix, table)
-        return _scan_matrix(
-            call,
-            self._table(table),
-            calendar,
-            fields,
-            series,
-            lives,
-            batch_size,
-            batch_bytes,
-            overlap,
-            prefetch,
-            by_day,
-        )
+        All batches see one moment of the table, live rows included."""
+        call = partial(self._core.iter_matrix, table)
+        sizes = (batch_size, batch_rows, overlap, prefetch)
+        return _iter_matrix(call, self._table(table), calendar, fields, series, lives, sizes, by_day)
 
     def last(
         self, table: str, *, where: Mapping[str, Any] | None = None, start: Time | None = None, end: Time | None = None
@@ -669,9 +680,9 @@ class Lake:
         batch_rows: int = 10_000,
         speed: float | None = None,
     ) -> Iterator[pa.RecordBatch]:
-        """Stored rows once more in the order of time: as fast as possible, or at `speed` times real time. `order` names a
-        column that orders the rows of one time, such as the feed's number, and then a repeated row comes once. One time
-        partition is in memory at a time."""
+        """All rows that the table has now, live ones included, in the order of time: as fast as possible, or at `speed` times
+        real time. `order` names a column that orders the rows of one time, such as the feed's number, and then a repeated row
+        comes once. One time partition is in memory at a time. Rows that come in later are not in it: see `subscribe`."""
         known = self._table(table)
         replay = self._core.replay(table, known.selection(where, start, end), order, batch_rows, speed)
         while (rows := replay.next()) is not None:
@@ -950,22 +961,30 @@ def _read(
     return known.join(call(known.selection(where, start, end), None if columns is None else list(columns)), columns)
 
 
-def _scan_matrix(
+def _memory(batch_size: int | str | None) -> int:
+    if batch_size is None:
+        return 1 << 30
+    if not isinstance(batch_size, str) and batch_size < 1_000_000:
+        raise InvalidRequest(
+            f'batch_size is memory, such as "512MB", and {batch_size} bytes are too few. For a number of rows there is batch_rows'
+        )
+    return _size(batch_size)
+
+
+def _iter_matrix(
     call: Callable[..., Any],
     known: _Table,
     calendar: Any,
     fields: Sequence[str] | None,
     series: Iterable[Any] | None,
     lives: Mapping[Any, tuple[Time | None, Time | None]] | None,
-    batch_size: int | None,
-    batch_bytes: int | None,
-    overlap: int,
-    prefetch: int,
+    sizes: tuple[int | str | None, int | None, int, int],
     by_day: bool,
 ) -> Iterator[Batch]:
-    if batch_size is not None and batch_bytes is not None:
-        raise InvalidRequest("either batch_size or batch_bytes")
-    if min(overlap, prefetch, batch_size or 0, batch_bytes or 0) < 0:
+    batch_size, batch_rows, overlap, prefetch = sizes
+    if batch_size is not None and batch_rows is not None:
+        raise InvalidRequest("either batch_size or batch_rows")
+    if min(overlap, prefetch, batch_rows or 0) < 0:
         raise InvalidRequest("batches, overlap and prefetch cannot be negative")
     unit = "D" if by_day else known.unit
     life = None
@@ -973,11 +992,25 @@ def _scan_matrix(
         bound = lambda time: None if time is None else known.times([time], unit)[0]
         life = [(_parts(key), bound(first), bound(last)) for key, (first, last) in lives.items()]
     rows, wanted = known.times(calendar, unit), None if fields is None else list(fields)
-    size = 1 << 30 if batch_bytes is None else batch_bytes
-    batches = call(rows, by_day, wanted, _keys(series), life, batch_size, size, (overlap, prefetch))
+    batches = call(rows, by_day, wanted, _keys(series), life, batch_rows, _memory(batch_size), (overlap, prefetch))
     times = np.asarray(rows, dtype=np.int64).view(f"datetime64[{unit}]")
     times.flags.writeable = False
     return _batches(batches, times)
+
+
+def _read_matrix(
+    call: Callable[..., Any],
+    known: _Table,
+    calendar: Any,
+    fields: Sequence[str] | None,
+    series: Iterable[Any] | None,
+    lives: Mapping[Any, tuple[Time | None, Time | None]] | None,
+    by_day: bool,
+) -> Batch:
+    whole = next(_iter_matrix(call, known, calendar, fields, series, lives, (None, sys.maxsize, 0, 0), by_day), None)
+    if whole is None:
+        raise InvalidRequest("a matrix needs at least one time in its calendar")
+    return whole
 
 
 def _batches(batches: Any, times: np.ndarray) -> Iterator[Batch]:
@@ -1005,33 +1038,34 @@ class Snapshot:
     ) -> pa.Table:
         return _read(self._core.read, self._table, where, start, end, columns)
 
-    def scan_matrix(
+    def read_matrix(
         self,
         calendar: Any,
         *,
         fields: Sequence[str] | None = None,
         series: Iterable[Any] | None = None,
         lives: Mapping[Any, tuple[Time | None, Time | None]] | None = None,
-        batch_size: int | None = None,
-        batch_bytes: int | None = None,
+        by_day: bool = True,
+    ) -> Batch:
+        """As `Lake.read_matrix`."""
+        return _read_matrix(self._core.iter_matrix, self._table, calendar, fields, series, lives, by_day)
+
+    def iter_matrix(
+        self,
+        calendar: Any,
+        *,
+        fields: Sequence[str] | None = None,
+        series: Iterable[Any] | None = None,
+        lives: Mapping[Any, tuple[Time | None, Time | None]] | None = None,
+        batch_size: int | str | None = None,
+        batch_rows: int | None = None,
         overlap: int = 0,
         prefetch: int = 1,
         by_day: bool = True,
     ) -> Iterator[Batch]:
-        """As `Lake.scan_matrix`."""
-        return _scan_matrix(
-            self._core.scan_matrix,
-            self._table,
-            calendar,
-            fields,
-            series,
-            lives,
-            batch_size,
-            batch_bytes,
-            overlap,
-            prefetch,
-            by_day,
-        )
+        """As `Lake.iter_matrix`."""
+        sizes = (batch_size, batch_rows, overlap, prefetch)
+        return _iter_matrix(self._core.iter_matrix, self._table, calendar, fields, series, lives, sizes, by_day)
 
     def split(
         self,

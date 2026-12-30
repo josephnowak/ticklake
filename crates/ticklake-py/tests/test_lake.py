@@ -116,23 +116,23 @@ def test_matrices(lake):
     w = np.full_like(px, np.nan)
     w[5, 2] = 0.25
     lake.write_matrix("eq.daily", days, quotes, {"px": px, "w": w})
-    whole = next(lake.scan_matrix("eq.daily", days, series=quotes, batch_size=len(days)))
+    whole = lake.read_matrix("eq.daily", days, series=quotes)
     assert whole.series == (30, 10, 20) and whole.times.dtype == days.dtype and whole.fields == ("px", "w")
     assert whole.shape == (len(days), 3) and whole.nbytes == 2 * 8 * len(days) * 3
     np.testing.assert_array_equal(whole["px"], px)
     np.testing.assert_array_equal(whole["w"], w)
     lake.write_matrix("eq.daily", days[:1], [30], {"px": [[7.25]], "w": [[np.nan]]})
-    assert next(lake.scan_matrix("eq.daily", days[:1], series=[30], fields=["px"]))["px"].tolist() == [[7.25]]
+    assert lake.read_matrix("eq.daily", days[:1], series=[30], fields=["px"])["px"].tolist() == [[7.25]]
     px[0, 0] = 7.25
 
     order = np.argsort(quotes)
     for sizes in (
-        {"batch_size": 7},
-        {"batch_size": 7, "overlap": 5, "prefetch": 0},
-        {"batch_size": 3, "overlap": 20, "prefetch": 3},
-        {"batch_bytes": 500, "overlap": 2},
+        {"batch_rows": 7},
+        {"batch_rows": 7, "overlap": 5, "prefetch": 0},
+        {"batch_rows": 3, "overlap": 20, "prefetch": 3},
+        {"batch_size": "500B", "overlap": 2},
     ):
-        batches = list(lake.scan_matrix("eq.daily", days, fields=["px"], **sizes))
+        batches = list(lake.iter_matrix("eq.daily", days, fields=["px"], **sizes))
         start = 0
         for batch in batches:  # they stay valid
             assert batch.series == (10, 20, 30) and batch.overlap == min(start, sizes.get("overlap", 0))
@@ -141,9 +141,10 @@ def test_matrices(lake):
             np.testing.assert_array_equal(batch["px"], px[rows][:, order])
             start = rows.stop
         assert start == len(days) and len(batches) > 4
+        assert "batch_size" not in sizes or max(batch.nbytes for batch in batches) <= 500
 
     # Nothing is copied on the way out, nobody can change what others see, and what is kept outlives the scan.
-    scan = lake.scan_matrix("eq.daily", days, fields=["px"], batch_size=30)
+    scan = lake.iter_matrix("eq.daily", days, fields=["px"], batch_rows=30)
     batch = next(scan)
     kept, row = batch["px"], batch["px"][3:5]
     assert np.shares_memory(kept, batch["px"]) and np.shares_memory(kept, row)
@@ -154,13 +155,19 @@ def test_matrices(lake):
     np.testing.assert_array_equal(kept, px[:30][:, order])
 
     lives = {10: (None, date(2026, 1, 5)), 30: ("2026-02-01", None)}
-    (batch,) = lake.scan_matrix("eq.daily", days, lives=lives, fields=["px"])
+    (batch,) = lake.iter_matrix("eq.daily", days, lives=lives, fields=["px"])
     assert batch.series == (10, 30)
     inside = np.stack([days < np.datetime64("2026-01-05"), days >= np.datetime64("2026-02-01")], axis=1)
     np.testing.assert_array_equal(batch["px"], np.where(inside, px[:, [1, 0]], np.nan))
-    for odd in ({"batch_size": 1, "batch_bytes": 1}, {"batch_size": 0}, {"overlap": -1}, {"fields": ["quote"]}):
+    for odd in (
+        {"batch_size": "1GB", "batch_rows": 1},
+        {"batch_rows": 0},
+        {"batch_size": 30},
+        {"overlap": -1},
+        {"fields": ["quote"]},
+    ):
         with pytest.raises(ticklake.InvalidRequest):  # at once, and not with the first batch
-            lake.scan_matrix("eq.daily", days, **odd)
+            lake.iter_matrix("eq.daily", days, **odd)
     with pytest.raises(ticklake.InvalidRequest, match="exactly"):
         lake.write_matrix("eq.daily", days[:1], [30], {"px": [[0.125]], "w": [[1.0]]})
     with pytest.raises(ticklake.InvalidRequest, match="shape"):

@@ -34,7 +34,7 @@ use ticklake::node::{
     Client, Keep, NodeState, Overflow, ProducerSettings, ReplaySettings, Shared, Start, decode_chunk,
 };
 use ticklake::table::{
-    Bars, BatchSize, Calendar, FileRef, Life, Load, Lookup, Matrix, MatrixScan, Order, Selection, SeriesTable,
+    Bars, BatchSize, Calendar, FileRef, Life, Load, Lookup, Matrix, MatrixRead, Order, Selection, SeriesTable,
     TableSpec, Together,
 };
 use ticklake::{CacheLimits, Serve, cached, open_store, own_identity, serve, share};
@@ -224,10 +224,10 @@ fn scan_of(
     rows: Option<usize>,
     bytes: usize,
     ahead: (usize, usize),
-) -> PyResult<MatrixScan> {
+) -> PyResult<MatrixRead> {
     let calendar = if by_day { Calendar::Days(calendar) } else { Calendar::Times(calendar) };
     let life = |(series, from, until)| Ok::<(SeriesKey, Life), PyErr>((key(series)?, (from, until)));
-    Ok(MatrixScan {
+    Ok(MatrixRead {
         calendar,
         fields,
         series: series.map(keys).transpose()?,
@@ -410,7 +410,7 @@ impl Lake {
     }
 
     /// `ahead` has the rows that come again, and the batches that are read ahead.
-    fn scan_matrix(
+    fn iter_matrix(
         &self,
         py: Python<'_>,
         table: &str,
@@ -424,7 +424,7 @@ impl Lake {
         ahead: (usize, usize),
     ) -> PyResult<DenseBatches> {
         let scan = scan_of(calendar, by_day, fields, series, lives, rows, bytes, ahead)?;
-        Ok(DenseBatches(Mutex::new(wait(py, self.client.scan_matrix(table, scan))?)))
+        Ok(DenseBatches(Mutex::new(wait(py, self.client.iter_matrix(table, scan))?)))
     }
 
     fn producer(
