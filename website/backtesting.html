@@ -93,7 +93,7 @@
       </section>
       <section class="detail">
         <div>
-          <small>NumPy / scan_matrix</small>
+          <small>NumPy / iter_matrix</small>
           <h2>Carry two days into the next batch.</h2>
           <p>
             Ticklake decodes directly into a grid per field. Rows follow the calendar. No repeated grouping,
@@ -105,13 +105,13 @@
             <small>Python · daily close</small>
             <pre><code>ids = sorted(set(eligible) &amp; set(index_ids))
 if ids:
-    for batch in lake.scan_matrix(
-        "eq.daily", days, series=ids, fields=["close"],
-        batch_size=3, overlap=2, prefetch=1,
+    for batch in lake.iter_matrix(
+        "eq.daily", days, keys=ids, fields=["close"],
+        batch_rows=3, overlap=2, prefetch=1,
     ):
         prices = batch["close"]
         change = prices[2:] - prices[:-2]
-        evaluate(batch.times[2:], batch.series, change)</code></pre>
+        evaluate(batch.times[2:], batch.keys, change)</code></pre>
           </div>
           <p>
             This small example uses three new days per batch, a fixed universe and an application-defined
@@ -120,8 +120,8 @@ if ids:
           </p>
           <p>
             Each batch keeps the same column order. The first two dates in subsequent batches are copied from
-            the preceding batch. With longer calendars, choose a larger batch or use the default memory
-            budget. Vectorized NumPy operations can use
+            the preceding batch. With longer calendars, set <code>batch_size="512MB"</code> to limit the
+            memory of a batch, overlap included, or use the default of 1 GiB. Vectorized NumPy operations can use
             <a href="https://numpy.org/neps/nep-0038-SIMD-optimizations.html">SIMD instructions</a> where the
             CPU, operation and build support them. The window benchmark measures scanning, not a SIMD speedup.
           </p>
@@ -134,7 +134,7 @@ if ids:
         </div>
         <div>
           <p>
-            A single <code>scan_matrix</code> call returned a 1 GB matrix from S3 Express with
+            A single <code>read_matrix</code> call returned a 1 GB matrix from S3 Express with
             3,780 weekdays as rows and 34,000 securities as columns. The field contained 64.1 million
             synthetic weights across more than 14 years of history. Missing observations remain empty.
             The median of five reads on an eight-vCPU m6i.2xlarge includes opening the table and

@@ -66,7 +66,7 @@
 <div class="jump"><a href="#rust-questdb">All QuestDB scenarios →</a><a href="#matrixwrite">Icechunk layout study →</a></div>
 
 <h2 id="indexes">34,000 securities in one read</h2>
-<p>One <code>scan_matrix</code> call read the full history from S3 Express in <b>0.64 seconds</b>. The 1 GB result spans 3,780 weekdays and 34,000 securities, with one field containing 64.1 million synthetic weights.</p>
+<p>One <code>read_matrix</code> call read the full history from S3 Express in <b>0.64 seconds</b>. The 1 GB result spans 3,780 weekdays and 34,000 securities, with one field containing 64.1 million synthetic weights.</p>
 <p>The timer includes opening the table and returning the matrix in a single batch on an AWS m6i.2xlarge with eight vCPUs. Strategy calculations are outside the measurement.</p>
 <div class="units" id="index-units">Median of five reads in seconds. Lower is better.</div>
 <div class="sheet"><table aria-describedby="index-units"><thead><tr><th>Securities</th><th>History</th><th>Read time</th></tr></thead><tbody>
@@ -96,7 +96,7 @@
 <p><a class="link" href="docs.html#system-3/why-semidense-files-help-financial-workloads">Why we deferred semi-dense files for financial matrices →</a></p>
 <h2>How we test</h2><p>The Rust harnesses exercise the engine and Python drivers coordinate workloads, generate synthetic data and measure client-visible results. Each report identifies which code was used. Historical Python studies retain the findings without their runners. Reliability is tested separately with <a class="link" style="margin:0;display:inline" href="cluster.html#testing">TigerBeetle-style deterministic simulation</a>.</p><h2>All measurements</h2><div class="library"><a href="#rust-questdb"><small>Report 01 ↗</small><h3>Ticklake and QuestDB</h3><p>Network bursts, sustained writes, history, reads, durability, bars and failover. Separate two-machine and single-host runs.</p></a>
 <a href="#parallel-ingestion"><small>Report 02 ↗</small><h3>Parallel ingestion on S3</h3><p>1 to 16 workers on AWS EC2 with S3 Express. Compare shared keys, disjoint keys, trading days and task sizes.</p></a>
-<a href="#rust-indexes"><small>Report 03 ↗</small><h3>34,000 securities in one read</h3><p>One scan_matrix call returned the full 3,780-weekday history from S3 Express in 0.64 s. Median of five reads.</p></a>
+<a href="#rust-indexes"><small>Report 03 ↗</small><h3>34,000 securities in one read</h3><p>One read_matrix call returned the full 3,780-weekday history from S3 Express in 0.64 s. Median of five reads.</p></a>
 <a href="#rust-matrix"><small>Report 04 ↗</small><h3>Matrix batches in memory</h3><p>Compare first-batch latency and total scan time with different batch sizes and overlaps.</p></a>
 <a href="#rust-mirrors"><small>Report 05 ↗</small><h3>Mirrors per node</h3><p>Up to 5,000 subscribers of one node, each with its own connection, before and after the node learned to serve them together.</p></a>
 <a href="#rust-bars"><small>Report 06 ↗</small><h3>Bar expressions</h3><p>Single-core aggregation of four million ticks, including weighted prices and custom arithmetic. Network and storage excluded.</p></a>
@@ -1081,9 +1081,9 @@ first.</p>
 </div></div></section>
 <section class="study" id="rust-indexes" hidden>
     <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
-    <h1>34,000 securities in one read</h1><p>One scan_matrix call returned the full 3,780-weekday history from S3 Express in 0.64 s. Median of five reads.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-indexes/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-indexes">Browse benchmark code ↗</a></div></div>
+    <h1>34,000 securities in one read</h1><p>One read_matrix call returned the full 3,780-weekday history from S3 Express in 0.64 s. Median of five reads.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-indexes/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-indexes">Browse benchmark code ↗</a></div></div>
     <div class="research"><aside><small>In this report</small><a href="#rust-indexes-1">Full history and smaller selections</a><a href="#rust-indexes-2">How the scan was measured</a><a href="#rust-indexes-3">Write measurements</a><a href="#rust-indexes-4">Reproducing the study</a><a href="#rust-indexes-5">Parquet and Vortex 0.99</a></aside><div class="paper"><h2 id="rust-indexes-1">Full history and smaller selections</h2>
-<p>One call to <code>scan_matrix</code> returned a 1 GB matrix in one batch. Each of the 34,000 columns represents
+<p>One call to <code>read_matrix</code> returned a 1 GB matrix in one batch. Each of the 34,000 columns represents
 a security and each of the 3,780 rows represents a weekday. The synthetic dataset spans more than
 14 years and contains 64.1 million weights. Securities have different membership periods, so some
 cells have no value.</p>
@@ -1176,7 +1176,7 @@ ROUNDED=1 cargo run --release -- formats s3://bucket/testing/&lt;run-id&gt;     
 <p>Would another file format read a matrix faster? One index, whose files are <em>semi-dense</em>: a row for every day of the year for each
 security that has any weight in it. So the place of a value can be computed, without decoding the keys and days of all rows.</p>
 <ul>
-<li><strong>Parquet, ordinary</strong>: <code>scan_matrix</code>, which decodes them.</li>
+<li><strong>Parquet, ordinary</strong>: <code>iter_matrix</code>, which decodes them.</li>
 <li><strong>Parquet, semi-dense</strong>: a reader that computes the places.</li>
 <li><strong>Vortex</strong>: the same rows and the same way to read them, in one Vortex file for each year. It has no snapshots, so its times lack
 what Ticklake needs to open a table and to find its files.</li>
@@ -1467,8 +1467,8 @@ Parquet than our defaults.</p>
 <section class="study" id="rust-matrix" hidden>
     <div class="lead"><a class="eyebrow" href="#all">← All benchmarks</a>
     <h1>Matrix batches in memory</h1><p>Compare first-batch latency and total scan time with different batch sizes and overlaps.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-matrix/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-matrix">Browse benchmark code ↗</a></div></div>
-    <div class="research"><aside><small>In this report</small><a href="#rust-matrix-1">Matrix scans in Rust</a><a href="#rust-matrix-2">Batched scan_matrix reads in memory</a></aside><div class="paper"><h2 id="rust-matrix-1">Matrix scans in Rust</h2>
-<h2 id="rust-matrix-2">Batched <code>scan_matrix</code> reads in memory</h2>
+    <div class="research"><aside><small>In this report</small><a href="#rust-matrix-1">Matrix scans in Rust</a><a href="#rust-matrix-2">Batched iter_matrix reads in memory</a></aside><div class="paper"><h2 id="rust-matrix-1">Matrix scans in Rust</h2>
+<h2 id="rust-matrix-2">Batched <code>iter_matrix</code> reads in memory</h2>
 <p>For an S3 Express measurement of the current API, see <a href="#rust-indexes">the full history of 34,000 securities</a>.
 This test isolates batching and overlap using an in-memory object store. Times are in seconds. Lower is better.</p>
 <p>1,250 dates x 34,000 series x 10 fields (3.4 GB) of random values, m6i.2xlarge (8 vCPU), in-memory object store. Middle of three
@@ -1483,7 +1483,7 @@ runs, by <code>matrix_speed</code> in the test <code>all</code> of <code>ticklak
 </thead>
 <tbody>
 <tr>
-  <td><code>scan_matrix</code>, batches of 1 GiB (4 of them)</td>
+  <td><code>iter_matrix</code>, batches of 1 GiB (4 of them)</td>
   <td style="text-align:right"><strong>2.3 s</strong></td>
   <td style="text-align:right">0.5 s</td>
 </tr>

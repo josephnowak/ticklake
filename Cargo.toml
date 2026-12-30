@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -17,18 +17,18 @@ categories = ["database-implementations", "finance"]
 [workspace.dependencies]
 # Ours have a version too, because that is what a published crate asks for. `ticklake-conformance` has none: it is only for
 # tests and is not published, and without a version cargo leaves it out.
-ticklake = { version = "0.1.0", path = "crates/ticklake" }
-ticklake-core = { version = "0.1.0", path = "crates/ticklake-core" }
-ticklake-store = { version = "0.1.0", path = "crates/ticklake-store" }
-ticklake-control = { version = "0.1.0", path = "crates/ticklake-control" }
+ticklake = { version = "0.2.0", path = "crates/ticklake" }
+ticklake-core = { version = "0.2.0", path = "crates/ticklake-core" }
+ticklake-store = { version = "0.2.0", path = "crates/ticklake-store" }
+ticklake-control = { version = "0.2.0", path = "crates/ticklake-control" }
 ticklake-conformance = { path = "crates/ticklake-conformance" }
-ticklake-finance = { version = "0.1.0", path = "crates/ticklake-finance" }
-ticklake-gateway = { version = "0.1.0", path = "crates/ticklake-gateway" }
-ticklake-iceberg = { version = "0.1.0", path = "crates/ticklake-iceberg" }
-ticklake-node = { version = "0.1.0", path = "crates/ticklake-node" }
-ticklake-s3 = { version = "0.1.0", path = "crates/ticklake-s3" }
-ticklake-sql = { version = "0.1.0", path = "crates/ticklake-sql" }
-ticklake-table = { version = "0.1.0", path = "crates/ticklake-table" }
+ticklake-finance = { version = "0.2.0", path = "crates/ticklake-finance" }
+ticklake-gateway = { version = "0.2.0", path = "crates/ticklake-gateway" }
+ticklake-iceberg = { version = "0.2.0", path = "crates/ticklake-iceberg" }
+ticklake-node = { version = "0.2.0", path = "crates/ticklake-node" }
+ticklake-s3 = { version = "0.2.0", path = "crates/ticklake-s3" }
+ticklake-sql = { version = "0.2.0", path = "crates/ticklake-sql" }
+ticklake-table = { version = "0.2.0", path = "crates/ticklake-table" }
 
 # Arrow and Parquet follow the versions of `iceberg`.
 arrow-array = "58.4"

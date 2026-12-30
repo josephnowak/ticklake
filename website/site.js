@@ -114,7 +114,7 @@ const lessons = [
   {
     title: "Roll through a price matrix",
     description:
-      "Use scan_matrix() to read prices in batches with a stable column order. Overlap carries the last observations forward while Ticklake prefetches the next batch. Slide a three-day window to see the returns available at each step.",
+      "Use iter_matrix() to read prices in batches with a stable column order. Overlap carries the last observations forward while Ticklake prefetches the next batch. Slide a three-day window to see the returns available at each step.",
     page: "backtesting.html",
     link: "Explore parallel backtesting",
     initial: 0,
@@ -250,7 +250,7 @@ const reports = [
       ["One security, all days", 0.05],
     ],
     notes:
-      "One scan_matrix call returned the full 3,780-weekday history of synthetic weights from S3 Express. Each time is the median of five reads on an eight-vCPU m6i.2xlarge, including opening the table.",
+      "One read_matrix call returned the full 3,780-weekday history of synthetic weights from S3 Express. Each time is the median of five reads on an eight-vCPU m6i.2xlarge, including opening the table.",
     source: "rust-indexes",
   },
 ];

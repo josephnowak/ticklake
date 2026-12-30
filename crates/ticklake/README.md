@@ -11,7 +11,7 @@ This is an early version: the API and what is stored can still change.
 
 ```toml
 [dependencies]
-ticklake = "0.1"
+ticklake = "0.2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
