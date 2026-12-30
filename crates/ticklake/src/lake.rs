@@ -63,6 +63,11 @@ impl Lake {
         Ok(Table { client: self.client.clone(), series: self.client.table(name).await? })
     }
 
+    /// Forget a table. Its files stay, or with `delete_files` they are deleted at once, which cannot be undone.
+    pub async fn drop_table(&self, name: &str, delete_files: bool) -> Result<()> {
+        self.client.drop_table(name, delete_files).await
+    }
+
     /// The names of all tables.
     pub async fn tables(&self) -> Result<Vec<String>> {
         self.client.tables().await
@@ -172,10 +177,10 @@ impl Table {
         self.client.retire(self.name(), keys).await
     }
 
-    /// Forget rows that are older than so many days, and the oldest days while the table has more than so many bytes. Nothing is
-    /// no limit. The next maintenance of a node goes by it.
-    pub async fn set_retention(&self, keep_days: Option<u32>, keep_bytes: Option<u64>) -> Result<()> {
-        self.series.set_retention(keep_days, keep_bytes).await
+    /// Change how much is kept, such as `|keep| keep.keep_bytes = Some(500 << 30)`: `keep_days`, `keep_bytes`,
+    /// `keep_commits_days` and `keep_commits_bytes`. The next maintenance of a node goes by it.
+    pub async fn set_retention(&self, change: impl FnOnce(&mut TableSpec)) -> Result<()> {
+        self.series.set_retention(change).await
     }
 
     /// The table as Iceberg has it, without live rows.

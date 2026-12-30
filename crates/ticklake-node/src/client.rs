@@ -30,13 +30,13 @@ const PATIENCE: Duration = Duration::from_secs(40);
 pub(crate) const ANSWER: Duration = Duration::from_secs(5);
 
 /// By table, who was there, and when.
-type Views = HashMap<String, (Instant, Arc<View>)>;
+pub(crate) type Views = HashMap<String, (Instant, Arc<View>)>;
 
 #[derive(Clone, Debug)]
 pub struct Client {
     pub(crate) shared: Shared,
-    tables: Arc<Mutex<HashMap<String, Arc<SeriesTable>>>>,
-    views: Arc<Mutex<Views>>,
+    pub(crate) tables: Arc<Mutex<HashMap<String, Arc<SeriesTable>>>>,
+    pub(crate) views: Arc<Mutex<Views>>,
     leader: Arc<Mutex<Leader>>,
     /// All subscribers of this client share one look at who is there.
     members: Arc<tokio::sync::Mutex<Seen>>,

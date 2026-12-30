@@ -13,6 +13,8 @@ const ORDER: &str = "ticklake.order";
 const UNIQUE: &str = "ticklake.unique";
 const KEEP_DAYS: &str = "ticklake.keep-days";
 const KEEP_BYTES: &str = "ticklake.keep-bytes";
+const KEEP_COMMITS_DAYS: &str = "ticklake.keep-commits-days";
+const KEEP_COMMITS_BYTES: &str = "ticklake.keep-commits-bytes";
 const CLAIM_IDLE: &str = "ticklake.claim-idle-s";
 const KNOWN_AT: &str = "ticklake.known-at";
 /// And the name of the column.
@@ -58,6 +60,10 @@ pub struct TableSpec {
     pub keep_days: Option<u32>,
     /// The oldest days go, while the files of the table have more bytes than this. See `SeriesTable::shrink`.
     pub keep_bytes: Option<u64>,
+    /// Old commits can be read for so many days. `None`: as long as the node says, which is 7 days.
+    pub keep_commits_days: Option<u32>,
+    /// The oldest commits go, while the files that only old ones have are more bytes than this.
+    pub keep_commits_bytes: Option<u64>,
     /// A key whose producer has sent nothing for so many seconds is free for another one. `None` is never.
     pub claim_idle_s: Option<u32>,
     /// Integer columns that count units, with so many of them in 1: 64 for prices in 1/64. Matrices hold the
@@ -81,6 +87,8 @@ impl TableSpec {
             known_at: None,
             keep_days: None,
             keep_bytes: None,
+            keep_commits_days: None,
+            keep_commits_bytes: None,
             claim_idle_s: Some(CLAIM_IDLE_S),
             units: BTreeMap::new(),
         }
@@ -218,14 +226,15 @@ impl TableSpec {
         Ok(())
     }
 
-    /// The names of the properties of `retention`.
-    pub(crate) const RETENTION: [&'static str; 2] = [KEEP_DAYS, KEEP_BYTES];
-
     /// What a table keeps, as its properties.
     pub(crate) fn retention(&self) -> HashMap<String, String> {
-        let days = self.keep_days.map(|days| (KEEP_DAYS.to_owned(), days.to_string()));
-        let bytes = self.keep_bytes.map(|bytes| (KEEP_BYTES.to_owned(), bytes.to_string()));
-        days.into_iter().chain(bytes).collect()
+        let all = [
+            (KEEP_DAYS, self.keep_days.map(u64::from)),
+            (KEEP_BYTES, self.keep_bytes),
+            (KEEP_COMMITS_DAYS, self.keep_commits_days.map(u64::from)),
+            (KEEP_COMMITS_BYTES, self.keep_commits_bytes),
+        ];
+        all.into_iter().filter_map(|(name, limit)| Some((name.to_owned(), limit?.to_string()))).collect()
     }
 
     /// The specification that a table was created with, and its partitions of today.
@@ -260,16 +269,10 @@ impl TableSpec {
             split: Split::of(properties)?,
             order,
             known_at: properties.get(KNOWN_AT).cloned(),
-            keep_days: match properties.get(KEEP_DAYS).map(|days| days.parse()) {
-                None => None,
-                Some(Ok(days)) => Some(days),
-                Some(Err(_)) => return Err(Error::invalid(format!("{KEEP_DAYS} is no number"))),
-            },
-            keep_bytes: match properties.get(KEEP_BYTES).map(|bytes| bytes.parse()) {
-                None => None,
-                Some(Ok(bytes)) => Some(bytes),
-                Some(Err(_)) => return Err(Error::invalid(format!("{KEEP_BYTES} is no number"))),
-            },
+            keep_days: number(properties, KEEP_DAYS)?,
+            keep_bytes: number(properties, KEEP_BYTES)?,
+            keep_commits_days: number(properties, KEEP_COMMITS_DAYS)?,
+            keep_commits_bytes: number(properties, KEEP_COMMITS_BYTES)?,
             claim_idle_s: match properties.get(CLAIM_IDLE).map(|text| text.parse()) {
                 None => Some(CLAIM_IDLE_S),
                 Some(Ok(0)) => None,
@@ -280,6 +283,11 @@ impl TableSpec {
             units: units.collect::<Result<_>>()?,
         })
     }
+}
+
+fn number<T: std::str::FromStr>(properties: &HashMap<String, String>, name: &str) -> Result<Option<T>> {
+    let read = |text: &String| text.parse().map_err(|_| Error::invalid(format!("{name} is no number")));
+    properties.get(name).map(read).transpose()
 }
 
 pub(crate) fn missing(name: &str) -> Error {

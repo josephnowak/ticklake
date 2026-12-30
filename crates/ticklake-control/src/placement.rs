@@ -23,7 +23,11 @@ impl TableMap {
         if table.is_empty() {
             return Err(Error::invalid("a table needs a name"));
         }
-        Ok(DocumentStore::new(store, format!("scheduler/placement/v1/tables/{}.json", hashed(table))))
+        Ok(DocumentStore::new(store, Self::key(table)))
+    }
+
+    pub fn key(table: &str) -> String {
+        format!("scheduler/placement/v1/tables/{}.json", hashed(table))
     }
 }
 

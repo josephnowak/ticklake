@@ -1318,6 +1318,28 @@ impl Shard {
         }
     }
 
+    /// The table is gone, and its rows with it. When this returns, nothing is being published any more.
+    pub async fn abandon(&self) {
+        self.end();
+        self.publisher.lock().await.prepared = None;
+    }
+
+    /// Stop to keep the bars of a table that is gone.
+    pub async fn remove_board(&self, table: &str) {
+        if !self.boards().iter().any(|board| board.name == table) {
+            return;
+        }
+        // Not while a segment is published with its bars.
+        let mut publisher = self.publisher.lock().await;
+        self.state().boards.retain(|board| board.name != table);
+        if let Some(prepared) = &mut publisher.prepared {
+            prepared.boards.retain(|board| board.name != table);
+            if let Some((bars, _)) = &mut prepared.bars {
+                bars.remove(table);
+            }
+        }
+    }
+
     /// Nothing more is accepted, and all that wait hear it.
     fn end(&self) {
         let mut state = self.state();

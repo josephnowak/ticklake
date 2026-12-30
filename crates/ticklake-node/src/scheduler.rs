@@ -24,6 +24,7 @@ use tracing::{debug, warn};
 use crate::manifest::Manifest;
 use crate::node::Shared;
 use crate::protocol::{Reply, Request, View, ask};
+use crate::remove::take_name;
 
 /// Intervals of a new table: 2 to this power.
 const BITS: u32 = 6;
@@ -400,6 +401,29 @@ impl Scheduler {
                 return Err(Error::invalid(format!("{table} has bars, which are made from its source")));
             }
             if lead.maps.contains_key(table) { Ok(()) } else { Err(Error::Unavailable("no nodes yet".into())) }
+        })
+        .await
+    }
+
+    /// Take the name of a table away, and wait until no node has anything of it. Then its files can be deleted. It can be
+    /// done again.
+    pub(crate) async fn drop_table(&self, table: &str) -> Result<()> {
+        self.with(async |this, lead| {
+            this.still_leads(lead)?;
+            take_name(&this.shared.catalog, table).await?;
+            this.known().maps.remove(table);
+            lead.maps.remove(table);
+            lead.bars.remove(table);
+            lead.load.retain(|(of, _), _| of != table);
+            let told = lead.members.body.nodes.iter().map(|(node, member)| async move {
+                let request = Request::Forget { table: table.into() };
+                (node, ask(&*this.shared.network, &member.endpoint, request, Duration::from_secs(10)).await)
+            });
+            for (node, reply) in futures_util::future::join_all(told).await {
+                // If it is dead, it will be off the list soon.
+                reply.map_err(|error| Error::Unavailable(format!("{node} still has {table}: {error}")))?;
+            }
+            Ok(())
         })
         .await
     }

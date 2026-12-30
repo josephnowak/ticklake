@@ -148,21 +148,25 @@ impl SeriesTable {
         }
     }
 
-    /// Say how long rows are kept, and in how many bytes. Nothing is no limit. The next maintenance goes by it.
-    pub async fn set_retention(&self, keep_days: Option<u32>, keep_bytes: Option<u64>) -> Result<()> {
-        let spec = TableSpec { keep_days, keep_bytes, ..self.spec().await? };
+    /// Change how much is kept: `keep_days`, `keep_bytes`, `keep_commits_days` and `keep_commits_bytes`. Nothing else of the
+    /// specification can be changed here. The next maintenance goes by it.
+    pub async fn set_retention(&self, change: impl FnOnce(&mut TableSpec)) -> Result<()> {
+        let mut spec = self.spec().await?;
+        let before = spec.retention();
+        change(&mut spec);
         spec.check_retention()?;
-        let wanted = spec.retention();
-        let change = |metadata: &TableMetadata, builder: TableMetadataBuilder| {
-            let own = |name: &&str| Some((name.to_string(), metadata.properties().get(*name)?.clone()));
-            let now: HashMap<String, String> = TableSpec::RETENTION.iter().filter_map(own).collect();
-            if now == wanted {
-                return Ok(None);
-            }
-            let gone: Vec<String> = now.into_keys().filter(|name| !wanted.contains_key(name)).collect();
-            builder.remove_properties(&gone)?.set_properties(wanted.clone()).map(Some)
+        let after = spec.retention();
+        // Only what changes, so that somebody else can change another limit at the same time.
+        let mut set = after.clone();
+        set.retain(|name, limit| before.get(name) != Some(limit));
+        let gone: Vec<String> = before.into_keys().filter(|name| !after.contains_key(name)).collect();
+        if set.is_empty() && gone.is_empty() {
+            return Ok(());
+        }
+        let alter = |_: &TableMetadata, builder: TableMetadataBuilder| {
+            builder.remove_properties(&gone)?.set_properties(set.clone()).map(Some)
         };
-        self.catalog().alter(self.name(), change).await.map(|_| ())
+        self.catalog().alter(self.name(), alter).await.map(|_| ())
     }
 
     /// Take out the files whose rows are all older than the table keeps. Returns how many.

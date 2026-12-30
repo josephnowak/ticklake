@@ -18,6 +18,9 @@ use crate::client::Client;
 use crate::manifest::{Manifest, Segment};
 use crate::node::Shared;
 
+/// A commit stays for so long, whatever the limits of its table are.
+const LEAST_KEPT: Duration = Duration::from_secs(3600);
+
 #[derive(Clone, Copy, Debug)]
 pub struct Maintenance {
     pub promote_every: Duration,
@@ -274,8 +277,14 @@ pub async fn maintain(shared: &Shared, name: &str, term: u64, settings: &Mainten
     }
     // Now the files are as small as they get.
     done.expired += table.shrink(&*shared.clock, Some(term)).await?;
+    let spec = table.spec().await?;
+    let days = |days| Duration::from_secs(u64::from(days) * 86_400).max(LEAST_KEPT);
+    let keep = spec.keep_commits_days.map_or(settings.keep_snapshots, days);
+    if let Some(most) = spec.keep_commits_bytes {
+        shared.catalog.shrink_snapshots(name, most, LEAST_KEPT).await?;
+    }
     for name in [name, table.list_name()] {
-        shared.catalog.expire_snapshots(name, settings.keep_snapshots).await?;
+        shared.catalog.expire_snapshots(name, keep).await?;
         done.deleted += sweep(shared, name, term, settings.grace).await?;
     }
     forget_lives(shared, name, settings.grace).await?;
@@ -292,10 +301,13 @@ impl Document for Marks {
     const FORMAT: u64 = 1;
 }
 
+pub(crate) fn orphans_key(table: &str) -> String {
+    format!("scheduler/orphans/{}.json", hashed(table))
+}
+
 /// Delete the files under a table that no snapshot and no manifest of a node has named for `grace`.
 async fn sweep(shared: &Shared, name: &str, term: u64, grace: Duration) -> Result<usize> {
-    let documents =
-        DocumentStore::<Marks>::new(shared.store.clone(), format!("scheduler/orphans/{}.json", hashed(name)));
+    let documents = DocumentStore::<Marks>::new(shared.store.clone(), orphans_key(name));
     // What is there comes first, and then who names it: a file that is published in between is named.
     let (there, _) = shared.catalog.files_of(name).await?;
     let found = documents.read().await?;

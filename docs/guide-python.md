@@ -93,7 +93,8 @@ the scheduler, which decides who owns what.
 | `memory_bytes` | 1 GB | for rows in memory. Published rows stay there until the room is needed |
 | `flush_every` | 30 seconds | how long rows wait before they become files on the store, or until they are 64 MB. Everybody sees them before that. Each time costs requests to the store |
 | `promote_every` | 10 minutes | how often those files are added to the Iceberg table, where other engines see them |
-| `maintain_every` | 1 hour | how often small files are joined, if there is enough to join |
+| `maintain_every` | 1 hour | how often small files are joined, if there is enough to join, and old data and versions are removed |
+| `delete_after` | 1 day | how long a file stays that nothing uses any more. An hour at least. A load that takes longer from its first file to its commit would lose files |
 | `log` | yes | keeps rows on the disk of the node until they are on the store, so that a restart loses nothing. It goes to `~/.local/state/ticklake` (`%LOCALAPPDATA%\ticklake` on Windows), or to the directory that you give. `False` turns it off. In a container, give it a volume |
 | `encrypt` | yes | TLS with a certificate of its own. Nothing to set up |
 
@@ -134,6 +135,7 @@ What else a table can say:
 | `known_at="column"` | when each row became known, for reads as of then |
 | `keep_days=30` | forget older rows: see below |
 | `keep_bytes="500GB"` | forget the oldest days while the table is larger: see below |
+| `keep_commits_days=7`, `keep_commits_bytes="100GB"` | the same for old versions of the table: see below |
 | `units={"price": 64}` | an integer column that counts parts, such as 1/64 |
 
 ```python
@@ -141,23 +143,33 @@ daily = pa.schema([("quote", pa.int64()), ("date", pa.date32()), ("close", pa.de
 lake.create_table("eq.daily", daily, key="quote", time="date", partition_by=ticklake.month("date"), unique=True)
 ```
 
-`lake.drop_table(name)` forgets a table. Its files stay on the store.
-
-**Old data.** By default a table keeps everything. It can have a limit of days, of bytes, or both, from the start or later:
+**Old data.** By default a table keeps all rows, and old versions of itself for 7 days. Limits can be given to `create_table`, and
+changed at any time:
 
 ```python
-lake.set_retention("eq.daily", keep_days=3650, keep_bytes="500GB")
+lake.set_retention("eq.daily", keep_days=3650, keep_bytes="500GB", keep_commits_bytes="100GB")
 assert lake.describe("eq.daily").keep_bytes == 500 * 10**9
-lake.set_retention("eq.daily")  # no limits any more
+lake.set_retention("eq.daily", keep_days=None, keep_bytes=None)  # no limits of rows any more
 ```
 
-* Each call sets both limits: one that you leave out is gone.
+| Limit | |
+|---|---|
+| `keep_days` | rows that are older go, by their `time` and not by when they were written |
+| `keep_bytes` | the oldest days go until the files of the table fit. The newest day always stays. It needs a table that is divided by time |
+| `keep_commits_days` | how long old versions can be read. 7 days if you do not say |
+| `keep_commits_bytes` | the oldest versions go until the files that only old versions have fit. Those of the last hour always stay |
+
+* What you do not give to `set_retention` stays as it is. `None` takes a limit away.
 * A node applies them when it maintains the table, every hour, or now with `lake.maintain(name)`. Without a node nothing is removed.
-* `keep_days` counts back from today, by the `time` of the rows and not by when they were written.
-* `keep_bytes` counts the compressed files of the table. The oldest days go until the rest fits, and the newest day always stays.
-* Only whole files go, so divide the table by time: with a partition for each month, a month goes when all of it is old. `keep_bytes`
-  refuses a table that is not divided by time.
-* **The bucket gets smaller about 8 days later**, because older snapshots can be read for 7 days. So it holds more than `keep_bytes`.
+* Only whole files go: with a partition for each month, a month goes when all of it is old.
+* **What you pay for**: rows that go are still in old versions. So a table takes about `keep_bytes` and `keep_commits_bytes` together,
+  and what became free in the last day: files are deleted a day after nothing uses them (`delete_after` of `serve`).
+* A read that takes longer than its version is kept, and that day, can fail.
+
+**Dropping a table.** `lake.drop_table(name)` forgets a table. Its files stay on the store, and you go on paying for them.
+`lake.drop_table(name, delete_files=True)` deletes everything of it at once, also the live rows that nodes have. **This cannot be
+undone.** Then the name can be used again. Stop the producers and loads of the table first. If it fails half way, call it again. It also
+deletes the files of a table that was dropped without them. A table that has bars or a book can only be deleted after those.
 
 **Partitions.** `partition_by` takes the name of any column, a function of one, or a list of both. A read opens only the partitions
 that it needs. Here every index has its own, one for each month:

@@ -160,6 +160,7 @@ fn is_of_the_cluster(request: &Request) -> bool {
             | Request::View { .. }
             | Request::Release { .. }
             | Request::Refresh { .. }
+            | Request::Forget { .. }
             | Request::Join { .. }
             | Request::Leave { .. }
             | Request::Ensure { .. }

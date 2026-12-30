@@ -304,6 +304,56 @@ impl Catalog {
         Ok(count)
     }
 
+    /// Forget the oldest snapshots while the files that only old ones name have more than `most` bytes. Those that are younger
+    /// than `spare` stay, and the newest one.
+    pub async fn shrink_snapshots(&self, name: &str, most: u64, spare: std::time::Duration) -> Result<usize> {
+        let table = self.load(name).await?;
+        let metadata = table.metadata();
+        let Some(current) = metadata.current_snapshot() else { return Ok(0) };
+        let mut old: Vec<_> =
+            metadata.snapshots().filter(|snapshot| snapshot.snapshot_id() != current.snapshot_id()).collect();
+        old.sort_by_key(|snapshot| snapshot.sequence_number());
+        // Each manifest once, with the last snapshot that names it.
+        let mut manifests = BTreeMap::new();
+        for (at, snapshot) in old.iter().copied().chain([current]).enumerate() {
+            for manifest in self.manifests_of(&table, snapshot).await? {
+                manifests.insert(manifest.manifest_path.clone(), (at, manifest));
+            }
+        }
+        let (last, manifests): (Vec<usize>, Vec<ManifestFile>) = manifests.into_values().unzip();
+        let read = self.read_manifests(&table, manifests).await?;
+        let mut files = HashMap::<&str, (usize, u64)>::new();
+        for (at, (_, entries)) in last.into_iter().zip(&read) {
+            for entry in entries.iter().filter(|entry| entry.is_alive()) {
+                let file = files.entry(entry.file_path()).or_insert((at, entry.file_size_in_bytes()));
+                file.0 = file.0.max(at);
+            }
+        }
+        // What is free once a snapshot and all before it are gone.
+        let mut free = vec![0; old.len() + 1];
+        files.into_values().for_each(|(at, bytes)| free[at] += bytes);
+        let mut held: u64 = free[..old.len()].iter().sum();
+        let before = self.now_ms() - spare.as_millis() as i64;
+        let mut gone = Vec::new();
+        for (snapshot, free) in old.iter().zip(&free) {
+            if held <= most || snapshot.timestamp_ms() > before {
+                break;
+            }
+            held -= free;
+            gone.push(snapshot.snapshot_id());
+        }
+        if !gone.is_empty() {
+            self.alter(name, |metadata, builder| {
+                let there =
+                    |id: &i64| metadata.snapshot_by_id(*id).is_some() && metadata.current_snapshot_id() != Some(*id);
+                let gone: Vec<i64> = gone.iter().copied().filter(there).collect();
+                Ok((!gone.is_empty()).then(|| builder.remove_snapshots(&gone)))
+            })
+            .await?;
+        }
+        Ok(gone.len())
+    }
+
     /// Apply a change exactly once, however often it has to try.
     pub async fn commit(&self, name: &str, change: &Change) -> Result<Committed> {
         change.check()?;
