@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use arrow_select::concat::concat_batches;
 use futures_util::TryStreamExt;
+use iceberg::spec::{Datum, TableMetadata, TableMetadataBuilder};
 use serde::{Deserialize, Serialize};
 use ticklake_core::{Clock, Error, Result};
 use ticklake_iceberg::{Change, LiveFile, Remove, iceberg, ours};
@@ -147,21 +148,82 @@ impl SeriesTable {
         }
     }
 
+    /// Change how much is kept: `keep_days`, `keep_bytes`, `keep_commits_days` and `keep_commits_bytes`. Nothing else of the
+    /// specification can be changed here. The next maintenance goes by it.
+    pub async fn set_retention(&self, change: impl FnOnce(&mut TableSpec)) -> Result<()> {
+        let mut spec = self.spec().await?;
+        let before = spec.retention();
+        change(&mut spec);
+        spec.check_retention()?;
+        let after = spec.retention();
+        // Only what changes, so that somebody else can change another limit at the same time.
+        let mut set = after.clone();
+        set.retain(|name, limit| before.get(name) != Some(limit));
+        let gone: Vec<String> = before.into_keys().filter(|name| !after.contains_key(name)).collect();
+        if set.is_empty() && gone.is_empty() {
+            return Ok(());
+        }
+        let alter = |_: &TableMetadata, builder: TableMetadataBuilder| {
+            builder.remove_properties(&gone)?.set_properties(set.clone()).map(Some)
+        };
+        self.catalog().alter(self.name(), alter).await.map(|_| ())
+    }
+
     /// Take out the files whose rows are all older than the table keeps. Returns how many.
     pub async fn retain(&self, clock: &dyn Clock, term: Option<u64>) -> Result<usize> {
+        let Some((spec, day, files)) = self.dated(|spec| spec.keep_days.is_some()).await? else { return Ok(0) };
+        let first = today(clock) - i64::from(spec.keep_days.unwrap_or(u32::MAX));
+        self.take_out(older(&files, first.saturating_mul(day), spec.unique), term).await
+    }
+
+    /// If the files of the table have more bytes than it keeps, take out those of the oldest days, as few days as are
+    /// enough. The newest day always stays. Returns how many files went.
+    pub async fn shrink(&self, clock: &dyn Clock, term: Option<u64>) -> Result<usize> {
+        let Some((spec, day, files)) = self.dated(|spec| spec.keep_bytes.is_some()).await? else { return Ok(0) };
+        let most = spec.keep_bytes.unwrap_or(u64::MAX);
+        let all = files.iter().map(|file| file.bytes).sum::<u64>();
+        let days: BTreeSet<i64> =
+            files.iter().filter_map(|file| file.time).map(|(_, last)| last.div_euclid(day)).collect();
+        // A row with a time far ahead must not make all others old.
+        let newest = days.last().map_or(0, |last| (*last).min(today(clock)));
+        let cuts = days.iter().map(|old| old + 1).filter(|cut| *cut <= newest);
+        let cuts: Vec<i64> = cuts.map(|cut| cut.saturating_mul(day)).collect();
+        if all <= most || cuts.is_empty() {
+            return Ok(0);
+        }
+        let without = |cut: i64| all - older(&files, cut, spec.unique).iter().map(|file| file.bytes).sum::<u64>();
+        let enough = cuts.partition_point(|&cut| without(cut) > most);
+        let cut = cuts[enough.min(cuts.len() - 1)];
+        self.take_out(older(&files, cut, spec.unique), term).await
+    }
+
+    /// The files of the table, the oldest commit first, and a day in the unit of its time. Nothing if `wanted` says no.
+    async fn dated(&self, wanted: impl Fn(&TableSpec) -> bool) -> Result<Option<(TableSpec, i64, Vec<Dated>)>> {
         let table = self.catalog().load(self.name()).await?;
         let metadata = table.metadata();
         let spec = TableSpec::of(metadata)?;
-        let (Some(days), Some(time)) = (spec.keep_days, &spec.time) else { return Ok(0) };
-        let id = metadata.current_schema().field_id_by_name(time).ok_or_else(|| missing(time))?;
-        let day = crate::spec::day_of(crate::spec::column(metadata.current_schema(), time)?);
-        let first = (clock.now_us().div_euclid(86_400_000_000) - i64::from(days)) * day;
+        let Some(time) = spec.time.clone().filter(|_| wanted(&spec)) else { return Ok(None) };
+        let schema = metadata.current_schema();
+        let id = schema.field_id_by_name(&time).ok_or_else(|| missing(&time))?;
+        let day = crate::spec::day_of(crate::spec::column(schema, &time)?);
         let files = self.catalog().live_files(&table, metadata.current_snapshot()).await?;
-        let old = files.iter().filter(|file| {
-            let last = file.entry.data_file().upper_bounds().get(&id).and_then(time_of);
-            last.is_some_and(|last| last < first)
-        });
-        let old: BTreeSet<String> = old.map(|file| file.entry.file_path().to_owned()).collect();
+        let dated = |file: &LiveFile| {
+            let data = file.entry.data_file();
+            let bound = |bounds: &HashMap<i32, Datum>| bounds.get(&id).and_then(time_of);
+            Dated {
+                path: file.entry.file_path().to_owned(),
+                bytes: file.entry.file_size_in_bytes(),
+                sequence: file.entry.sequence_number().unwrap_or(0),
+                time: bound(data.lower_bounds()).zip(bound(data.upper_bounds())),
+            }
+        };
+        let mut files: Vec<Dated> = files.iter().map(dated).collect();
+        files.sort_by_key(|file| file.sequence);
+        Ok(Some((spec, day, files)))
+    }
+
+    async fn take_out(&self, files: Vec<&Dated>, term: Option<u64>) -> Result<usize> {
+        let old: BTreeSet<String> = files.into_iter().map(|file| file.path.clone()).collect();
         let count = old.len();
         if count > 0 {
             let change = Change { remove: Remove::Files(old), term, ..Change::default() };
@@ -169,6 +231,35 @@ impl SeriesTable {
         }
         Ok(count)
     }
+}
+
+/// A file, and the first and the last time in it.
+#[derive(Debug)]
+struct Dated {
+    path: String,
+    bytes: u64,
+    sequence: i64,
+    time: Option<(i64, i64)>,
+}
+
+/// Days since 1970.
+fn today(clock: &dyn Clock) -> i64 {
+    clock.now_us().div_euclid(86_400_000_000)
+}
+
+/// Those whose rows are all from before `cut`. They must come in the order of their commits: with unique rows one stays while an
+/// older one stays that may have older copies of its rows, or those would be seen again.
+fn older(files: &[Dated], cut: i64, unique: bool) -> Vec<&Dated> {
+    let mut old = Vec::new();
+    let mut stays_from = i64::MAX;
+    for file in files {
+        if file.time.is_some_and(|(_, last)| last < cut && (!unique || last < stays_from)) {
+            old.push(file);
+        } else {
+            stays_from = stays_from.min(file.time.map_or(i64::MIN, |(first, _)| first));
+        }
+    }
+    old
 }
 
 /// Files that nothing names, and when that was seen first.
@@ -199,6 +290,17 @@ impl Orphans {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_newer_copy_stays_as_long_as_an_older_one() {
+        let file = |path: &str, sequence, time| Dated { path: path.into(), bytes: 1, sequence, time: Some(time) };
+        // A month, a correction of its first day, and a day of before.
+        let files = [file("month", 1, (10, 40)), file("fix", 2, (10, 10)), file("before", 3, (5, 9))];
+        let gone = |cut, unique| older(&files, cut, unique).iter().map(|file| &*file.path).collect::<Vec<_>>();
+        assert_eq!(gone(20, false), ["fix", "before"]);
+        assert_eq!(gone(20, true), ["before"]);
+        assert_eq!(gone(41, true), ["month", "fix", "before"]);
+    }
 
     #[test]
     fn only_what_was_an_orphan_for_long_goes() {

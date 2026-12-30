@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures_util::{StreamExt, TryStreamExt, stream};
 use iceberg::io::FileIO;
 use iceberg::spec::{
     FormatVersion, PrimitiveType, Schema, SortOrder, TableMetadata, TableMetadataBuilder, Type, UnboundPartitionSpec,
@@ -27,7 +28,7 @@ use uuid::Uuid;
 
 use crate::convert::ours;
 use crate::layout::{Divide, partition_spec};
-use crate::manifests::Cache;
+use crate::manifests::{Cache, PARALLEL};
 use crate::storage::{StoreStorage, key_of};
 
 const CATALOG_KEY: &str = "catalog.json";
@@ -287,6 +288,46 @@ impl Catalog {
         .await
     }
 
+    /// Where a table is, or where one of this name would be made.
+    pub async fn place_of(&self, name: &str) -> Result<String> {
+        let (namespace, short) = split(name)?;
+        let found = self.names().await?.tables.remove(name).map(|found| found.location);
+        Ok(found.unwrap_or_else(|| format!("{}/{namespace}/{short}", self.root)))
+    }
+
+    /// Delete everything under the location of a table that has no name any more. The versions of its metadata go last, and
+    /// as long as one is there no table can be made in this place. So it can stop anywhere and be done again. Returns how many
+    /// files went.
+    pub async fn delete_files(&self, location: &str) -> Result<usize> {
+        let prefix = format!("{}/", self.key_of(location)?);
+        for (name, entry) in self.names().await?.tables {
+            let other = format!("{}/", self.key_of(&entry.location)?);
+            if other.starts_with(&prefix) || prefix.starts_with(&other) {
+                return Err(Error::invalid(format!("the files in {location} are also those of {name}")));
+            }
+        }
+        let mut count = 0;
+        // Again, for what was still on its way.
+        for _ in 0..3 {
+            let found = self.store.list(&prefix).await?.into_iter().map(|found| found.key);
+            let (versions, rest): (Vec<_>, Vec<_>) = found.partition(|key| version_of(key).is_some());
+            if versions.is_empty() && rest.is_empty() {
+                break;
+            }
+            for keys in [rest, versions] {
+                count += keys.len();
+                let gone = keys.into_iter().map(|key| async move {
+                    match self.store.delete(&key).await {
+                        Err(Error::NotFound(_)) => Ok(()),
+                        done => done,
+                    }
+                });
+                stream::iter(gone).buffered(PARALLEL).try_collect::<Vec<()>>().await?;
+            }
+        }
+        Ok(count)
+    }
+
     /// The table keeps its location.
     pub async fn rename_table(&self, from: &str, to: &str) -> Result<()> {
         split(from)?;
@@ -317,6 +358,10 @@ impl Catalog {
         let (namespace, short) = split(name)?;
         self.names().await?.check_free(namespace, name)?;
         let location = format!("{}/{namespace}/{short}", self.root);
+        // Of a table that was dropped the first version may be gone, and later ones not.
+        if self.latest_version(&location).await?.is_some() {
+            return Err(Error::AlreadyExists(format!("table {name}: there is one in {location}")));
+        }
         let creation = TableCreation::builder()
             .name(short.into())
             .location(location.clone())

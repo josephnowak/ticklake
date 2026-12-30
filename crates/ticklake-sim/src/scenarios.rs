@@ -197,6 +197,89 @@ fn a_producer_that_drops_never_waits() {
     });
 }
 
+/// A table is deleted with its files while nodes have rows of it, and one of them dies before or while that happens. Then nothing
+/// of it is left, and another table of the same name has its own rows alone, also once the dead node is back.
+#[test]
+fn a_deleted_table_leaves_nothing() {
+    // Which node dies, if any, and when: before the deletion, or so many milliseconds after it begins.
+    let times = [None, Some(1), Some(20), Some(60), Some(200)];
+    let deaths = ["a", "b"].into_iter().flat_map(|name| times.map(|at| Some((name, at))));
+    for death in [None].into_iter().chain(deaths) {
+        Small::run(async |world| {
+            let (client, _) = world.client().await;
+            let mut nodes = Vec::new();
+            for name in ["a", "b", "c"] {
+                nodes.push((name, world.start(name).await));
+            }
+            sleep(Duration::from_secs(5)).await;
+            let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
+            feed.write(&rows(0..1000)).await.unwrap();
+            feed.flush().await.unwrap();
+            client.promote(TABLE).await.unwrap();
+            feed.write(&rows(1000..2000)).await.unwrap();
+            feed.flush().await.unwrap();
+            feed.write(&rows(2000..3000)).await.unwrap();
+            drop(feed);
+            let crash = |name: &str| {
+                let work = &nodes.iter().find(|(node, _)| *node == name).unwrap().1;
+                world.crash(name, work);
+            };
+            let delete = async || {
+                // As the guide says: if it fails, call it again.
+                for _ in 0..5 {
+                    match client.drop_table(TABLE, true).await {
+                        Ok(()) | Err(Error::NotFound(_)) => return,
+                        Err(_) => sleep(Duration::from_secs(5)).await,
+                    }
+                }
+                panic!("the table cannot be deleted, with {death:?}");
+            };
+            match death {
+                Some((name, Some(at))) => {
+                    let die = async {
+                        sleep(Duration::from_millis(at)).await;
+                        crash(name);
+                    };
+                    tokio::join!(delete(), die);
+                }
+                other => {
+                    if let Some((name, _)) = other {
+                        crash(name);
+                    }
+                    delete().await;
+                }
+            }
+            let left = async |prefix: &str| {
+                let store = world.machine("client").store;
+                store.list(prefix).await.unwrap().into_iter().map(|found| found.key).collect::<Vec<_>>()
+            };
+            // Longer than a node waits before it publishes.
+            for _ in 0..2 {
+                assert_eq!(left("market/").await, [""; 0], "{death:?}");
+                assert_eq!(left("nodes/manifests/").await, [""; 0], "{death:?}");
+                sleep(Duration::from_secs(40)).await;
+            }
+            // The old client goes on, and does not know the series of the new table.
+            let mut spec = TableSpec::new(&["option"], &["underlying"], Some("time"));
+            spec.split.keys = Some(20);
+            client.create_table(TABLE, &spec, schema()).await.unwrap();
+            let read = async |lookup: &Lookup| sorted(&client.read(TABLE, lookup).await.unwrap());
+            assert_eq!(read(&Lookup::default()).await, [0; 0], "{death:?}");
+            if let Some((name, _)) = death {
+                world.start(name).await;
+            }
+            let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
+            feed.write(&rows(5000..5100)).await.unwrap();
+            assert_eq!(read(&Lookup::default()).await, (5000..5100).collect::<Vec<_>>(), "{death:?}");
+            feed.flush().await.unwrap();
+            client.promote(TABLE).await.unwrap();
+            sleep(Duration::from_secs(60)).await;
+            assert_eq!(read(&Lookup::default()).await, (5000..5100).collect::<Vec<_>>(), "{death:?}");
+            assert_eq!(client.unpromoted(TABLE).await.unwrap(), 0, "{death:?}");
+        });
+    }
+}
+
 /// Whoever comes back after a while reads many missed pieces at the same time, and gets them in their order.
 #[test]
 fn many_pieces_are_read_together() {

@@ -188,6 +188,11 @@ impl Running {
 /// Start a node in this process, and do not wait for it: `Lake::serve` does.
 #[doc(hidden)]
 pub async fn serve(shared: Shared, settings: Serve) -> Result<Running> {
+    if settings.maintenance.grace < Duration::from_secs(3600) {
+        return Err(Error::invalid(
+            "files can be deleted after an hour at the earliest: a write may not be done with them",
+        ));
+    }
     // A node deletes the logs of its earlier lives, so no other one may have the same directory.
     let root = shared.catalog.root();
     let own = |directory: PathBuf| directory.join(hashed(&format!("{root} {}", settings.name)));

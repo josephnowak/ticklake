@@ -93,7 +93,8 @@ the scheduler, which decides who owns what.
 | `memory_bytes` | 1 GB | for rows in memory. Published rows stay there until the room is needed |
 | `flush_every` | 30 seconds | how long rows wait before they become files on the store, or until they are 64 MB. Everybody sees them before that. Each time costs requests to the store |
 | `promote_every` | 10 minutes | how often those files are added to the Iceberg table, where other engines see them |
-| `maintain_every` | 1 hour | how often small files are joined, if there is enough to join |
+| `maintain_every` | 1 hour | how often small files are joined, if there is enough to join, and old data and versions are removed |
+| `delete_after` | 1 day | how long a file stays that nothing uses any more. An hour at least. A load that takes longer from its first file to its commit would lose files |
 | `log` | yes | keeps rows on the disk of the node until they are on the store, so that a restart loses nothing. It goes to `~/.local/state/ticklake` (`%LOCALAPPDATA%\ticklake` on Windows), or to the directory that you give. `False` turns it off. In a container, give it a volume |
 | `encrypt` | yes | TLS with a certificate of its own. Nothing to set up |
 
@@ -121,7 +122,7 @@ assert lake.schema("market.trades").names == trades.names
   `key=["exchange", "symbol"]`. Many rows have the same key, at different times: together they are a series.
 * `cluster_by` keeps related keys on one node and side by side in files. Here, all options of an underlying.
 * `time` is a date or a timestamp. Without it the table is a plain keyed table. It says when each row happened: `start` and `end`,
-  the newest row, matrices, bars, replays, `unique` and `keep_days` go by it. How the files are divided is another question, and
+  the newest row, matrices, bars, replays, `unique`, `keep_days` and `keep_bytes` go by it. How the files are divided is another question, and
   `partition_by` answers it below.
 
 What else a table can say:
@@ -133,7 +134,9 @@ What else a table can say:
 | `time_first=True` | sort files by time and then key, for reads of all keys at some times |
 | `unique=True` | one row for each key and time: a newer one replaces the older. See below for other engines |
 | `known_at="column"` | when each row became known, for reads as of then |
-| `keep_days=30` | forget older rows |
+| `keep_days=30` | forget older rows: see below |
+| `keep_bytes="500GB"` | forget the oldest days while the table is larger: see below |
+| `keep_commits_days=7`, `keep_commits_bytes="100GB"` | the same for old versions of the table: see below |
 | `units={"price": 64}` | an integer column that counts parts, such as 1/64 |
 
 ```python
@@ -142,13 +145,40 @@ lake.create_table("eq.daily", daily, key="quote", time="date", partition_by=tick
 ```
 
 **Unique rows.** Iceberg does not enforce uniqueness, so Ticklake does it when it reads. With `unique=True` a write never looks for the
-older row: both are stored, every read with Ticklake gives only the newest, and a compaction removes the older one.
+older row: both are stored, every read with Ticklake gives only the newest, and a compaction removes the older one. Only `subscribe` gives
+both, as they come in.
 
 * **Other engines, such as DuckDB or Spark, can see both** when they read the Iceberg table directly. A compaction removes copies only when
   it joins their files, and a partition with few files can wait for long. In those engines, keep one row for each key and time yourself.
 * A second row for the same key and time replaces the first. It is no error, as it would be in PostgreSQL.
 
-`lake.drop_table(name)` forgets a table. Its files stay on the store.
+**Old data.** By default a table keeps all rows, and old versions of itself for 7 days. Limits can be given to `create_table`, and
+changed at any time:
+
+```python
+lake.set_retention("eq.daily", keep_days=3650, keep_bytes="500GB", keep_commits_bytes="100GB")
+assert lake.describe("eq.daily").keep_bytes == 500 * 10**9
+lake.set_retention("eq.daily", keep_days=None, keep_bytes=None)  # no limits of rows any more
+```
+
+| Limit | |
+|---|---|
+| `keep_days` | rows that are older go, by their `time` and not by when they were written |
+| `keep_bytes` | the oldest days go until the files of the table fit. The newest day always stays. It needs a table that is divided by time |
+| `keep_commits_days` | how long old versions can be read. 7 days if you do not say |
+| `keep_commits_bytes` | the oldest versions go until the files that only old versions have fit. Those of the last hour always stay |
+
+* What you do not give to `set_retention` stays as it is. `None` takes a limit away.
+* A node applies them when it maintains the table, every hour, or now with `lake.maintain(name)`. Without a node nothing is removed.
+* Only whole files go: with a partition for each month, a month goes when all of it is old.
+* **What you pay for**: rows that go are still in old versions. So a table takes about `keep_bytes` and `keep_commits_bytes` together,
+  and what became free in the last day: files are deleted a day after nothing uses them (`delete_after` of `serve`).
+* A read that takes longer than its version is kept, and that day, can fail.
+
+**Dropping a table.** `lake.drop_table(name)` forgets a table. Its files stay on the store, and you go on paying for them.
+`lake.drop_table(name, delete_files=True)` deletes everything of it at once, also the live rows that nodes have. **This cannot be
+undone.** Then the name can be used again. Stop the producers and loads of the table first. If it fails half way, call it again. It also
+deletes the files of a table that was dropped without them. A table that has bars or a book can only be deleted after those.
 
 **Partitions.** `partition_by` takes the name of any column, a function of one, or a list of both. A read opens only the partitions
 that it needs. Here every index has its own, one for each month:

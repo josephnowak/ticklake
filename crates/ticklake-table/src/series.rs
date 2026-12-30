@@ -59,6 +59,8 @@ const TUNE_EVERY: usize = 64;
 /// The series that this process knows to be listed.
 #[derive(Debug, Default)]
 struct Known {
+    /// The list that this is about. Another table may get the name of one that was dropped.
+    list: Option<u128>,
     /// The snapshot of the list that was read last.
     snapshot: Option<i64>,
     /// Each series, and the producer that writes it live, if there is one. Series are never taken out of the
@@ -134,7 +136,15 @@ impl SeriesTable {
         match catalog.create_table(&list, list_spec.create(list_schema)?).await {
             // Left by a crash before the table itself was created. If not, that one exists too.
             Err(Error::AlreadyExists(taken)) => {
-                if TableSpec::of(catalog.load(&list).await?.metadata())? != list_spec {
+                let there = match catalog.load(&list).await {
+                    Err(Error::NotFound(_)) => {
+                        return Err(Error::AlreadyExists(format!(
+                            "the files of a table {name} that was dropped: drop it again with its files to use the name"
+                        )));
+                    }
+                    there => there?,
+                };
+                if TableSpec::of(there.metadata())? != list_spec {
                     return Err(Error::AlreadyExists(taken));
                 }
             }
@@ -167,6 +177,18 @@ impl SeriesTable {
     fn known(&self) -> MutexGuard<'_, Known> {
         // Nothing in it is ever half done.
         self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Load the list of series, and forget what was known if it is another one now.
+    async fn load_list(&self) -> Result<Table> {
+        let list = self.catalog.load(&self.list).await?;
+        let own = Some(list.metadata().uuid().as_u128());
+        let mut known = self.known();
+        if known.list != own {
+            *known = Known { list: own, ..Known::default() };
+        }
+        drop(known);
+        Ok(list)
     }
 
     // Writes.
@@ -497,8 +519,8 @@ impl SeriesTable {
             let known = self.known();
             new.retain(|series| !known.listed.contains(series) && !known.series.contains_key(series));
         };
+        let list = self.load_list().await?;
         drop_known(new);
-        let list = self.catalog.load(&self.list).await?;
         let snapshot = list.metadata().current_snapshot_id();
         if new.is_empty() || snapshot.is_none() || self.known().snapshot == snapshot {
             return Ok(list);
@@ -568,7 +590,7 @@ impl SeriesTable {
     }
 
     async fn learn(&self, identity: &[&str], schema: &Schema, join: bool) -> Result<Table> {
-        let list = self.catalog.load(&self.list).await?;
+        let list = self.load_list().await?;
         let snapshot = list.metadata().current_snapshot_id();
         if self.known().snapshot == snapshot && snapshot.is_some() {
             return Ok(list);

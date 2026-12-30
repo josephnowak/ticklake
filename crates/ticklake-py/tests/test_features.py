@@ -440,3 +440,106 @@ def test_a_cache_on_disk(lake, table, tmp_path):
     for _ in range(2):
         assert prices(cached.read(table)) == list(range(1000))
     assert any(file.is_file() for file in (tmp_path / "cache").rglob("*"))
+
+
+def test_a_table_forgets_its_oldest_days(lake):
+    lake.create_table("market.ticks", TICKS, key="symbol", time="time", keep_bytes="1GB")
+    assert lake.describe("market.ticks").keep_bytes == 10**9
+    days = [START + timedelta(days=day) for day in range(4)]
+    for day in days:
+        lake.write("market.ticks", {"symbol": ["A"], "time": [day], "price": [1.0]})
+
+    def kept():
+        return sorted(lake.read("market.ticks").column("time").to_pylist())
+
+    with lake.serve("node"):
+        lake.maintain("market.ticks")
+        assert kept() == days
+        # Less than any file has: only the newest day stays.
+        lake.set_retention("market.ticks", keep_bytes=1)
+        lake.maintain("market.ticks")
+        assert kept() == days[-1:]
+        lake.set_retention("market.ticks", keep_days=100_000, keep_bytes=None, keep_commits_bytes="2GB")
+        lake.maintain("market.ticks")
+        assert kept() == days[-1:]
+    found = lake.describe("market.ticks")
+    assert (found.keep_days, found.keep_bytes, found.keep_commits_bytes) == (100_000, None, 2 * 10**9)
+    # What is not given stays.
+    lake.set_retention("market.ticks", keep_commits_days=2)
+    found = lake.describe("market.ticks")
+    assert (found.keep_days, found.keep_commits_days, found.keep_commits_bytes) == (100_000, 2, 2 * 10**9)
+    with pytest.raises(ticklake.InvalidRequest):
+        lake.create_table("market.whole", TICKS, key="symbol", time="time", partition_by=[], keep_bytes="1GB")
+
+
+def test_a_table_is_deleted_with_its_files(tmp_path):
+    lake = ticklake.connect(f"file://{tmp_path}/lake")
+
+    def files():
+        return [path for path in (tmp_path / "lake" / "market").rglob("*") if path.is_file()]
+
+    def create():
+        lake.create_table("market.ticks", TICKS, key="symbol", time="time")
+
+    # Without a node.
+    create()
+    lake.write("market.ticks", ticks(0, 10))
+    lake.drop_table("market.ticks")
+    assert files()
+    with pytest.raises(ticklake.AlreadyExists, match="that was dropped"):
+        create()
+    lake.drop_table("market.ticks", delete_files=True)
+    assert not files()
+    with pytest.raises(ticklake.NotFound):
+        lake.drop_table("market.ticks", delete_files=True)
+
+    # With one that has rows of it, on the store and only in its memory and its log.
+    create()
+    log = str(tmp_path / "log")
+    with lake.serve("node", log=log):
+        with lake.producer("market.ticks", "feed") as feed:
+            feed.write(ticks(0, 10))
+            feed.flush()
+            feed.write(ticks(10, 10))
+            lake.create_bars("market.ticks", "market.bars", ticklake.Bars("1m", last=ticklake.col("price").last()))
+            with pytest.raises(ticklake.InvalidRequest, match="drop market.bars first"):
+                lake.drop_table("market.ticks", delete_files=True)
+            lake.drop_table("market.bars", delete_files=True)
+            feed.write(ticks(20, 10))
+            feed.flush()
+            assert prices(lake.read("market.ticks")) == [float(n) for n in range(30)]
+            feed.write(ticks(30, 10))
+        lake.drop_table("market.ticks", delete_files=True)
+        assert not files()
+        # The same name, in the same life of the node.
+        create()
+        assert lake.read("market.ticks").num_rows == 0
+        with lake.producer("market.ticks", "feed") as feed:
+            feed.write(ticks(100, 5))
+            feed.flush()
+        lake.promote("market.ticks")
+        assert prices(lake.read("market.ticks")) == [float(n) for n in range(100, 105)]
+        assert lake.read("market.ticks", where={"symbol": "A"}).num_rows > 0
+    with lake.serve("node", log=log):
+        assert prices(lake.read("market.ticks")) == [float(n) for n in range(100, 105)]
+
+
+def test_unique_rows_are_read_once(lake):
+    """Also if all copies came in one batch, and nothing else has rows of that time."""
+    lake.create_table("market.last", TICKS, key="symbol", time="time", unique=True)
+
+    def found():
+        frame = lake.scan("market.last").collect()
+        rows = [frame.to_arrow(), lake.sql("SELECT * FROM market.last"), lake.read("market.last")]
+        rows += [pa.Table.from_batches(lake.replay("market.last")), lake.recent("market.last")]
+        return [prices(each) for each in rows]
+
+    with lake.serve("node"), lake.producer("market.last", "feed") as feed:
+        feed.write({"symbol": ["A", "B", "A"], "time": [START] * 3, "price": [1.0, 2.0, 3.0]})
+        assert found() == [[2.0, 3.0]] * 5
+        feed.write({"symbol": ["A"], "time": [START], "price": [4.0]})
+        assert found() == [[2.0, 4.0]] * 5
+        feed.flush()
+        feed.write({"symbol": ["B"], "time": [START], "price": [5.0]})
+        assert found() == [[4.0, 5.0]] * 5
+        assert lake.read_matrix("market.last", [START], keys=["A", "B"], by_day=False)["price"].tolist() == [[4.0, 5.0]]

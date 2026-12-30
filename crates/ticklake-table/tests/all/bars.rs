@@ -8,7 +8,7 @@ use arrow_array::types::{Float64Type, Int64Type, TimestampMicrosecondType};
 use arrow_array::{ArrayRef, Float64Array, Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray};
 use iceberg::spec::{Datum, NestedField, PrimitiveType, Schema, Type};
 use ticklake_core::{Clock, Rng, SystemClock};
-use ticklake_iceberg::{Catalog, Change, Retry, iceberg};
+use ticklake_iceberg::{Catalog, Change, Remove, Retry, iceberg};
 use ticklake_store::{Ids, MemoryStore};
 use ticklake_table::{
     Bars, Compaction, Data, Fold, KeyIndex, LiveFold, Lookup, Piece, Program, SeriesTable, TableSpec, Tail, col, count,
@@ -257,6 +257,98 @@ async fn unique_rows_stay_the_newest_and_old_days_go() {
     let rows = table.read(&Lookup::default().select(&["time"])).await.unwrap();
     let times = rows[0].column_by_name("time").unwrap().as_primitive::<TimestampMicrosecondType>().values().to_vec();
     assert!(!times.is_empty() && times.iter().all(|&time| time >= 2 * day));
+}
+
+/// The oldest days go until the rest fits, and the newest one stays whatever the limit is.
+#[tokio::test]
+async fn a_table_fits_into_its_bytes() {
+    let store = Arc::new(MemoryStore::new());
+    let catalog = Catalog::new(store, "memory://lake", Arc::new(SystemClock), Ids::seeded(3), Retry::default());
+    catalog.create_namespace("lake", BTreeMap::new()).await.unwrap();
+    let day = 86_400_000_000;
+    let mut spec = TableSpec::new(&["symbol"], &["venue"], Some("time"));
+    let table = SeriesTable::create(&catalog, &Ids::seeded(4), "lake.last", &spec, schema()).await.unwrap();
+    let rng = &mut Rng::new(2);
+    for at in 0..6 {
+        let rows = batch(&ticks(rng, at * 1000, 200, at * 24 * 60..(at + 1) * 24 * 60));
+        table.write(&rows, Change::default()).await.unwrap();
+    }
+    let size = async || {
+        let now = catalog.load("lake.last").await.unwrap();
+        let files = catalog.live_files(&now, now.metadata().current_snapshot()).await.unwrap();
+        files.iter().map(|file| file.entry.file_size_in_bytes()).sum::<u64>()
+    };
+    let first_day = async || {
+        let rows = table.read(&Lookup::default().select(&["time"])).await.unwrap();
+        let times = |rows: &RecordBatch| {
+            rows.column_by_name("time").unwrap().as_primitive::<TimestampMicrosecondType>().values().to_vec()
+        };
+        rows.iter().flat_map(times).min().unwrap().div_euclid(day)
+    };
+    let all = size().await;
+    let clock = At(100 * day);
+    assert_eq!(table.shrink(&clock, None).await.unwrap(), 0, "without a limit nothing goes");
+    table.set_retention(|keep| keep.keep_bytes = Some(all)).await.unwrap();
+    assert_eq!(table.shrink(&clock, None).await.unwrap(), 0);
+    table.set_retention(|keep| keep.keep_bytes = Some(all / 2 + 200)).await.unwrap();
+    assert!(table.shrink(&clock, None).await.unwrap() > 0);
+    assert!(size().await <= all / 2 + 200);
+    let first = first_day().await;
+    assert!((3..=4).contains(&first), "{first}");
+    // By the clock it is the day 4, so the later one is a mistake, and makes nothing old.
+    table.set_retention(|keep| keep.keep_bytes = Some(1)).await.unwrap();
+    table.shrink(&At(4 * day), None).await.unwrap();
+    assert_eq!(first_day().await, 4);
+    table.shrink(&clock, None).await.unwrap();
+    assert_eq!(first_day().await, 5);
+    // The limits are read back, changed and removed.
+    let days = |keep: &mut TableSpec| (keep.keep_days, keep.keep_bytes) = (Some(u32::MAX), None);
+    table.set_retention(days).await.unwrap();
+    table.set_retention(|keep| keep.keep_commits_bytes = Some(7)).await.unwrap();
+    let now = table.spec().await.unwrap();
+    assert_eq!((now.keep_days, now.keep_bytes, now.keep_commits_bytes), (Some(u32::MAX), None, Some(7)));
+    assert_eq!(table.retain(&clock, None).await.unwrap(), 0);
+    let nothing = |keep: &mut TableSpec| (keep.keep_days, keep.keep_commits_bytes) = (None, None);
+    table.set_retention(nothing).await.unwrap();
+    assert_eq!(table.spec().await.unwrap(), spec);
+    assert!(table.set_retention(|keep| keep.keep_bytes = Some(0)).await.is_err());
+    // Without a division by time no file would ever be old.
+    (spec.partition, spec.keep_bytes) = (Vec::new(), Some(1000));
+    assert!(SeriesTable::create(&catalog, &Ids::seeded(5), "lake.whole", &spec, schema()).await.is_err());
+}
+
+/// Old commits go, the oldest first, until the files that only they have fit.
+#[tokio::test]
+async fn old_commits_fit_into_their_bytes() {
+    let store = Arc::new(MemoryStore::new());
+    let catalog = Catalog::new(store, "memory://lake", Arc::new(SystemClock), Ids::seeded(3), Retry::default());
+    catalog.create_namespace("lake", BTreeMap::new()).await.unwrap();
+    let spec = TableSpec::new(&["symbol"], &["venue"], Some("time"));
+    let table = SeriesTable::create(&catalog, &Ids::seeded(4), "lake.last", &spec, schema()).await.unwrap();
+    let rng = &mut Rng::new(2);
+    let mut sizes = Vec::new();
+    // Each write takes the place of the one before, so every old commit has one file of its own.
+    for at in 0..5 {
+        let remove = Remove::Partitions { since: None };
+        table.write(&batch(&ticks(rng, at * 1000, 200, 0..60)), Change { remove, ..Change::default() }).await.unwrap();
+        let now = catalog.load("lake.last").await.unwrap();
+        let files = catalog.live_files(&now, now.metadata().current_snapshot()).await.unwrap();
+        assert_eq!(files.len(), 1);
+        sizes.push(files[0].entry.file_size_in_bytes());
+    }
+    let count = async || catalog.load("lake.last").await.unwrap().metadata().snapshots().count();
+    let shrink = async |most, spare| catalog.shrink_snapshots("lake.last", most, spare).await.unwrap();
+    let (now, hour) = (std::time::Duration::ZERO, std::time::Duration::from_secs(3600));
+    let old: u64 = sizes[..4].iter().sum();
+    assert_eq!(shrink(old, now).await, 0);
+    assert_eq!(shrink(0, hour).await, 0, "those of the last hour stay");
+    assert_eq!(shrink(old - 1, now).await, 1);
+    assert_eq!(shrink(sizes[3], now).await, 2);
+    assert_eq!(count().await, 2);
+    assert_eq!(shrink(0, now).await, 1);
+    assert_eq!((shrink(0, now).await, count().await), (0, 1), "the newest stays");
+    let rows = table.read(&Lookup::default()).await.unwrap();
+    assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 200);
 }
 
 /// How fast one core folds rows into bars of a second: as a node does with each batch, and as a read does with all of them.

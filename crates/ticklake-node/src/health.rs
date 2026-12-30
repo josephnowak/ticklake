@@ -89,6 +89,11 @@ impl Health {
         }
     }
 
+    /// A table is gone, and what did not work for it does not matter any more.
+    pub fn forget(&self, table: &str) {
+        self.work.lock().unwrap_or_else(PoisonError::into_inner).retain(|(_, of), _| of != table);
+    }
+
     pub fn describe(&self) -> Vec<WorkState> {
         let all = self.work.lock().unwrap_or_else(PoisonError::into_inner);
         let ms = |at: Instant| at.elapsed().as_millis() as u64;

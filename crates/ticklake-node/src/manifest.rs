@@ -130,6 +130,14 @@ impl Manifest {
         Ok(futures_util::future::try_join_all(read).await?.into_iter().flatten().collect())
     }
 
+    /// Delete all manifests of a table that is gone.
+    pub(crate) async fn forget_all(store: &SharedStore, table: &str) -> Result<()> {
+        for found in store.list(&prefix(table)).await? {
+            store.delete(&found.key).await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn forget(store: &SharedStore, manifest: &Self) -> Result<()> {
         store.delete(&format!("{}{}.json", prefix(&manifest.table), manifest.writer())).await
     }

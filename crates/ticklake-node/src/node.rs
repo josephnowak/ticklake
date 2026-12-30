@@ -158,13 +158,40 @@ impl Node {
         };
         let shard = slot.get_or_try_init(|| async {
             let log = self.config.log.as_ref();
-            let log = log.map(|root| Wal::create(&directory(root, table, life.instance))).transpose()?;
+            let log = match log {
+                Some(root) => Some(Wal::create(&directory(root, &self.log_name(table).await?, life.instance))?),
+                None => None,
+            };
             let shard = Arc::new(self.open_shard(table, life.instance, log).await?);
             self.find_boards(&shard).await?;
             self.memory.join(&shard);
             Ok::<_, Error>(shard)
         });
         Ok(shard.await?.clone())
+    }
+
+    /// What the log of a table is called. Another table of the same name has another log, so that it never gets the rows of
+    /// one that was dropped.
+    async fn log_name(&self, table: &str) -> Result<String> {
+        Ok(format!("{table} {}", self.shared.catalog.load(table).await?.metadata().uuid()))
+    }
+
+    /// Let go of a table that is gone, with all rows that are here. Then nothing of this node writes files of it.
+    async fn forget(&self, table: &str) {
+        let Some(life) = self.state().life.clone() else { return };
+        let slot = life.shards.lock().unwrap_or_else(PoisonError::into_inner).remove(table);
+        life.sources.lock().unwrap_or_else(PoisonError::into_inner).remove(table);
+        if let Some(slot) = slot {
+            // It may be opening right now.
+            let shard = slot.get_or_try_init(|| async { Err(Error::NotFound(format!("table {table}"))) }).await;
+            if let Ok(shard) = shard {
+                shard.abandon().await;
+            }
+        }
+        for shard in self.shards() {
+            shard.remove_board(table).await;
+        }
+        self.health.forget(table);
     }
 
     /// The table whose bars a table has. `None` if it is an ordinary one.
@@ -295,6 +322,11 @@ impl Node {
                 self.shard(&table, None).await?.refresh_map(true).await?;
                 Ok(Reply::Done)
             }
+            Request::Forget { table } => {
+                self.forget(&table).await;
+                Ok(Reply::Done)
+            }
+            Request::Drop { table } => self.scheduler.drop_table(&table).await.map(|()| Reply::Done),
             Request::Join { node, member } => self.scheduler.join(node, member).await.map(|()| Reply::Done),
             Request::Leave { node } => self.scheduler.leave(&node).await.map(|()| Reply::Done),
             Request::View { table } => Ok(Reply::View(self.scheduler.view(table.as_deref())?)),
@@ -435,7 +467,11 @@ impl Node {
         for life in lives {
             let mut damaged = Vec::new();
             for table in self.shared.catalog.live_tables().await? {
-                let found = replay(&directory(root, &table, life))?;
+                let mut found = replay(&directory(root, &self.log_name(&table).await?, life))?;
+                if found.records.is_empty() && found.damage.is_none() {
+                    // As 0.1.0 called it.
+                    found = replay(&directory(root, &table, life))?;
+                }
                 damaged.extend(found.damage.map(|damage| format!("{table}: {damage}")));
                 let count = found.records.len();
                 if count == 0 {
