@@ -11,7 +11,7 @@
         feed.write(ticks)
 
 Tables go in and out as Arrow, and anything that gives Arrow is accepted: pyarrow, Polars, pandas, or a
-dictionary of columns. `read_matrix` and `iter_matrix` give NumPy arrays, with a row for each time and a column for each series.
+dictionary of columns. `read_matrix` and `iter_matrix` give NumPy arrays, with a row for each time and a column for each key.
 """
 
 from __future__ import annotations
@@ -308,11 +308,11 @@ def _column(values: Any, schema: pa.Schema, name: str) -> Any:
 
 @dataclass(frozen=True, repr=False)
 class Batch:
-    """Consecutive rows of a calendar. `batch["close"]` is a read-only array with a row for each time and a column for each series,
+    """Consecutive rows of a calendar. `batch["close"]` is a read-only array with a row for each time and a column for each key,
     and NaN where there is no value. No access copies anything, and the arrays stay valid for as long as somebody has them."""
 
     times: np.ndarray
-    series: tuple[Key, ...]
+    keys: tuple[Key, ...]
     """The columns: the same in each batch of a scan."""
     overlap: int
     """So many of the first rows were in the batch before, too."""
@@ -330,7 +330,7 @@ class Batch:
 
     @property
     def shape(self) -> tuple[int, int]:
-        return len(self.times), len(self.series)
+        return len(self.times), len(self.keys)
 
     @property
     def nbytes(self) -> int:
@@ -339,7 +339,7 @@ class Batch:
 
 
 class Bars:
-    """Rows summed up by series and time bucket: how long a bucket is, and what each field says.
+    """Rows summed up by key and time bucket: how long a bucket is, and what each field says.
 
         ticklake.Bars("1m", close=ticklake.col("price").last(), volume=ticklake.col("size").sum(), trades=ticklake.count())
 
@@ -434,13 +434,14 @@ class Lake:
     ) -> None:
         """Create `namespace.table`.
 
-        * `key` names a series, and `cluster_by` keeps related ones together: an option and its underlying.
+        * `key` is the column, or the columns, that say what a row is about, and `cluster_by` keeps related keys together: an
+          option and its underlying.
         * `partition_by` divides the table by any columns: `"index_id"` has a partition for each index, and
           `["index_id", ticklake.month("date")]` for each index and month. There are `year`, `month`, `day`, `hour`, `bucket`
           and `truncate`. `ticklake.auto(bytes="1GB")` chooses, and changes them as the table grows. Without it there is
           one for each day, if there is a `time`, and `[]` is none.
-        * `time_first` sorts files by time before the key, for reads of all series at some times.
-        * `unique` keeps one row for each series and time, the newest.
+        * `time_first` sorts files by time before the key, for reads of all keys at some times.
+        * `unique` keeps one row for each key and time, the newest. Other engines can see older copies until a compaction.
         * `known_at` names a timestamp column that says when each row became known. Rows without it get the time of
           their writing. See `read_known`.
         * `claim_idle`: a key whose producer has sent nothing for so long is free for another one. `None` is never. See
@@ -517,18 +518,18 @@ class Lake:
         self._core.write(table, self._table(table).rows(data), replace, memory_bytes, id)
 
     def write_matrix(
-        self, table: str, times: Any, series: Iterable[Any], fields: Mapping[str, Any], *, replace: bool = False
+        self, table: str, times: Any, keys: Iterable[Any], fields: Mapping[str, Any], *, replace: bool = False
     ) -> None:
-        """Write the cells that are not NaN. Each field is an array of `[len(times), len(series)]`."""
+        """Write the cells that are not NaN. Each field is an array of `[len(times), len(keys)]`."""
         known = self._table(table)
-        times, series = known.times(times), _keys(series) or []
+        times, keys = known.times(times), _keys(keys) or []
         grids = []
         for name, values in fields.items():
             grid = np.ascontiguousarray(values, dtype=np.float64)
-            if grid.shape != (len(times), len(series)):
-                raise InvalidRequest(f"{name} has the shape {grid.shape}, and not {(len(times), len(series))}")
+            if grid.shape != (len(times), len(keys)):
+                raise InvalidRequest(f"{name} has the shape {grid.shape}, and not {(len(times), len(keys))}")
             grids.append((name, pa.array(grid.ravel(), from_pandas=False)))
-        self._core.write_matrix(table, times, series, grids, replace)
+        self._core.write_matrix(table, times, keys, grids, replace)
 
     # Reads, with the live rows.
 
@@ -551,15 +552,15 @@ class Lake:
         calendar: Any,
         *,
         fields: Sequence[str] | None = None,
-        series: Iterable[Any] | None = None,
+        keys: Iterable[Any] | None = None,
         lives: Mapping[Any, tuple[Time | None, Time | None]] | None = None,
         by_day: bool = True,
     ) -> Batch:
-        """A dense NumPy array for each field: a row for each time of the calendar and a column for each series, all at once.
-        Each field takes `8 * len(calendar) * len(series)` bytes. For more than fits in memory there is `iter_matrix`, which
+        """A dense NumPy array for each field: a row for each time of the calendar and a column for each key, all at once.
+        Each field takes `8 * len(calendar) * len(keys)` bytes. For more than fits in memory there is `iter_matrix`, which
         explains the arguments."""
         return _read_matrix(
-            partial(self._core.iter_matrix, table), self._table(table), calendar, fields, series, lives, by_day
+            partial(self._core.iter_matrix, table), self._table(table), calendar, fields, keys, lives, by_day
         )
 
     def iter_matrix(
@@ -568,7 +569,7 @@ class Lake:
         calendar: Any,
         *,
         fields: Sequence[str] | None = None,
-        series: Iterable[Any] | None = None,
+        keys: Iterable[Any] | None = None,
         lives: Mapping[Any, tuple[Time | None, Time | None]] | None = None,
         batch_size: int | str | None = None,
         batch_rows: int | None = None,
@@ -578,9 +579,9 @@ class Lake:
     ) -> Iterator[Batch]:
         """The same as `read_matrix`, but batch after batch, for more than fits in memory.
 
-        * `series` are the columns, in this order. Without it they are all series of the table, sorted, also those that are listed
+        * `keys` are the columns, in this order. Without it they are all keys of the table, sorted, also those that are listed
           later: their names alone tell something of the future.
-        * `lives` says when each series was listed and delisted: `{key: (first, end)}`, where `end` is not in it any more and
+        * `lives` says when each key was listed and delisted: `{key: (first, end)}`, where `end` is not in it any more and
           `None` is open. Values outside are hidden.
         * `batch_size` is the memory that a batch takes, such as `"512MB"`, with all its fields and the rows of `overlap`. It is
           1 GiB unless you say otherwise. A batch has at least one new row, also if that takes more.
@@ -593,12 +594,12 @@ class Lake:
         All batches see one moment of the table, live rows included."""
         call = partial(self._core.iter_matrix, table)
         sizes = (batch_size, batch_rows, overlap, prefetch)
-        return _iter_matrix(call, self._table(table), calendar, fields, series, lives, sizes, by_day)
+        return _iter_matrix(call, self._table(table), calendar, fields, keys, lives, sizes, by_day)
 
     def last(
         self, table: str, *, where: Mapping[str, Any] | None = None, start: Time | None = None, end: Time | None = None
     ) -> pa.Table:
-        """The newest row of each series."""
+        """The newest row of each key."""
         known = self._table(table)
         return known.join([self._core.last(table, known.selection(where, start, end), None)], None)
 
@@ -612,7 +613,7 @@ class Lake:
         last: bool = False,
     ) -> pa.Table:
         """The rows that the nodes have in memory: the last seconds or minutes, by how much memory they have. The store is not
-        read, so this takes a millisecond or less for a few keys. With `last` only the newest row of each series."""
+        read, so this takes a millisecond or less for a few keys. With `last` only the newest row of each key."""
         known = self._table(table)
         return known.join(self._core.recent(table, known.selection(where, start, end), last), None)
 
@@ -627,7 +628,7 @@ class Lake:
         columns: Sequence[str] | None = None,
         revisions: str = "newest",
     ) -> pa.Table:
-        """What was known at a time, in a table with `known_at`: of each series and time the newest revision of then, or with
+        """What was known at a time, in a table with `known_at`: of each key and time the newest revision of then, or with
         `revisions="all"` every one."""
         if revisions not in ("newest", "all"):
             raise InvalidRequest("revisions are 'newest' or 'all'")
@@ -791,7 +792,7 @@ class Lake:
         self._core.create_book(name, columns, _list(cluster_by), level, _span(every, "us"), _span(lateness, "us"))
 
     def book(self, name: str, at: Time | Sequence[Time], *, where: Mapping[str, Any]) -> Any:
-        """The book of one series at a time, or at several, with all changes up to then, live ones included."""
+        """The book of one key at a time, or at several, with all changes up to then, live ones included."""
         many = isinstance(at, (list, tuple, np.ndarray))
         times = [_whole_time(time, "us") for time in (at if many else [at])]
         known = self._table(f"{name}_deltas")
@@ -871,7 +872,7 @@ class Lake:
         span: Duration | None = None,
         durable: bool = False,
     ) -> Mirror:
-        """Keep the newest rows of some series in this process: the last `rows` of each, or those of the last `span`. With
+        """Keep the newest rows of some keys in this process: the last `rows` of each, or those of the last `span`. With
         `start` it begins with the rows since then, and has them when this returns."""
         known = self._table(table)
         keep = None if span is None else _span(span, known.unit)
@@ -976,7 +977,7 @@ def _iter_matrix(
     known: _Table,
     calendar: Any,
     fields: Sequence[str] | None,
-    series: Iterable[Any] | None,
+    keys: Iterable[Any] | None,
     lives: Mapping[Any, tuple[Time | None, Time | None]] | None,
     sizes: tuple[int | str | None, int | None, int, int],
     by_day: bool,
@@ -992,7 +993,7 @@ def _iter_matrix(
         bound = lambda time: None if time is None else known.times([time], unit)[0]
         life = [(_parts(key), bound(first), bound(last)) for key, (first, last) in lives.items()]
     rows, wanted = known.times(calendar, unit), None if fields is None else list(fields)
-    batches = call(rows, by_day, wanted, _keys(series), life, batch_rows, _memory(batch_size), (overlap, prefetch))
+    batches = call(rows, by_day, wanted, _keys(keys), life, batch_rows, _memory(batch_size), (overlap, prefetch))
     times = np.asarray(rows, dtype=np.int64).view(f"datetime64[{unit}]")
     times.flags.writeable = False
     return _batches(batches, times)
@@ -1003,11 +1004,11 @@ def _read_matrix(
     known: _Table,
     calendar: Any,
     fields: Sequence[str] | None,
-    series: Iterable[Any] | None,
+    keys: Iterable[Any] | None,
     lives: Mapping[Any, tuple[Time | None, Time | None]] | None,
     by_day: bool,
 ) -> Batch:
-    whole = next(_iter_matrix(call, known, calendar, fields, series, lives, (None, sys.maxsize, 0, 0), by_day), None)
+    whole = next(_iter_matrix(call, known, calendar, fields, keys, lives, (None, sys.maxsize, 0, 0), by_day), None)
     if whole is None:
         raise InvalidRequest("a matrix needs at least one time in its calendar")
     return whole
@@ -1043,19 +1044,19 @@ class Snapshot:
         calendar: Any,
         *,
         fields: Sequence[str] | None = None,
-        series: Iterable[Any] | None = None,
+        keys: Iterable[Any] | None = None,
         lives: Mapping[Any, tuple[Time | None, Time | None]] | None = None,
         by_day: bool = True,
     ) -> Batch:
         """As `Lake.read_matrix`."""
-        return _read_matrix(self._core.iter_matrix, self._table, calendar, fields, series, lives, by_day)
+        return _read_matrix(self._core.iter_matrix, self._table, calendar, fields, keys, lives, by_day)
 
     def iter_matrix(
         self,
         calendar: Any,
         *,
         fields: Sequence[str] | None = None,
-        series: Iterable[Any] | None = None,
+        keys: Iterable[Any] | None = None,
         lives: Mapping[Any, tuple[Time | None, Time | None]] | None = None,
         batch_size: int | str | None = None,
         batch_rows: int | None = None,
@@ -1065,7 +1066,7 @@ class Snapshot:
     ) -> Iterator[Batch]:
         """As `Lake.iter_matrix`."""
         sizes = (batch_size, batch_rows, overlap, prefetch)
-        return _iter_matrix(self._core.iter_matrix, self._table, calendar, fields, series, lives, sizes, by_day)
+        return _iter_matrix(self._core.iter_matrix, self._table, calendar, fields, keys, lives, sizes, by_day)
 
     def split(
         self,
@@ -1159,18 +1160,18 @@ class Subscription:
 
 
 class Mirror:
-    """The newest rows of some series in this process. A task keeps them up to date."""
+    """The newest rows of some keys in this process. A task keeps them up to date."""
 
     def __init__(self, core: Any, table: _Table) -> None:
         self._core, self._table = core, table
 
     def last(self) -> pa.Table:
-        """The newest row of each series."""
+        """The newest row of each key."""
         return self._table.join([self._core.last()], None)
 
-    def rows(self, series: Iterable[Any] | None = None) -> pa.Table:
-        """The rows of some series by their whole identity (cluster columns first), or of all: each in the order of time."""
-        return self._table.join([self._core.rows(_keys(series))], None)
+    def rows(self, keys: Iterable[Any] | None = None) -> pa.Table:
+        """The rows of some keys by their whole identity (cluster columns first), or of all: each in the order of time."""
+        return self._table.join([self._core.rows(_keys(keys))], None)
 
     @property
     def received(self) -> int:

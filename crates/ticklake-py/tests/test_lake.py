@@ -116,13 +116,13 @@ def test_matrices(lake):
     w = np.full_like(px, np.nan)
     w[5, 2] = 0.25
     lake.write_matrix("eq.daily", days, quotes, {"px": px, "w": w})
-    whole = lake.read_matrix("eq.daily", days, series=quotes)
-    assert whole.series == (30, 10, 20) and whole.times.dtype == days.dtype and whole.fields == ("px", "w")
+    whole = lake.read_matrix("eq.daily", days, keys=quotes)
+    assert whole.keys == (30, 10, 20) and whole.times.dtype == days.dtype and whole.fields == ("px", "w")
     assert whole.shape == (len(days), 3) and whole.nbytes == 2 * 8 * len(days) * 3
     np.testing.assert_array_equal(whole["px"], px)
     np.testing.assert_array_equal(whole["w"], w)
     lake.write_matrix("eq.daily", days[:1], [30], {"px": [[7.25]], "w": [[np.nan]]})
-    assert lake.read_matrix("eq.daily", days[:1], series=[30], fields=["px"])["px"].tolist() == [[7.25]]
+    assert lake.read_matrix("eq.daily", days[:1], keys=[30], fields=["px"])["px"].tolist() == [[7.25]]
     px[0, 0] = 7.25
 
     order = np.argsort(quotes)
@@ -135,7 +135,7 @@ def test_matrices(lake):
         batches = list(lake.iter_matrix("eq.daily", days, fields=["px"], **sizes))
         start = 0
         for batch in batches:  # they stay valid
-            assert batch.series == (10, 20, 30) and batch.overlap == min(start, sizes.get("overlap", 0))
+            assert batch.keys == (10, 20, 30) and batch.overlap == min(start, sizes.get("overlap", 0))
             rows = slice(start - batch.overlap, start - batch.overlap + len(batch.times))
             np.testing.assert_array_equal(batch.times, days[rows])
             np.testing.assert_array_equal(batch["px"], px[rows][:, order])
@@ -156,7 +156,7 @@ def test_matrices(lake):
 
     lives = {10: (None, date(2026, 1, 5)), 30: ("2026-02-01", None)}
     (batch,) = lake.iter_matrix("eq.daily", days, lives=lives, fields=["px"])
-    assert batch.series == (10, 30)
+    assert batch.keys == (10, 30)
     inside = np.stack([days < np.datetime64("2026-01-05"), days >= np.datetime64("2026-02-01")], axis=1)
     np.testing.assert_array_equal(batch["px"], np.where(inside, px[:, [1, 0]], np.nan))
     for odd in (

@@ -99,7 +99,7 @@ the scheduler, which decides who owns what.
 
 ## 4. Tables
 
-A table is an Arrow schema, and which columns name a series.
+A table is an Arrow schema, and which columns are its key.
 
 ```python
 trades = pa.schema(
@@ -117,8 +117,9 @@ assert lake.tables() == ["market.trades"]
 assert lake.schema("market.trades").names == trades.names
 ```
 
-* `key` names a series, such as an option with an identifier of its own. It can be several columns, of integers or text.
-* `cluster_by` keeps related series on one node and side by side in files. Here, all options of an underlying.
+* `key` says what a row is about, such as an option with an identifier of its own. It can be several columns, of integers or text:
+  `key=["exchange", "symbol"]`. Many rows have the same key, at different times: together they are a series.
+* `cluster_by` keeps related keys on one node and side by side in files. Here, all options of an underlying.
 * `time` is a date or a timestamp. Without it the table is a plain keyed table. It says when each row happened: `start` and `end`,
   the newest row, matrices, bars, replays, `unique` and `keep_days` go by it. How the files are divided is another question, and
   `partition_by` answers it below.
@@ -129,8 +130,8 @@ What else a table can say:
 |---|---|
 | `partition_by="underlying"` | how the table is divided: see below. By default a partition is a day |
 | `file_bytes`, `file_rows`, `file_keys` | when a file is full |
-| `time_first=True` | sort files by time and then key, for reads of all series at some times |
-| `unique=True` | one row for each series and time: a newer one replaces the older |
+| `time_first=True` | sort files by time and then key, for reads of all keys at some times |
+| `unique=True` | one row for each key and time: a newer one replaces the older. See below for other engines |
 | `known_at="column"` | when each row became known, for reads as of then |
 | `keep_days=30` | forget older rows |
 | `units={"price": 64}` | an integer column that counts parts, such as 1/64 |
@@ -139,6 +140,13 @@ What else a table can say:
 daily = pa.schema([("quote", pa.int64()), ("date", pa.date32()), ("close", pa.decimal128(18, 2)), ("weight", pa.float64())])
 lake.create_table("eq.daily", daily, key="quote", time="date", partition_by=ticklake.month("date"), unique=True)
 ```
+
+**Unique rows.** Iceberg does not enforce uniqueness, so Ticklake does it when it reads. With `unique=True` a write never looks for the
+older row: both are stored, every read with Ticklake gives only the newest, and a compaction removes the older one.
+
+* **Other engines, such as DuckDB or Spark, can see both** when they read the Iceberg table directly. A compaction removes copies only when
+  it joins their files, and a partition with few files can wait for long. In those engines, keep one row for each key and time yourself.
+* A second row for the same key and time replaces the first. It is no error, as it would be in PostgreSQL.
 
 `lake.drop_table(name)` forgets a table. Its files stay on the store.
 
@@ -372,7 +380,7 @@ Rows are found by key, by cluster, by both, and by time. By key alone is as fast
 `scan` or `sql`.
 
 ```python
-newest = lake.last("market.trades", where={"underlying": "SPX"})     # the last row of each series
+newest = lake.last("market.trades", where={"underlying": "SPX"})     # the last row of each key
 assert newest.num_rows == 10
 
 quick = lake.recent("market.trades", where={"option_id": 7}, last=True)  # from the memory of the nodes alone
@@ -465,7 +473,7 @@ with lake.subscribe("market.trades", where={"underlying": "SPX"}) as live:
 | `durable=True` | rows once they are on the store, up to 30 seconds later, **each exactly once** |
 | `history=True`, or `start=...` | first the rows that are there, then the new ones, without a gap |
 
-**A mirror** keeps the newest rows of some series in your process, always up to date:
+**A mirror** keeps the newest rows of some keys in your process, always up to date:
 
 ```python
 with lake.mirror("market.trades", where={"option_id": [7, 8]}, start=start, rows=100) as mirror:
@@ -490,7 +498,7 @@ for batch in lake.replay("market.trades", where={"option_id": 7}, start=start, s
 
 [Try a complete two-day window](quickstart.md#slide-the-window) or review [matrix memory use](how-it-works.md#15-matrices-and-windows).
 
-For backtests: a row for each time, a column for each series, NaN where there is nothing.
+For backtests: a row for each time, a column for each key, NaN where there is nothing.
 
 ```python
 days = np.arange("2026-01-01", "2026-04-01", dtype="datetime64[D]")
@@ -499,15 +507,15 @@ close = np.round(np.random.default_rng(1).uniform(1, 500, (len(days), 3)), 2)
 weight = np.full_like(close, 1 / 3)
 lake.write_matrix("eq.daily", days, quotes, {"close": close, "weight": weight})
 
-prices = lake.read_matrix("eq.daily", days, series=quotes)       # all at once
+prices = lake.read_matrix("eq.daily", days, keys=quotes)       # all at once
 np.testing.assert_array_equal(prices["close"], close)
-prices.times, prices.series, prices["close"]      # a row for each day, a column for each series, nothing is copied
+prices.times, prices.keys, prices["close"]      # a row for each day, a column for each key, nothing is copied
 
-for batch in lake.iter_matrix("eq.daily", days, series=quotes, fields=["close"], batch_size="512MB"):
+for batch in lake.iter_matrix("eq.daily", days, keys=quotes, fields=["close"], batch_size="512MB"):
     batch["close"]                                # the same in parts, for more than fits in memory
 ```
 
-Each field takes 8 bytes for each day and series, so 10 years of 34,000 securities are about 0.7 GB.
+Each field takes 8 bytes for each day and key, so 10 years of 34,000 securities are about 0.7 GB.
 
 **`batch_size` is the memory of a batch**, with all its fields and the days that come again: 1 GiB if you do not say. For a number of days
 there is `batch_rows` instead. The next batch is read while you compute, so two of them are in memory; `prefetch=0` reads it only when
@@ -527,8 +535,8 @@ The first batch has nothing before it. `batch.overlap` says how many rows come a
 **For backtests:**
 
 * A batch has many days at once, so take care that your code does not look at later rows.
-* Without `series` or `lives`, the columns are all series that the table has today, also those that were listed later.
-* With `lives={quote: (listed, delisted)}` values outside of a series' life are hidden.
+* Without `keys` or `lives`, the columns are all keys that the table has today, also those that were listed later.
+* With `lives={quote: (listed, delisted)}` values outside of a key's life are hidden.
 
 **Many indexes in one table.** Divide the table by index and year, and name a security by its index and its own number. An index is
 then written, read and replaced alone, and the others cost it almost nothing:
@@ -544,13 +552,13 @@ for index in (1, 2):
     lake.write_matrix("index.history", days, members, {"weight": weight})
 
 members = [(2, security) for security in securities]
-found = lake.read_matrix("index.history", days, series=members)
+found = lake.read_matrix("index.history", days, keys=members)
 np.testing.assert_array_equal(found["weight"], weight)
 
 lake.write_matrix("index.history", days, members, {"weight": weight}, replace=True)     # index 2 in this year, and no other
 ```
 
-* **Always give `series`.** It says which index you want: without it, all of them are read, with a column for each
+* **Always give `keys`.** It says which index you want: without it, all of them are read, with a column for each
   member of each index.
 * **`replace=True` empties the whole year** of that index, so give it all days of the year that you want to keep.
 * **A partition for each year suits large indexes.** For thousands of small ones, prefer
@@ -765,6 +773,6 @@ All of them are `ticklake.TicklakeError`.
 | know the last price, as fast as possible | `mirror` (in your process) or `recent` (one question) |
 | react to every row | `subscribe` |
 | get every row exactly once into another system | `subscribe(durable=True)` |
-| run a backtest over dates and series | `read_matrix`, or `iter_matrix` if it does not fit in memory |
+| run a backtest over dates and keys | `read_matrix`, or `iter_matrix` if it does not fit in memory |
 | read the same data several times | `pin` |
 | divide a read among machines | `pin(...).split`, `read_chunk` |

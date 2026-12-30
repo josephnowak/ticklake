@@ -198,7 +198,7 @@ properties of the table are respected.
 
 | Option | Behaviour |
 |---|---|
-| `unique` | one row for each series and time. The newer one wins, also if a key has moved to another node in between. Such live rows go to Iceberg in one commit for each second, and not all together, because files of one commit have no order. Old copies stay in files until a compaction, and reads leave them out |
+| `unique` | one row for each series and time. The newer one wins, also if a key has moved to another node in between. Such live rows go to Iceberg in one commit for each second, and not all together, because files of one commit have no order. Old copies stay in files until a compaction, and reads leave them out. Iceberg does not enforce uniqueness, so other engines can see the old copies until then |
 | `known_at` | a timestamp that says when each row became known. Rows without it get the time of writing, once, so a repeated batch keeps it |
 | `keep_days` | files whose rows are all older are removed. Single rows are not |
 | `units` | an integer column counts parts of 1. Matrices show the real value, and other engines see the count |

@@ -123,7 +123,7 @@ def test_pinned_tables_and_past_ones(lake, table):
     lake.write(table, ticks(100, 100))
     assert prices(pinned.read()) == list(range(100))
     assert prices(lake.pin(table, as_of=before).read(where={"symbol": "A"})) == list(range(0, 100, 3))
-    assert pinned.read_matrix([START], series=["A"], fields=["price"], by_day=False)["price"].tolist() == [[0.0]]
+    assert pinned.read_matrix([START], keys=["A"], fields=["price"], by_day=False)["price"].tolist() == [[0.0]]
     with pytest.raises(ticklake.NotFound):
         lake.pin(table, as_of="2020-01-01")
 
