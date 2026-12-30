@@ -25,11 +25,10 @@ impl Client {
     /// Plan a read of a table as it is now, live rows included. The chunks are as small as `together` allows.
     pub async fn plan(&self, table: &str, lookup: &Lookup, together: Together) -> Result<Plan> {
         let series = self.table(table).await?;
-        let spec = series.spec().await?;
         let (at, tail) = if series.bars().await?.is_some() {
             self.bars_tail(&series, lookup).await?
         } else {
-            let spans = series.spans(lookup).await?;
+            let (spec, spans) = series.aim(lookup).await?;
             let tail = self.capture(&series, &spans, &Selection::of(lookup, &spec), None).await?.tail;
             (self.shared.catalog.load(table).await?, tail)
         };

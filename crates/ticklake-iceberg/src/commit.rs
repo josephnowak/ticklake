@@ -8,7 +8,8 @@
 //!   lost is found by it instead of being applied twice. Files that are already in the table are not
 //!   added again either, which covers a retry after its snapshot expired.
 //! * **Watermarks.** A snapshot records how far each writer's data is in the table, and carries the
-//!   others forward. A watermark never goes back: that would add data again.
+//!   others forward. A watermark never goes back: that would add data again. It can go once its writer
+//!   has ended and nothing of it can come again.
 //! * **Terms.** A snapshot records the highest term it descends from. A scheduler that was deposed and
 //!   wakes up has a lower one, and is refused.
 
@@ -67,6 +68,8 @@ pub struct Change {
     pub sequence: Option<i64>,
     /// Per writer, how far its data is in the table with this change.
     pub watermarks: BTreeMap<String, u64>,
+    /// Writers that have ended, and of which nothing can come again: their watermarks go.
+    pub forget: BTreeSet<String>,
     /// Refuse a watermark that does not advance: its files are in the table already.
     pub must_advance: bool,
     pub properties: BTreeMap<String, String>,
@@ -395,6 +398,7 @@ impl Catalog {
         }
         let known = watermarks(&table)?;
         let mut merged = known.clone();
+        merged.retain(|writer, _| !change.forget.contains(writer));
         for (writer, &to) in &change.watermarks {
             if known.get(writer).is_some_and(|&from| to < from) {
                 return Err(Error::invalid(format!("the watermark of {writer} would go back to {to}")));

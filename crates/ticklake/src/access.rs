@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use ticklake_core::{Error, Result};
 use ticklake_node::Request;
-use ticklake_store::{Condition, SharedStore, hex};
+use ticklake_store::{SharedStore, hex, publish};
 
 const KEY: &str = "access/rights.json";
 
@@ -62,6 +62,10 @@ fn hash(key: &str) -> String {
     hex(&Sha256::digest(key.as_bytes()))
 }
 
+fn parse(data: &[u8]) -> Result<BTreeMap<String, Grant>> {
+    serde_json::from_slice(data).map_err(|error| Error::invalid(format!("{KEY} is not readable: {error}")))
+}
+
 fn matches(patterns: &[String], table: &str) -> bool {
     patterns.iter().any(|pattern| match pattern.strip_suffix('*') {
         Some(start) => table.starts_with(start),
@@ -72,9 +76,7 @@ fn matches(patterns: &[String], table: &str) -> bool {
 impl Rights {
     pub async fn stored(store: &SharedStore) -> Result<Option<BTreeMap<String, Grant>>> {
         match store.get(KEY).await {
-            Ok(found) => serde_json::from_slice(&found.data)
-                .map(Some)
-                .map_err(|error| Error::invalid(format!("{KEY} is not readable: {error}"))),
+            Ok(found) => parse(&found.data).map(Some),
             Err(Error::NotFound(_)) => Ok(None),
             Err(error) => Err(error),
         }
@@ -90,15 +92,27 @@ impl Rights {
     /// Give a name rights, and return its new key. The first name must be an admin, because from then on every
     /// request is checked.
     pub async fn grant(store: &SharedStore, name: &str, grant: Grant) -> Result<Identity> {
-        let mut all = Self::stored(store).await?.unwrap_or_default();
         let key = ticklake_store::random_id()?;
-        all.insert(name.into(), Grant { key_hash: hash(&key), ..grant });
-        if !all.values().any(|grant| grant.admin) {
-            return Err(Error::invalid("somebody must be an admin: the nodes are, above all"));
+        let grant = Grant { key_hash: hash(&key), ..grant };
+        for _ in 0..100 {
+            let found = match store.get(KEY).await {
+                Ok(found) => Some(found),
+                Err(Error::NotFound(_)) => None,
+                Err(error) => return Err(error),
+            };
+            let mut all = found.as_ref().map(|found| parse(&found.data)).transpose()?.unwrap_or_default();
+            all.insert(name.into(), grant.clone());
+            if !all.values().any(|grant| grant.admin) {
+                return Err(Error::invalid("somebody must be an admin: the nodes are, above all"));
+            }
+            let data = serde_json::to_vec_pretty(&all).map_err(|error| Error::invalid(error.to_string()))?;
+            match publish(&**store, KEY, data.into(), found.as_ref().map(|found| &found.meta.etag)).await {
+                // Somebody else gave rights meanwhile, and they must stay.
+                Err(Error::PreconditionFailed(_)) => {}
+                done => return done.map(|_| Identity { name: name.into(), key }),
+            }
         }
-        let data = serde_json::to_vec_pretty(&all).map_err(|error| Error::invalid(error.to_string()))?;
-        store.put(KEY, data.into(), Condition::Always).await?;
-        Ok(Identity { name: name.into(), key })
+        Err(Error::CommitConflict(format!("{KEY} kept changing")))
     }
 
     pub(crate) fn check(&self, identity: Option<&Identity>, request: &Request) -> Result<()> {
@@ -139,7 +153,7 @@ impl Rights {
 mod tests {
     use std::sync::Arc;
 
-    use ticklake_store::MemoryStore;
+    use ticklake_store::{Condition, FaultKind, FaultRule, MemoryStore, Op};
 
     use super::*;
 
@@ -166,5 +180,21 @@ mod tests {
         let wrong = Identity { key: "x".into(), ..feed };
         assert!(rights.check(None, &unwatch("market.trades")).is_err());
         assert!(matches!(rights.check(Some(&wrong), &unwatch("market.trades")), Err(Error::Forbidden(_))));
+    }
+    /// Two grants at the same time: whoever comes second must not take the rights of the first away.
+    #[tokio::test]
+    async fn no_grant_is_lost() {
+        let memory = MemoryStore::new();
+        let store: SharedStore = Arc::new(memory.clone());
+        Rights::grant(&store, "nodes", Grant { admin: true, ..Grant::default() }).await.unwrap();
+        let before = store.get(KEY).await.unwrap().data;
+        Rights::grant(&store, "alice", Grant::default()).await.unwrap();
+        let race_data = store.get(KEY).await.unwrap().data;
+        store.put(KEY, before, Condition::Always).await.unwrap();
+        // Alice comes just before the write of Bob.
+        memory.inject(FaultRule { race_data, ..FaultRule::new(FaultKind::Race, Op::PutIfMatch) }).unwrap();
+        Rights::grant(&store, "bob", Grant::default()).await.unwrap();
+        let all = Rights::stored(&store).await.unwrap().unwrap();
+        assert_eq!(all.into_keys().collect::<Vec<_>>(), ["alice", "bob", "nodes"]);
     }
 }

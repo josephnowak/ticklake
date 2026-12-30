@@ -4,15 +4,24 @@
 #![cfg(test)]
 #![allow(clippy::unwrap_used)]
 
-use std::sync::{Arc, PoisonError};
+use std::collections::HashSet;
+use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray};
-use ticklake_core::Error;
-use ticklake_iceberg::{Catalog, Retry};
-use ticklake_node::{Client, Node, NodeConfig, Overflow, ProducerSettings, Shared};
-use ticklake_store::{Ids, MemoryStore};
-use ticklake_table::{Age, Data, Lookup, Piece, Selection, SeriesTable, TableSpec};
+use async_trait::async_trait;
+use bytes::Bytes;
+use ticklake_control::{Members, TableMap};
+use ticklake_core::{Error, Result, SeriesKey};
+use ticklake_iceberg::iceberg::spec::Datum;
+use ticklake_iceberg::{Catalog, Retry, watermarks};
+use ticklake_node::{
+    Client, Maintenance, Manifest, Node, NodeConfig, Overflow, ProducerSettings, Request, Shared, Start, Subscription,
+    ask,
+};
+use ticklake_store::{Condition, Ids, MemoryStore, Object, ObjectMeta, ObjectStore, SharedStore};
+use ticklake_table::{Age, Claim, Data, Lookup, Piece, Selection, SeriesTable, TableSpec};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 
@@ -67,7 +76,17 @@ impl Small {
     }
 
     async fn start(&self, name: &str) -> JoinHandle<()> {
-        let node = Node::new(NodeConfig::new(name, name), self.machine(name)).unwrap();
+        self.start_with(NodeConfig::new(name, name)).await
+    }
+
+    async fn start_with(&self, config: NodeConfig) -> JoinHandle<()> {
+        let own = self.machine(&config.name);
+        self.start_on(config, own).await
+    }
+
+    async fn start_on(&self, config: NodeConfig, machine: Shared) -> JoinHandle<()> {
+        let name = &*config.name.to_string();
+        let node = Node::new(config, machine).unwrap();
         self.wires.nodes.lock().unwrap_or_else(PoisonError::into_inner).insert(name.into(), node.clone());
         let work = tokio::spawn({
             let node = node.clone();
@@ -82,13 +101,86 @@ impl Small {
         panic!("{name} does not come up");
     }
 
+    /// A machine whose requests are counted, and whose reads of some data files take long.
+    fn counted(&self, name: &str, slow: Option<(&'static str, Duration)>) -> (Shared, Counting) {
+        let store = Counting { inner: self.memory.clone(), seen: Arc::default(), slow };
+        let own = self.machine(name);
+        let shared = Arc::new(store.clone());
+        let catalog = Catalog::new(shared.clone(), "sim://lake", own.clock.clone(), own.ids.clone(), Retry::default());
+        (Shared { catalog, store: shared, ..own }, store)
+    }
+
+    async fn members(&self) -> Vec<String> {
+        let found = Members::store(Arc::new(self.memory.clone())).read().await.unwrap().unwrap();
+        found.body.nodes.keys().map(ToString::to_string).collect()
+    }
+
+    async fn map_version(&self) -> u64 {
+        let maps = TableMap::store(Arc::new(self.memory.clone()), TABLE).unwrap();
+        maps.read().await.unwrap().unwrap().version
+    }
+
     fn crash(&self, name: &str, work: &JoinHandle<()>) {
         self.wires.nodes.lock().unwrap_or_else(PoisonError::into_inner).remove(name);
         work.abort();
     }
 }
 
-fn rows(range: std::ops::Range<i64>) -> RecordBatch {
+/// Knows what was read, and how many bytes.
+#[derive(Clone, Debug)]
+struct Counting {
+    inner: MemoryStore,
+    seen: Arc<Mutex<Vec<(String, u64)>>>,
+    slow: Option<(&'static str, Duration)>,
+}
+
+impl Counting {
+    async fn note(&self, key: &str, size: u64) {
+        self.seen.lock().unwrap().push((key.into(), size));
+        if let Some((part, time)) = self.slow
+            && key.contains(part)
+            && key.ends_with(".parquet")
+        {
+            sleep(time).await;
+        }
+    }
+
+    fn take(&self) -> Vec<(String, u64)> {
+        std::mem::take(&mut self.seen.lock().unwrap())
+    }
+}
+
+#[async_trait]
+impl ObjectStore for Counting {
+    async fn get(&self, key: &str) -> Result<Object> {
+        let found = self.inner.get(key).await;
+        self.note(key, found.as_ref().map_or(0, |found| found.data.len() as u64)).await;
+        found
+    }
+    async fn get_range(&self, key: &str, range: Range<u64>) -> Result<Bytes> {
+        self.note(key, range.end - range.start).await;
+        self.inner.get_range(key, range).await
+    }
+    async fn head(&self, key: &str) -> Result<ObjectMeta> {
+        self.note(key, 0).await;
+        self.inner.head(key).await
+    }
+    async fn put(&self, key: &str, data: Bytes, condition: Condition) -> Result<ObjectMeta> {
+        self.inner.put(key, data, condition).await
+    }
+    async fn put_parts(&self, key: &str, parts: Vec<Bytes>) -> Result<ObjectMeta> {
+        self.inner.put_parts(key, parts).await
+    }
+    async fn list(&self, prefix: &str) -> Result<Vec<ObjectMeta>> {
+        self.note(prefix, 0).await;
+        self.inner.list(prefix).await
+    }
+    async fn delete(&self, key: &str) -> Result<()> {
+        self.inner.delete(key).await
+    }
+}
+
+fn rows(range: Range<i64>) -> RecordBatch {
     let names = ["SPX", "NDX", "VIX"];
     let columns: [(&str, ArrayRef); 4] = [
         ("underlying", Arc::new(StringArray::from_iter_values(range.clone().map(|n| names[(n % 40 % 3) as usize])))),
@@ -344,4 +436,381 @@ fn many_pieces_are_read_together() {
             assert_eq!(sorted(rows), (part * 40..(part + 1) * 40).collect::<Vec<_>>());
         }
     });
+}
+
+/// A node dies for good while the scheduler has to move keys away from it: to one that has just come, or because it was
+/// leaving. The others take over all the same.
+#[test]
+fn a_dead_node_is_replaced_whatever_else_waits_for_it() {
+    for leaves in [false, true] {
+        Small::run(async |world| {
+            let (client, _) = world.client().await;
+            world.start("a").await;
+            let dies = world.start("b").await;
+            sleep(Duration::from_secs(10)).await;
+            let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
+            feed.write(&rows(0..400)).await.unwrap();
+            let before = world.map_version().await;
+            if leaves {
+                let node = world.wires.nodes.lock().unwrap().get("b").cloned().unwrap();
+                let leaving = tokio::spawn(async move { node.leave().await });
+                let is_leaving = async || {
+                    let found = Members::store(Arc::new(world.memory.clone())).read().await.unwrap().unwrap();
+                    found.body.nodes.values().any(|member| member.leaving)
+                };
+                while !is_leaving().await {
+                    sleep(Duration::from_millis(2)).await;
+                }
+                leaving.abort();
+            }
+            world.crash("b", &dies);
+            if !leaves {
+                world.start("c").await;
+            }
+            sleep(Duration::from_secs(40)).await;
+            assert_eq!(world.members().await, if leaves { vec!["a"] } else { vec!["a", "c"] }, "leaves: {leaves}");
+            feed.write(&rows(400..800)).await.unwrap();
+            feed.flush().await.unwrap();
+            let found = client.read(TABLE, &Lookup::default()).await.unwrap();
+            assert_eq!(sorted(&found), (0..800).collect::<Vec<_>>());
+            // Each move is a version, and trying in vain is not a hundred.
+            assert!(world.map_version().await < before + 12, "{before} and then {}", world.map_version().await);
+        });
+    }
+}
+
+/// Somebody who asks for what is not there costs the scheduler nothing: it does not write all maps again.
+#[test]
+fn a_wrong_question_does_not_disturb_the_scheduler() {
+    Small::run(async |world| {
+        let (client, _) = world.client().await;
+        world.start("a").await;
+        let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
+        feed.write(&rows(0..40)).await.unwrap();
+        let before = world.map_version().await;
+        let network = world.machine("client").network;
+        for _ in 0..5 {
+            let request = Request::Ensure { table: "market.none".into() };
+            let reply = ask(&*network, "a", request, Duration::from_secs(5)).await;
+            assert!(matches!(reply, Err(Error::NotFound(_))), "{reply:?}");
+        }
+        assert_eq!(world.map_version().await, before);
+    });
+}
+
+/// A node dies with rows in its log, and others get them from the producer. Its disk comes back before its manifest is
+/// deleted, or long after: the log is old in both cases.
+#[test]
+fn an_old_log_brings_nothing_back() {
+    for late in [false, true] {
+        Small::run(async |world| {
+            let root = std::env::temp_dir().join(ticklake_store::random_id().unwrap());
+            let (client, table) = world.client().await;
+            let config = |name: &str| {
+                let mut config = NodeConfig::new(name, name);
+                config.maintenance = Maintenance {
+                    promote_every: Duration::from_secs(5),
+                    maintain_every: Duration::from_secs(20),
+                    grace: Duration::from_secs(60),
+                    ..Maintenance::default()
+                };
+                config.log = (name == "b").then(|| root.clone());
+                config
+            };
+            world.start_with(config("a")).await;
+            let dies = world.start_with(config("b")).await;
+            sleep(Duration::from_secs(10)).await;
+            let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
+            // A real thread writes the log, so the time must be real until it has.
+            tokio::time::resume();
+            feed.write(&rows(0..400)).await.unwrap();
+            feed.receive().await.unwrap();
+            tokio::time::pause();
+            world.crash("b", &dies);
+            feed.flush().await.unwrap();
+            sleep(Duration::from_secs(if late { 200 } else { 20 })).await;
+            let store: SharedStore = Arc::new(world.memory.clone());
+            let kept = Manifest::all(&store, TABLE).await.unwrap().iter().any(|found| &*found.body.node == "b");
+            assert_eq!(kept, !late, "whether the manifest is still there");
+            world.start_with(config("b")).await;
+            sleep(Duration::from_secs(20)).await;
+            client.promote(TABLE).await.unwrap();
+            std::fs::remove_dir_all(&root).unwrap();
+            assert_eq!(sorted(&table.read(&Lookup::default()).await.unwrap()), (0..400).collect::<Vec<_>>());
+        });
+    }
+}
+
+/// Old snapshots are forgotten by the clock of the cluster, whatever the machine says, also if whoever wrote last is ahead.
+#[test]
+fn snapshots_expire_by_our_clock() {
+    Small::run(async |world| {
+        let (_, table) = world.client().await;
+        for part in 0..3 {
+            table.write(&rows(part * 40..(part + 1) * 40), Default::default()).await.unwrap();
+            sleep(Duration::from_secs(100)).await;
+        }
+        let own = world.machine("behind");
+        // Ten minutes behind, and ten in front.
+        for (error_us, keep, left) in [(-600_000_000, 0, 3), (0, 250, 2), (600_000_000, 60, 1)] {
+            let clock = Arc::new(SimClock::new(world.began, error_us));
+            let catalog = Catalog::new(own.store.clone(), "sim://lake", clock, own.ids.clone(), Retry::default());
+            catalog.expire_snapshots(TABLE, Duration::from_secs(keep)).await.unwrap();
+            // A change that is not about snapshots, by each clock.
+            catalog.repartition(TABLE, &[]).await.unwrap();
+            let now = catalog.load(TABLE).await.unwrap();
+            assert_eq!(now.metadata().snapshots().count(), left, "with an error of {error_us}");
+            let log = now.metadata().history();
+            assert!(log.iter().all(|entry| entry.timestamp_ms > 1_700_000_000_000), "{log:?}");
+        }
+        assert_eq!(sorted(&table.read(&Lookup::default()).await.unwrap()), (0..120).collect::<Vec<_>>());
+    });
+}
+
+/// A compaction of one table takes minutes. The others are published in time all the same.
+#[test]
+fn a_long_compaction_delays_no_other_table() {
+    Small::run(async |world| {
+        let (client, table) = world.client().await;
+        let mut spec = TableSpec::new(&["option"], &["underlying"], Some("time"));
+        spec.split.keys = Some(20);
+        let big = client.create_table("market.big", &spec, schema()).await.unwrap();
+        for part in 0..12 {
+            big.write(&rows(part * 40..(part + 1) * 40), Default::default()).await.unwrap();
+        }
+        let mut config = NodeConfig::new("a", "a");
+        config.limits.flush_every = Duration::from_secs(2);
+        config.maintenance = Maintenance {
+            promote_every: Duration::from_secs(10),
+            maintain_every: Duration::from_secs(60),
+            quiet: None,
+            ..Maintenance::default()
+        };
+        let (machine, _) = world.counted("a", Some(("market/big/", Duration::from_secs(5))));
+        world.start_on(config, machine).await;
+        let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
+        for part in 0..180 {
+            feed.write(&rows(part * 40..(part + 1) * 40)).await.unwrap();
+            sleep(Duration::from_secs(5)).await;
+        }
+        let commits = async |table: &SeriesTable| {
+            let now = table.catalog().load(table.name()).await.unwrap();
+            now.metadata().snapshots().map(|snapshot| snapshot.timestamp_ms()).collect::<Vec<_>>()
+        };
+        let mut times = commits(&table).await;
+        times.sort_unstable();
+        let longest = times.windows(2).map(|pair| pair[1] - pair[0]).max().unwrap();
+        assert!(times.len() > 40 && longest < 30_000, "{} commits, and {longest} ms without one", times.len());
+        assert!(commits(&big).await.len() > 12, "the large one was compacted meanwhile");
+    });
+}
+
+/// A node starts again many times. What the table knows of its old lives goes, and no row comes twice or is lost.
+#[test]
+fn old_lives_are_forgotten() {
+    Small::run(async |world| {
+        let (client, table) = world.client().await;
+        for life in 0..12 {
+            let mut config = NodeConfig::new("a", "a");
+            config.maintenance = Maintenance {
+                promote_every: Duration::from_secs(5),
+                maintain_every: Duration::from_secs(20),
+                grace: Duration::from_secs(60),
+                ..Maintenance::default()
+            };
+            let work = world.start_with(config).await;
+            let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
+            feed.write(&rows(life * 40..(life + 1) * 40)).await.unwrap();
+            feed.flush().await.unwrap();
+            sleep(Duration::from_secs(100)).await;
+            let node = world.wires.nodes.lock().unwrap().get("a").cloned().unwrap();
+            node.stop().await.unwrap();
+            world.crash("a", &work);
+        }
+        let now = table.catalog().load(TABLE).await.unwrap();
+        let known = watermarks(&now).unwrap();
+        assert!((1..=4).contains(&known.len()), "{known:?}");
+        assert_eq!(sorted(&table.read(&Lookup::default()).await.unwrap()), (0..480).collect::<Vec<_>>());
+    });
+}
+
+/// A table is dropped without its files while a node has rows of it, by us or by another engine. The producer hears it, and
+/// the node can stop.
+#[test]
+fn a_node_lets_go_of_a_dropped_table() {
+    for told in [true, false] {
+        Small::run(async |world| {
+            let (client, table) = world.client().await;
+            world.start("a").await;
+            let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
+            feed.write(&rows(0..40)).await.unwrap();
+            client.promote(TABLE).await.unwrap();
+            feed.write(&rows(40..80)).await.unwrap();
+            if told {
+                client.drop_table(TABLE, false).await.unwrap();
+                assert!(matches!(client.drop_table(TABLE, false).await, Err(Error::NotFound(_))));
+            } else {
+                table.catalog().drop_table(TABLE).await.unwrap();
+                sleep(Duration::from_secs(40)).await;
+            }
+            let write = async {
+                feed.write(&rows(80..120)).await?;
+                feed.flush().await
+            };
+            let done = write.await;
+            assert!(matches!(done, Err(Error::NotFound(_))), "told: {told}, {done:?}");
+            let node = world.wires.nodes.lock().unwrap().get("a").cloned().unwrap();
+            node.stop().await.unwrap();
+            let data = Arc::new(world.memory.clone()).list("market/").await.unwrap();
+            assert!(data.iter().any(|found| found.key.ends_with(".parquet")), "the files stay");
+        });
+    }
+}
+
+/// A read by key alone looks into the list of series once, and new keys cost no more in a long list than in a short one.
+#[test]
+fn the_list_of_series_is_read_once() {
+    Small::run(async |world| {
+        let (_, table) = world.client().await;
+        table.write(&rows(0..400), Default::default()).await.unwrap();
+        world.start("a").await;
+        sleep(Duration::from_secs(5)).await;
+        let (machine, seen) = world.counted("reader", None);
+        let client = Client::new(machine);
+        let lookup = Lookup::default().with("option", [Datum::long(5)]);
+        client.table(TABLE).await.unwrap();
+        for (is_first, most) in [(true, 1), (false, 0)] {
+            seen.take();
+            assert_eq!(numbers(&client.read(TABLE, &lookup).await.unwrap()).len(), 10);
+            let all = seen.take();
+            let is_list = |key: &str| key.contains("__series") && key.ends_with(".parquet");
+            let files: HashSet<_> = all.iter().filter(|(key, _)| is_list(key)).map(|(key, _)| key).collect();
+            assert_eq!(files.len(), most, "first: {is_first}, {all:?}");
+            assert!(all.len() < 36, "{} requests, first: {is_first}", all.len());
+        }
+
+        let name = |id: i64| SeriesKey::new(["SPX".into(), id.into()]).unwrap();
+        let claim = Claim { producer: "feed".into(), take_over: false };
+        let (machine, seen) = world.counted("node", None);
+        let mut costs = Vec::new();
+        for (at, listed) in [(1, 1_000), (2, 50_000)] {
+            let loaded = machine.catalog.load(TABLE).await.unwrap();
+            let start = at * 1_000_000;
+            table.enlist_series(&loaded, (start..start + listed).map(name).collect(), None).await.unwrap();
+            let node = SeriesTable::open(&machine.catalog, &machine.ids, TABLE).await.unwrap();
+            node.enlist_series(&loaded, [name(start - 1)].into(), Some(&claim)).await.unwrap();
+            // Another process takes a key, which this one must learn.
+            let other = Claim { producer: "other".into(), take_over: false };
+            table.enlist_series(&loaded, [name(start - 2)].into(), Some(&other)).await.unwrap();
+            seen.take();
+            sleep(Duration::from_millis(100)).await;
+            let taken = node.enlist_series(&loaded, [name(start - 2)].into(), Some(&claim)).await.unwrap();
+            assert_eq!(taken, [(name(start - 2), "other".into())]);
+            let new = (0..10).map(|n| name(start - 100 + n)).collect();
+            assert_eq!(node.enlist_series(&loaded, new, Some(&claim)).await.unwrap(), []);
+            costs.push(
+                seen.take().iter().filter(|(key, _)| key.ends_with(".parquet")).map(|(_, size)| size).sum::<u64>(),
+            );
+        }
+        assert!(costs[1] < 2 * costs[0].max(1) && costs[1] < 20_000, "{costs:?}");
+    });
+}
+
+/// A producer writes, and then hears nothing of its last rows until the node that had them has ended and its manifest was
+/// deleted, as over a weekend. They are not stored twice, and if the node had not stored them they come again.
+#[test]
+fn a_producer_that_was_silent_for_long_sends_nothing_twice() {
+    for is_stored in [true, false] {
+        Small::run(async |world| {
+            let (client, table) = world.client().await;
+            let config = |name: &str| {
+                let mut config = NodeConfig::new(name, name);
+                config.maintenance = Maintenance {
+                    promote_every: Duration::from_secs(5),
+                    maintain_every: Duration::from_secs(20),
+                    grace: Duration::from_secs(60),
+                    ..Maintenance::default()
+                };
+                config
+            };
+            let work = world.start_with(config("a")).await;
+            let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
+            feed.write(&rows(0..400)).await.unwrap();
+            feed.receive().await.unwrap();
+            if is_stored {
+                let node = world.wires.nodes.lock().unwrap().get("a").cloned().unwrap();
+                node.stop().await.unwrap();
+            }
+            world.crash("a", &work);
+            world.start_with(config("b")).await;
+            sleep(Duration::from_secs(300)).await;
+            let store: SharedStore = Arc::new(world.memory.clone());
+            let manifests = Manifest::all(&store, TABLE).await.unwrap();
+            assert!(manifests.iter().all(|found| &*found.body.node != "a"), "the manifest is gone");
+            feed.write(&rows(400..440)).await.unwrap();
+            feed.flush().await.unwrap();
+            client.promote(TABLE).await.unwrap();
+            let found = sorted(&table.read(&Lookup::default()).await.unwrap());
+            assert_eq!(found, (0..440).collect::<Vec<_>>(), "stored: {is_stored}");
+            assert_eq!(feed.lost(), 0);
+        });
+    }
+}
+
+/// A subscriber hears nothing until the node that had rows for it has ended and its manifest was deleted. It is told that it
+/// has missed them. One that had them all, or that begins only then, goes on.
+#[test]
+fn a_subscriber_that_was_away_for_too_long_is_told() {
+    for missed in [true, false] {
+        Small::run(async |world| {
+            let (client, _) = world.client().await;
+            let config = |name: &str| {
+                let mut config = NodeConfig::new(name, name);
+                config.maintenance = Maintenance {
+                    promote_every: Duration::from_secs(5),
+                    maintain_every: Duration::from_secs(20),
+                    grace: Duration::from_secs(60),
+                    ..Maintenance::default()
+                };
+                config
+            };
+            let work = world.start_with(config("a")).await;
+            let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
+            let start = Start { history: true, durable: false };
+            let mut early = client.subscribe(TABLE, Selection::default(), start).await.unwrap();
+            let all = async |subscription: &mut Subscription| {
+                let mut found = Vec::new();
+                while let Some(rows) = subscription.next(Duration::from_secs(5)).await? {
+                    found.extend(numbers(&[rows]));
+                }
+                found.sort_unstable();
+                Ok::<_, Error>(found)
+            };
+            feed.write(&rows(0..40)).await.unwrap();
+            assert_eq!(all(&mut early).await.unwrap(), (0..40).collect::<Vec<_>>());
+            if missed {
+                feed.write(&rows(40..80)).await.unwrap();
+            }
+            feed.flush().await.unwrap();
+            let node = world.wires.nodes.lock().unwrap().get("a").cloned().unwrap();
+            node.stop().await.unwrap();
+            world.crash("a", &work);
+            world.start_with(config("b")).await;
+            sleep(Duration::from_secs(300)).await;
+            let mut late = client.subscribe(TABLE, Selection::default(), start).await.unwrap();
+            assert_eq!(all(&mut late).await.unwrap().len(), if missed { 80 } else { 40 });
+            feed.write(&rows(80..120)).await.unwrap();
+            let found = all(&mut early).await;
+            if missed {
+                assert!(matches!(found, Err(Error::Outdated(_))), "{found:?}");
+            } else {
+                assert_eq!(found.unwrap(), (80..120).collect::<Vec<_>>());
+            }
+            // It takes its place again, and that is no reason to believe that it has missed something.
+            world.start_with(config("c")).await;
+            sleep(Duration::from_secs(20)).await;
+            feed.write(&rows(120..160)).await.unwrap();
+            assert_eq!(all(&mut late).await.unwrap(), (80..160).collect::<Vec<_>>());
+        });
+    }
 }

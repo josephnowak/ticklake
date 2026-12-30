@@ -446,8 +446,7 @@ impl Client {
             let (own, tail) = self.bars_tail(&table, lookup).await?;
             return table.read_table(&own, lookup, &tail).await;
         }
-        let spec = table.spec().await?;
-        let spans = table.spans(lookup).await?;
+        let (spec, spans) = table.aim(lookup).await?;
         let capture = self.capture(&table, &spans, &Selection::of(lookup, &spec), None).await?;
         table.read_with(lookup, &capture.tail).await
     }
@@ -457,8 +456,8 @@ impl Client {
     pub(crate) async fn bars_tail(&self, series: &SeriesTable, lookup: &Lookup) -> Result<(Table, Tail)> {
         let (_, source) =
             series.bars().await?.ok_or_else(|| Error::invalid(format!("{} has no bars", series.name())))?;
-        let spans = series.spans(lookup).await?;
-        let selection = Selection::of(lookup, &series.spec().await?);
+        let (spec, spans) = series.aim(lookup).await?;
+        let selection = Selection::of(lookup, &spec);
         let capture = self.capture(series, &spans, &selection, None).await?;
         let own = self.shared.catalog.load(series.name()).await?;
         let at = self.shared.catalog.load(&source).await?;
@@ -467,8 +466,8 @@ impl Client {
         }
         let source = self.table(&source).await?;
         let around = series.source_lookup(lookup).await?;
-        let selection = Selection::of(&around, &source.spec().await?);
-        let spans = source.spans(&around).await?;
+        let (spec, spans) = source.aim(&around).await?;
+        let selection = Selection::of(&around, &spec);
         let rows = self.capture(&source, &spans, &selection, None).await?.tail;
         let own = self.shared.catalog.load(series.name()).await?;
         let recent = series.recent_bars(&own, lookup, &rows).await?;
@@ -480,8 +479,7 @@ impl Client {
     /// Bars of any rows, computed now, live rows included.
     pub async fn aggregate(&self, table: &str, lookup: &Lookup, bars: &Bars) -> Result<RecordBatch> {
         let table = self.table(table).await?;
-        let spec = table.spec().await?;
-        let spans = table.spans(lookup).await?;
+        let (spec, spans) = table.aim(lookup).await?;
         let capture = self.capture(&table, &spans, &Selection::of(lookup, &spec), None).await?;
         table.aggregate(lookup, bars, &capture.tail).await
     }
@@ -526,8 +524,7 @@ impl Client {
         if table.bars().await?.is_some() {
             return table.last(lookup, &self.bars_tail(&table, lookup).await?.1).await;
         }
-        let spec = table.spec().await?;
-        let spans = table.spans(lookup).await?;
+        let (spec, spans) = table.aim(lookup).await?;
         let capture = self.capture(&table, &spans, &Selection::of(lookup, &spec), None).await?;
         table.last(lookup, &capture.tail).await
     }

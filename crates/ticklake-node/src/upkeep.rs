@@ -15,7 +15,7 @@ use ticklake_table::{
 
 use crate::books::spec_of;
 use crate::client::Client;
-use crate::manifest::{Manifest, Segment};
+use crate::manifest::{Manifest, Segment, is_writer_name};
 use crate::node::Shared;
 
 /// A commit stays for so long, whatever the limits of its table are.
@@ -288,6 +288,7 @@ pub async fn maintain(shared: &Shared, name: &str, term: u64, settings: &Mainten
         done.deleted += sweep(shared, name, term, settings.grace).await?;
     }
     forget_lives(shared, name, settings.grace).await?;
+    forget_writers(shared, name, term, settings.grace).await?;
     Ok(done)
 }
 
@@ -295,6 +296,9 @@ pub async fn maintain(shared: &Shared, name: &str, term: u64, settings: &Mainten
 struct Marks {
     #[serde(flatten)]
     orphans: Orphans,
+    /// Lives that have a watermark in the table and no manifest any more.
+    #[serde(default)]
+    writers: Orphans,
 }
 
 impl Document for Marks {
@@ -341,6 +345,54 @@ async fn sweep(shared: &Shared, name: &str, term: u64, grace: Duration) -> Resul
     Ok(old.len())
 }
 
+/// Take the watermarks of lives out of a table whose manifests have been gone for `grace`. Every snapshot has all of them, so
+/// they would grow with each start of a node. A reader that took a segment from such a manifest has loaded the table long ago,
+/// and an old process or its log finds the note that `Manifest::forget` has left.
+async fn forget_writers(shared: &Shared, name: &str, term: u64, grace: Duration) -> Result<()> {
+    let table = shared.catalog.load(name).await?;
+    let lives: Vec<String> = watermarks(&table)?.into_keys().filter(|writer| is_writer_name(writer)).collect();
+    // After the table: who has a watermark there had a manifest before.
+    let source = bars_of(&table)?.map(|(_, source)| source);
+    let manifests = Manifest::all(&shared.store, source.as_deref().unwrap_or(name)).await?;
+    let mut named: std::collections::BTreeSet<String> = manifests.iter().map(|found| found.body.writer()).collect();
+    if let Some(source) = source {
+        // Bars are compared with their source, so it goes first.
+        match shared.catalog.load(&source).await {
+            Ok(source) => named.extend(watermarks(&source)?.into_keys()),
+            Err(Error::NotFound(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    // Bars of an older life must find that a newer one has come after it.
+    let of = |writer: &str| writer.split_once('-').map(|(node, life)| (node.to_owned(), life.parse::<u64>().ok()));
+    let mut first = BTreeMap::<String, Option<u64>>::new();
+    for (node, life) in named.iter().filter_map(|writer| of(writer)) {
+        let known = first.entry(node).or_insert(life);
+        *known = life.min(*known);
+    }
+    let later =
+        |writer: &&String| of(writer).is_some_and(|(node, life)| first.get(&node).is_some_and(|first| *first < life));
+    let later: Vec<String> = lives.iter().filter(later).cloned().collect();
+    named.extend(later);
+
+    let documents = DocumentStore::<Marks>::new(shared.store.clone(), orphans_key(name));
+    let found = documents.read().await?;
+    let mut marks = found.as_ref().map(|found| found.body.clone()).unwrap_or_default();
+    let old = marks.writers.sweep(&lives, &named, shared.clock.now_us(), grace);
+    if !old.is_empty() {
+        marks.writers.since_us.retain(|writer, _| !old.contains(writer));
+        let change = Change { forget: old.into_iter().collect(), term: Some(term), ..Change::default() };
+        shared.catalog.commit(name, &change).await?;
+    }
+    if found.as_ref().map_or_else(|| marks != Marks::default(), |found| found.body != marks) {
+        match documents.commit(marks, term, found.as_ref()).await {
+            Ok(_) | Err(Error::PreconditionFailed(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// Delete the manifests of lives that ended long ago, once Iceberg has all of them. Until then a producer can
 /// ask what became of its rows.
 async fn forget_lives(shared: &Shared, name: &str, grace: Duration) -> Result<()> {
@@ -350,7 +402,7 @@ async fn forget_lives(shared: &Shared, name: &str, grace: Duration) -> Result<()
     for found in manifests.into_iter().map(|found| found.body).filter(|found| found.sealed && found.at_us < before) {
         let last = found.segments.last().map_or(0, |segment| segment.last);
         if held.get(&found.writer()).copied().unwrap_or(0) >= last {
-            Manifest::forget(&shared.store, &found).await?;
+            Manifest::forget(&shared.store, &found, shared.clock.now_us()).await?;
         }
     }
     Ok(())

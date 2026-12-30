@@ -513,9 +513,9 @@ impl Catalog {
         for attempt in 0..self.retry.attempts {
             let table = self.load(name).await?;
             let metadata = table.metadata();
-            let builder = metadata.clone().into_builder(table.metadata_location().map(str::to_owned));
+            let builder = without_times(metadata)?.into_builder(table.metadata_location().map(str::to_owned));
             let Some(changed) = change(metadata, builder).map_err(ours)? else { return Ok(table) };
-            let next = self.stamp(&changed.build().map_err(ours)?.metadata)?;
+            let next = with_times(&changed.build().map_err(ours)?.metadata, metadata, self.now_ms())?;
             match self.put_version(name, next, version_of_table(&table)? + 1).await {
                 Err(error) if error.is_storage() || error.is_ambiguous_write() => last = Some(error),
                 done => return done,
@@ -534,6 +534,43 @@ impl Catalog {
         })
         .await
     }
+}
+
+const LOGS: [&str; 2] = ["snapshot-log", "metadata-log"];
+const AT: &str = "timestamp-ms";
+const UPDATED: &str = "last-updated-ms";
+
+fn unreadable(error: serde_json::Error) -> Error {
+    Error::invalid(format!("table metadata: {error}"))
+}
+
+/// Metadata whose logs have places instead of times. The builder compares them with the clock of this machine, and refuses a
+/// change if that is a minute behind the one of whoever wrote last. In a simulation it is any time behind.
+fn without_times(metadata: &TableMetadata) -> Result<TableMetadata> {
+    let mut json = serde_json::to_value(metadata).map_err(unreadable)?;
+    for log in LOGS {
+        for (at, entry) in json.get_mut(log).and_then(serde_json::Value::as_array_mut).into_iter().flatten().enumerate()
+        {
+            entry[AT] = at.into();
+        }
+    }
+    // The builder makes this the time of a new entry, which is the last.
+    json[UPDATED] = metadata.metadata_log().len().into();
+    serde_json::from_value(json).map_err(unreadable)
+}
+
+/// Put the times back, and give the change the time of our clock, or that of the last one if that is later.
+fn with_times(changed: &TableMetadata, before: &TableMetadata, now_ms: i64) -> Result<TableMetadata> {
+    let old = serde_json::to_value(before).map_err(unreadable)?;
+    let mut json = serde_json::to_value(changed).map_err(unreadable)?;
+    for log in LOGS {
+        for entry in json.get_mut(log).and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
+            let at = entry[AT].as_u64().unwrap_or(u64::MAX) as usize;
+            entry[AT] = old[log].get(at).map_or_else(|| before.last_updated_ms().into(), |entry| entry[AT].clone());
+        }
+    }
+    json[UPDATED] = now_ms.max(before.last_updated_ms()).into();
+    serde_json::from_value(json).map_err(unreadable)
 }
 
 impl Names {

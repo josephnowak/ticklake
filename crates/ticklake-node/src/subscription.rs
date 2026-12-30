@@ -290,11 +290,16 @@ impl Subscription {
         }
         let source = self.bars.as_ref().map(|bars| bars.source.clone());
         let capture = self.client.capture(&self.table, &spans, &self.selection, watch).await?;
+        // Lives whose manifests are gone. Ask after the capture, so that none falls in between.
+        let forgotten =
+            Manifest::forgotten(&self.client.shared.store, source.as_deref().unwrap_or(self.table.name())).await?;
         // An error below leaves everything as it was, and the next try starts from there.
         let (mut found, mut missed) = (Vec::new(), Vec::new());
         let mut upto = capture.upto;
         let (mut bars, mut computed) = (Vec::new(), None);
         if !self.begun {
+            // The table has them, and whoever starts without history does not want them.
+            upto.extend(forgotten.into_iter().map(|(writer, last)| (writer.into(), last)));
             if self.start.history {
                 let spec = self.table.spec().await?;
                 let lookup = self.selection.lookup(&spec, &*self.table.schema().await?)?;
@@ -313,8 +318,12 @@ impl Subscription {
             }
         } else {
             // Manifests name their segments for a while after Iceberg has them. Whoever was away for longer must know it.
-            let seen = |writer| self.seen.get(writer).copied().unwrap_or(0);
-            if capture.gone.iter().any(|(writer, gone)| *gone > seen(writer)) {
+            let seen = |writer: &str| self.seen.get(writer).copied().unwrap_or(0);
+            // What the capture has of a life that was forgotten just now is no loss.
+            let mut forgotten = forgotten.iter().filter(|(writer, _)| !upto.contains_key(writer.as_str()));
+            if capture.gone.iter().any(|(writer, gone)| *gone > seen(writer))
+                || forgotten.any(|(writer, last)| *last > seen(writer))
+            {
                 return Err(Error::Outdated(
                     "the subscriber was away for too long, and has missed rows: subscribe again with a start".into(),
                 ));

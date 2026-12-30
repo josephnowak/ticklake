@@ -176,6 +176,7 @@ lake.set_retention("eq.daily", keep_days=None, keep_bytes=None)  # no limits of 
 * A read that takes longer than its version is kept, and that day, can fail.
 
 **Dropping a table.** `lake.drop_table(name)` forgets a table. Its files stay on the store, and you go on paying for them.
+Nodes let go of live rows that are not in the Iceberg table yet: call `lake.promote(name)` first if you want to keep them there.
 `lake.drop_table(name, delete_files=True)` deletes everything of it at once, also the live rows that nodes have. **This cannot be
 undone.** Then the name can be used again. Stop the producers and loads of the table first. If it fails half way, call it again. It also
 deletes the files of a table that was dropped without them. A table that has bars or a book can only be deleted after those.

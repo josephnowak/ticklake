@@ -32,7 +32,8 @@ pub(crate) async fn take_name(catalog: &Catalog, table: &str) -> Result<()> {
 }
 
 impl Client {
-    /// Forget a table. Its files stay, or with `delete_files` they are deleted at once, with all rows of it that the nodes have.
+    /// Forget a table. The nodes let go of it, with the rows that are not in Iceberg yet: `promote` it first to keep them. Its
+    /// files stay, or with `delete_files` they are deleted at once.
     /// This cannot be undone. If it stops half way, calling it again deletes the rest, and it also deletes the files of a
     /// table that was dropped without them.
     pub async fn drop_table(&self, table: &str, delete_files: bool) -> Result<()> {
@@ -44,12 +45,34 @@ impl Client {
         if delete_files {
             self.delete(table, &list).await?;
         } else {
-            catalog.drop_table(table).await?;
-            unless_gone(catalog.drop_table(&list).await)?;
+            let is_there = catalog.live_tables().await?.iter().any(|name| name == table);
+            // Also if it is gone: an earlier call may not have reached all nodes.
+            self.take_away(table).await?;
+            if !is_there {
+                return Err(Error::NotFound(format!("table {table}")));
+            }
         }
         self.tables.lock().unwrap_or_else(PoisonError::into_inner).remove(table);
         self.views.lock().unwrap_or_else(PoisonError::into_inner).remove(table);
         Ok(())
+    }
+
+    /// Take the name away, and wait until no node has anything of the table.
+    async fn take_away(&self, table: &str) -> Result<()> {
+        let until = Instant::now() + PATIENCE;
+        loop {
+            let lease = Lease::look(&self.shared.store, SCHEDULER_LEASE_KEY).await?;
+            let leader = lease.filter(|lease| lease.expires_us > self.shared.clock.now_us());
+            let Some(endpoint) = leader.and_then(|lease| lease.endpoint) else {
+                // No node runs.
+                return take_name(&self.shared.catalog, table).await;
+            };
+            let request = Request::Drop { table: table.into() };
+            match ask(&*self.shared.network, &endpoint, request, Duration::from_secs(30)).await {
+                Err(error) if passes(&error) && Instant::now() < until => sleep(Duration::from_millis(300)).await,
+                done => return done.map(|_| ()),
+            }
+        }
     }
 
     async fn delete(&self, table: &str, list: &str) -> Result<()> {
@@ -72,24 +95,7 @@ impl Client {
                 return Err(Error::invalid(format!("{name} is made from {table}: drop {name} first")));
             }
         }
-        let until = Instant::now() + PATIENCE;
-        loop {
-            let lease = Lease::look(store, SCHEDULER_LEASE_KEY).await?;
-            let leader = lease.filter(|lease| lease.expires_us > self.shared.clock.now_us());
-            let Some(endpoint) = leader.and_then(|lease| lease.endpoint) else {
-                // No node runs.
-                take_name(catalog, table).await?;
-                break;
-            };
-            let request = Request::Drop { table: table.into() };
-            match ask(&*self.shared.network, &endpoint, request, Duration::from_secs(30)).await {
-                Err(error) if passes(&error) && Instant::now() < until => sleep(Duration::from_millis(300)).await,
-                done => {
-                    done?;
-                    break;
-                }
-            }
-        }
+        self.take_away(table).await?;
         // Before the files, because these make it impossible to use the name again until they are gone.
         Manifest::forget_all(store, table).await?;
         for key in [orphans_key(table), orphans_key(list), TableMap::key(table)] {

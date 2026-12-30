@@ -37,7 +37,8 @@ struct Header {
 }
 
 enum Job {
-    Write(Vec<u8>, oneshot::Sender<Result<()>>),
+    /// The header of a record, and its rows.
+    Write(Vec<u8>, Vec<u8>, oneshot::Sender<Result<()>>),
     /// Start another file. This one holds all up to the batch.
     Turn(u64),
     Forget(u64),
@@ -72,21 +73,22 @@ impl Wal {
         self.jobs.lock().unwrap_or_else(PoisonError::into_inner).send(job).is_ok()
     }
 
+    /// The rows of a record as `append` takes them. This is most of its work, and needs no lock of whoever calls it.
+    pub fn encode(rows: &RecordBatch) -> Result<Vec<u8>> {
+        encode_batches(std::slice::from_ref(rows))
+    }
+
     /// Queue a record, in the order of the calls. The result comes once it is on disk.
-    pub fn append(&self, record: &Record) -> Result<impl Future<Output = Result<()>> + use<>> {
-        let header = Header { producer: record.producer.clone(), position: record.position };
+    pub fn append(
+        &self,
+        producer: &str,
+        position: Position,
+        rows: Vec<u8>,
+    ) -> Result<impl Future<Output = Result<()>> + use<>> {
+        let header = Header { producer: producer.into(), position };
         let header = serde_json::to_vec(&header).map_err(|error| Error::invalid(error.to_string()))?;
-        let rows = encode_batches(std::slice::from_ref(&record.rows))?;
-        let mut body = Vec::with_capacity(header.len() + rows.len() + 12);
-        body.extend((header.len() as u32).to_le_bytes());
-        body.extend(header);
-        body.extend(rows);
-        let mut framed = Vec::with_capacity(body.len() + 12);
-        framed.extend((body.len() as u64).to_le_bytes());
-        framed.extend(crc32fast::hash(&body).to_le_bytes());
-        framed.extend(body);
         let (done, wait) = oneshot::channel();
-        let sent = self.send(Job::Write(framed, done));
+        let sent = self.send(Job::Write(header, rows, done));
         Ok(async move {
             let gone = || Error::Storage("the log has stopped".into());
             if sent { wait.await.map_err(|_| gone())? } else { Err(gone()) }
@@ -104,6 +106,15 @@ impl Wal {
     pub(crate) fn restart(&self) {
         self.send(Job::Restart);
     }
+}
+
+fn frame(data: &mut Vec<u8>, header: &[u8], rows: &[u8]) {
+    let size = &(header.len() as u32).to_le_bytes()[..];
+    let mut sum = crc32fast::Hasher::new();
+    [size, header, rows].into_iter().for_each(|part| sum.update(part));
+    data.extend(((size.len() + header.len() + rows.len()) as u64).to_le_bytes());
+    data.extend(sum.finalize().to_le_bytes());
+    [size, header, rows].into_iter().for_each(|part| data.extend(part));
 }
 
 struct Writer {
@@ -128,8 +139,8 @@ impl Writer {
             // All that is there goes with one sync. A turn of the file ends the group.
             while let Some(job) = next.take() {
                 match job {
-                    Job::Write(record, done) => {
-                        data.extend(record);
+                    Job::Write(header, rows, done) => {
+                        frame(&mut data, &header, &rows);
                         waiting.push(done);
                         next = jobs.try_recv().ok();
                     }
@@ -292,6 +303,11 @@ mod tests {
         Record { producer: "p".into(), position: Position { epoch: 1, seq, ..Position::default() }, rows }
     }
 
+    fn append(wal: &Wal, seq: u64) -> impl Future<Output = Result<()>> + use<> {
+        let record = record(seq);
+        wal.append(&record.producer, record.position, Wal::encode(&record.rows).unwrap()).unwrap()
+    }
+
     fn seqs(directory: &Path) -> Vec<u64> {
         let found = replay(directory).unwrap().records;
         assert!(found.iter().all(|found| found.rows == record(found.position.seq).rows));
@@ -305,16 +321,16 @@ mod tests {
         assert!(replay(&directory).unwrap().records.is_empty());
         let wal = Wal::create(&directory).unwrap();
         for seq in 1..=3 {
-            wal.append(&record(seq)).unwrap().await.unwrap();
+            append(&wal, seq).await.unwrap();
         }
         wal.turn(3);
-        let last = [4, 5].map(|seq| wal.append(&record(seq)).unwrap());
+        let last = [4, 5].map(|seq| append(&wal, seq));
         for done in last {
             done.await.unwrap();
         }
         assert_eq!(seqs(&directory), [1, 2, 3, 4, 5]);
         wal.forget(3);
-        wal.append(&record(6)).unwrap().await.unwrap();
+        append(&wal, 6).await.unwrap();
         assert_eq!(seqs(&directory), [4, 5, 6]);
 
         // A damaged end is the end, whether bytes are missing, changed or zero.
@@ -341,10 +357,10 @@ mod tests {
         let directory = std::env::temp_dir().join(ticklake_store::random_id().unwrap());
         let wal = Wal::create(&directory).unwrap();
         for seq in 1..=3 {
-            wal.append(&record(seq)).unwrap().await.unwrap();
+            append(&wal, seq).await.unwrap();
         }
         wal.turn(3);
-        wal.append(&record(4)).unwrap().await.unwrap();
+        append(&wal, 4).await.unwrap();
         let path = directory.join("0000000000.log");
         let whole = fs::read(&path).unwrap();
         assert!(replay(&directory).unwrap().damage.is_none());
@@ -376,12 +392,12 @@ mod tests {
         let wal = Wal::create(&directory).unwrap();
         fs::remove_dir(&directory).unwrap();
         fs::write(&directory, "no directory").unwrap();
-        assert!(wal.append(&record(1)).unwrap().await.is_err());
+        assert!(append(&wal, 1).await.is_err());
         fs::remove_file(&directory).unwrap();
         // The disk works again, but the first record is missing.
-        assert!(wal.append(&record(2)).unwrap().await.is_err());
+        assert!(append(&wal, 2).await.is_err());
         wal.restart();
-        wal.append(&record(3)).unwrap().await.unwrap();
+        append(&wal, 3).await.unwrap();
         assert_eq!(seqs(&directory), [3]);
         drop(wal);
         fs::remove_dir_all(directory).unwrap();

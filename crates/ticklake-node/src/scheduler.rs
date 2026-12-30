@@ -47,11 +47,8 @@ struct Lead {
     term: u64,
     members: Snapshot<Members>,
     maps: BTreeMap<String, Snapshot<TableMap>>,
-    /// The lives that did not answer the last time: since when, and how often.
-    silent: HashMap<(NodeId, u64), (Instant, u32)>,
     /// Tables of bars. They go with their source, and have no map.
     bars: BTreeSet<String>,
-    pinged: Option<Instant>,
     /// Bytes of each interval since the last look, by table and start.
     load: BTreeMap<(String, u64), u64>,
     looked: Instant,
@@ -68,6 +65,16 @@ struct Known {
     maps: BTreeMap<String, TableMap>,
 }
 
+/// Who answers. It is apart from `Lead`, so that an error does not start the count again: else something that fails each second
+/// would keep a dead node in the cluster for ever.
+#[derive(Debug, Default)]
+struct Pulse {
+    term: u64,
+    pinged: Option<Instant>,
+    /// The lives that did not answer the last time: since when, and how often.
+    silent: HashMap<(NodeId, u64), (Instant, u32)>,
+}
+
 #[derive(Debug)]
 pub(crate) struct Scheduler {
     name: NodeId,
@@ -77,11 +84,22 @@ pub(crate) struct Scheduler {
     lead: Mutex<Option<Lead>>,
     /// Apart, because a move can hold `lead` for long.
     known: std::sync::Mutex<Known>,
+    pulse: std::sync::Mutex<Pulse>,
 }
 
 impl Scheduler {
     pub(crate) fn new(name: NodeId, shared: Shared, lease: Arc<Lease>) -> Self {
-        Self { name, shared, lease, lead: Mutex::default(), known: std::sync::Mutex::default() }
+        Self { name, shared, lease, lead: Mutex::default(), known: Default::default(), pulse: Default::default() }
+    }
+
+    fn pulse(&self) -> MutexGuard<'_, Pulse> {
+        self.pulse.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a node did not answer the last time. Nobody waits for one: it answers soon, or it is dead soon.
+    fn is_silent(&self, lead: &Lead, node: &NodeId) -> bool {
+        let instance = lead.members.body.nodes.get(node).map(|member| member.instance);
+        instance.is_some_and(|instance| self.pulse().silent.contains_key(&(node.clone(), instance)))
     }
 
     fn known(&self) -> MutexGuard<'_, Known> {
@@ -105,8 +123,9 @@ impl Scheduler {
         self.lease.valid().ok_or_else(|| Error::Unavailable(format!("{} does not lead", self.name)))
     }
 
-    /// Do something as the scheduler. After an error, what is in memory may not be what is stored.
-    async fn with<T>(&self, work: impl AsyncFnOnce(&Self, &mut Lead) -> Result<T>) -> Result<T> {
+    /// Do something as the scheduler. After an error, what is in memory may not be what is stored, and it is read again. The
+    /// inner result is for what was refused or did not work although both are the same: that costs nothing.
+    async fn with<T>(&self, work: impl AsyncFnOnce(&Self, &mut Lead) -> Result<Result<T>>) -> Result<T> {
         let mut held = self.lead.lock().await;
         let term = self.term()?;
         if held.as_ref().is_none_or(|lead| lead.term != term) {
@@ -127,7 +146,7 @@ impl Scheduler {
             *held = None;
             *self.known() = Known::default();
         }
-        done
+        done?
     }
 
     /// Read what the last scheduler left, and write it again in this term. So nothing that the old one still
@@ -152,9 +171,7 @@ impl Scheduler {
             term,
             members,
             maps,
-            silent: HashMap::new(),
             bars: BTreeSet::new(),
-            pinged: None,
             load: BTreeMap::new(),
             looked: Instant::now(),
             uneven: 0,
@@ -171,8 +188,9 @@ impl Scheduler {
             for table in this.shared.catalog.live_tables().await? {
                 this.ensure_map(lead, &table).await?;
             }
-            this.settle(lead).await?;
-            this.balance(lead).await
+            let settled = this.settle(lead).await?;
+            let balanced = this.balance(lead).await?;
+            Ok(settled.and(balanced))
         })
         .await
     }
@@ -219,12 +237,12 @@ impl Scheduler {
             if let Some(known) = known {
                 if known.instance >= member.instance {
                     if known.instance == member.instance {
-                        return Ok(()); // asked twice
+                        return Ok(Ok(())); // asked twice
                     }
-                    return Err(Error::Fenced(format!("a newer {node} is in the cluster")));
+                    return Ok(Err(Error::Fenced(format!("a newer {node} is in the cluster"))));
                 }
                 if known.endpoint != member.endpoint && this.answers(&known).await {
-                    return Err(Error::AlreadyExists(format!("node {node} at another address")));
+                    return Ok(Err(Error::AlreadyExists(format!("node {node} at another address"))));
                 }
                 // The new life keeps the keys of the old one.
                 this.end_life(lead, &node, known.instance).await?;
@@ -232,7 +250,7 @@ impl Scheduler {
             let owns = lead.maps.values().any(|map| map.body.map.owns(&node));
             let member = Member { arriving: !owns, ..member };
             // It gets its part by the next tick, when it works.
-            this.commit_members(lead, |members| drop(members.nodes.insert(node.clone(), member))).await
+            this.commit_members(lead, |members| drop(members.nodes.insert(node.clone(), member))).await.map(Ok)
         })
         .await
     }
@@ -247,7 +265,7 @@ impl Scheduler {
     pub(crate) async fn leave(&self, node: &NodeId) -> Result<()> {
         self.with(async |this, lead| {
             if !lead.members.body.nodes.contains_key(node) {
-                return Ok(());
+                return Ok(Ok(()));
             }
             let mark = |members: &mut Members| {
                 if let Some(member) = members.nodes.get_mut(node) {
@@ -261,19 +279,21 @@ impl Scheduler {
     }
 
     /// Move all that a leaving node has to the others, and take it off the list.
-    async fn empty(&self, lead: &mut Lead, node: &NodeId) -> Result<()> {
+    async fn empty(&self, lead: &mut Lead, node: &NodeId) -> Result<Result<()>> {
         for table in lead.maps.keys().cloned().collect::<Vec<_>>() {
             for (to, spans) in self.divide(lead, &table, node) {
-                self.move_spans(lead, &table, node, spans, &to).await?;
+                if let Err(error) = self.move_spans(lead, &table, node, spans, &to).await? {
+                    return Ok(Err(error));
+                }
             }
         }
         if lead.maps.values().any(|map| map.body.map.owns(node)) {
-            return Err(Error::Unavailable(format!("no node can take the keys of {node}")));
+            return Ok(Err(Error::Unavailable(format!("no node can take the keys of {node}"))));
         }
         if let Some(member) = lead.members.body.nodes.get(node).cloned() {
             self.end_life(lead, node, member.instance).await?;
         }
-        self.commit_members(lead, |members| drop(members.nodes.remove(node))).await
+        self.commit_members(lead, |members| drop(members.nodes.remove(node))).await.map(Ok)
     }
 
     /// Seal every manifest that a life of a node has or could make.
@@ -312,10 +332,16 @@ impl Scheduler {
 
     /// Look who is there, and take over from the dead.
     async fn watch(&self, lead: &mut Lead) -> Result<()> {
-        if lead.pinged.is_some_and(|at| at.elapsed() < PING_EVERY) {
-            return Ok(());
+        {
+            let mut pulse = self.pulse();
+            if pulse.term != lead.term {
+                *pulse = Pulse { term: lead.term, ..Pulse::default() };
+            }
+            if pulse.pinged.is_some_and(|at| at.elapsed() < PING_EVERY) {
+                return Ok(());
+            }
+            pulse.pinged = Some(Instant::now());
         }
-        lead.pinged = Some(Instant::now());
         let members = lead.members.body.nodes.clone();
         let asked = members.iter().map(|(name, member)| async move {
             let reply =
@@ -333,10 +359,11 @@ impl Scheduler {
             let life = (name.clone(), member.instance);
             let works = state.as_ref().is_some_and(|state| state.cut_off_ms < CUT_OFF.as_millis() as u64);
             if works {
-                lead.silent.remove(&life);
+                self.pulse().silent.remove(&life);
                 others += usize::from(*name != self.name);
             } else {
-                let (since, missed) = lead.silent.entry(life).or_insert_with(|| (Instant::now(), 0));
+                let mut pulse = self.pulse();
+                let (since, missed) = pulse.silent.entry(life).or_insert_with(|| (Instant::now(), 0));
                 *missed += 1;
                 if *missed >= MISSED && since.elapsed() >= DEAD {
                     dead.push((name.clone(), member.instance));
@@ -346,7 +373,9 @@ impl Scheduler {
                 *lead.load.entry((table, start)).or_default() += bytes;
             }
         }
-        lead.silent.retain(|(name, instance), _| members.get(name).is_some_and(|member| member.instance == *instance));
+        self.pulse()
+            .silent
+            .retain(|(name, instance), _| members.get(name).is_some_and(|member| member.instance == *instance));
         for (name, instance) in dead {
             // If no other node answers, it may be this one that nobody reaches. Then a node is only
             // dead if it no longer shows itself in the store either.
@@ -394,13 +423,13 @@ impl Scheduler {
     pub(crate) async fn ensure(&self, table: &str) -> Result<()> {
         self.with(async |this, lead| {
             if !this.shared.catalog.live_tables().await?.iter().any(|known| known == table) {
-                return Err(Error::NotFound(format!("table {table}")));
+                return Ok(Err(Error::NotFound(format!("table {table}"))));
             }
             this.ensure_map(lead, table).await?;
             if lead.bars.contains(table) {
-                return Err(Error::invalid(format!("{table} has bars, which are made from its source")));
+                return Ok(Err(Error::invalid(format!("{table} has bars, which are made from its source"))));
             }
-            if lead.maps.contains_key(table) { Ok(()) } else { Err(Error::Unavailable("no nodes yet".into())) }
+            Ok(if lead.maps.contains_key(table) { Ok(()) } else { Err(Error::Unavailable("no nodes yet".into())) })
         })
         .await
     }
@@ -421,9 +450,11 @@ impl Scheduler {
             });
             for (node, reply) in futures_util::future::join_all(told).await {
                 // If it is dead, it will be off the list soon.
-                reply.map_err(|error| Error::Unavailable(format!("{node} still has {table}: {error}")))?;
+                if let Err(error) = reply {
+                    return Ok(Err(Error::Unavailable(format!("{node} still has {table}: {error}"))));
+                }
             }
-            Ok(())
+            Ok(Ok(()))
         })
         .await
     }
@@ -443,7 +474,7 @@ impl Scheduler {
         self.commit_map(lead, table, IntervalMap::initial(BITS, &nodes)?).await
     }
 
-    /// Move spans from a node that works to another.
+    /// Move spans from a node that works to another. The inner error is that of the node: then it keeps them.
     async fn move_spans(
         &self,
         lead: &mut Lead,
@@ -451,7 +482,7 @@ impl Scheduler {
         from: &NodeId,
         spans: Vec<Span>,
         to: &NodeId,
-    ) -> Result<()> {
+    ) -> Result<Result<()>> {
         let source = lead.members.body.nodes.get(from).map(|member| member.endpoint.clone());
         let source = source.ok_or_else(|| Error::invalid(format!("no node {from}")))?;
         let version = lead.maps[table].version;
@@ -466,22 +497,37 @@ impl Scheduler {
         // Without a release the same map goes out again, which takes it back if it did happen.
         self.commit_map(lead, table, map).await?;
         self.tell(lead, table).await;
-        released.map(|_| ())
+        Ok(released.map(|_| ()))
     }
 
-    /// Give those that arrived their part, and empty those that leave.
-    async fn settle(&self, lead: &mut Lead) -> Result<()> {
+    /// Give those that arrived their part, and empty those that leave. What does not work for one node is tried again in the
+    /// next round, and the others do not wait for it.
+    async fn settle(&self, lead: &mut Lead) -> Result<Result<()>> {
+        let mut first = Ok(());
         let members = lead.members.body.nodes.clone();
         for (node, _) in members.iter().filter(|(_, member)| member.leaving) {
-            if !Self::takers(lead, Some(node)).is_empty() {
-                self.empty(lead, node).await?;
+            if !self.is_silent(lead, node) && !Self::takers(lead, Some(node)).is_empty() {
+                first = first.and(self.empty(lead, node).await?);
             }
         }
         for (node, _) in members.iter().filter(|(_, member)| member.arriving && !member.leaving) {
+            if self.is_silent(lead, node) {
+                continue;
+            }
+            let mut has_all = true;
             for table in lead.maps.keys().cloned().collect::<Vec<_>>() {
                 for (from, spans) in Self::share(lead, &table, node) {
-                    self.move_spans(lead, &table, &from, spans, node).await?;
+                    if self.is_silent(lead, &from) {
+                        has_all = false;
+                        continue;
+                    }
+                    let moved = self.move_spans(lead, &table, &from, spans, node).await?;
+                    has_all &= moved.is_ok();
+                    first = first.and(moved);
                 }
+            }
+            if !has_all {
+                continue;
             }
             let mark = |members: &mut Members| {
                 if let Some(member) = members.nodes.get_mut(node) {
@@ -490,7 +536,7 @@ impl Scheduler {
             };
             self.commit_members(lead, mark).await?;
         }
-        Ok(())
+        Ok(first)
     }
 
     /// The intervals that a new node takes, and from whom, until all have as many.
@@ -519,9 +565,9 @@ impl Scheduler {
 
     /// Move the interval that evens the load best from the busiest node to the least busy one, or split it
     /// if it alone is the load.
-    async fn balance(&self, lead: &mut Lead) -> Result<()> {
+    async fn balance(&self, lead: &mut Lead) -> Result<Result<()>> {
         if lead.looked.elapsed() < BALANCE_EVERY {
-            return Ok(());
+            return Ok(Ok(()));
         }
         lead.looked = Instant::now();
         let load = std::mem::take(&mut lead.load);
@@ -539,14 +585,17 @@ impl Scheduler {
         }
         let most = totals.iter().max_by_key(|(_, bytes)| **bytes).map(|(name, bytes)| (name.clone(), *bytes));
         let least = totals.iter().min_by_key(|(_, bytes)| **bytes).map(|(name, bytes)| (name.clone(), *bytes));
-        let (Some((busy, high)), Some((idle, low))) = (most, least) else { return Ok(()) };
+        let (Some((busy, high)), Some((idle, low))) = (most, least) else { return Ok(Ok(())) };
         if high < LOAD_BYTES || (high as f64) < low as f64 * UNEVEN {
             lead.uneven = 0;
-            return Ok(());
+            return Ok(Ok(()));
         }
         lead.uneven += 1;
         if lead.uneven < SUSTAINED {
-            return Ok(());
+            return Ok(Ok(()));
+        }
+        if self.is_silent(lead, &busy) || self.is_silent(lead, &idle) {
+            return Ok(Ok(()));
         }
         lead.uneven = 0;
         let gap = high - low;
@@ -559,7 +608,7 @@ impl Scheduler {
                 self.move_spans(lead, &table, &busy, vec![span], &idle).await
             }
             None => {
-                let Some((table, span, _)) = own.first().cloned() else { return Ok(()) };
+                let Some((table, span, _)) = own.first().cloned() else { return Ok(Ok(())) };
                 let middle = span.first() + (span.last() - span.first()) / 2 + 1;
                 if span.first() < span.last() {
                     let mut map = lead.maps[&table].body.map.clone();
@@ -567,7 +616,7 @@ impl Scheduler {
                     self.commit_map(lead, &table, map).await?;
                     self.tell(lead, &table).await;
                 }
-                Ok(())
+                Ok(Ok(()))
             }
         }
     }

@@ -550,7 +550,8 @@ class Lake:
         self._core.set_retention(table, limits)
 
     def drop_table(self, name: str, *, delete_files: bool = False) -> None:
-        """Forget a table. Its files stay on the store, and nobody deletes them.
+        """Forget a table. Its files stay on the store, and nobody deletes them. Live rows that are not in the
+        Iceberg table yet are lost: `promote` it first to keep them.
 
         With `delete_files` everything of it is deleted at once: its files, its old versions and the live rows of the nodes. **It
         cannot be undone.** Then its name is free for another table. Stop those who write it first. If this fails half
