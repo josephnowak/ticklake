@@ -44,6 +44,8 @@ nav a[aria-current],
   top: 100%;
   left: -20px;
   min-width: 276px;
+  max-height: calc(100dvh - 100px);
+  overflow: auto;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -57,7 +59,16 @@ nav a[aria-current],
 #topics a:hover {
   background: #243a31;
 }
+header .start-link {
+  height: 42px;
+  padding: 0 16px;
+  margin-left: -20px;
+}
+@media (min-width: 1051px) {
+  header .docs { display: none; }
+}
 @media (max-width: 1050px) {
+  header .start-link, header nav > a[href="docs.html"] { display: none; }
   header .toggle {
     display: flex;
   }
@@ -260,4 +271,10 @@ th strong,
 }
 .paper h2:first-child {
   margin-top: 0;
+}
+
+@media (max-width: 365px) {
+  header .brand { font-size: 20px; }
+  header .brand img { width: 25px; }
+  header .git { padding: 0 6px; }
 }

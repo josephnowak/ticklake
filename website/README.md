@@ -50,10 +50,25 @@ The Latin font files and their licenses are in [fonts](fonts/).
 - [Live cluster](cluster.html) and [parallel bulk ingestion](bulk.html) share the
   interactive diagrams in [architecture.js](architecture.js). The walkthroughs illustrate
   data paths and visibility changes. They do not execute jobs or measure performance.
-- [wave.js](wave.js) draws the hero from a seeded synthetic price series.
+- [wave.js](wave.js) animates the hero from a seeded synthetic price series. The replay pauses
+  offscreen and starts paused for visitors who prefer reduced motion.
+- [playground.js](playground.js) calculates sample results in the browser. The copy button includes
+  the Python setup. Only the subscription program starts a node when run locally.
+- [home.css](home.css) contains homepage-specific styles. [pages.css](pages.css) styles the shared header.
 - [site.js](site.js) contains the illustrative state transitions and workload charts.
   The examples follow the [Python guide](../docs/guide-python.md).
 - Update the summary in [index.html](index.html) and charts together when the
-  [ingestion](../benchmarks/rust-questdb/RESULTS.md) or
-  [matrix](../benchmarks/rust-matrix/RESULTS.md) measurements change.
+  [ingestion](../benchmarks/rust-questdb/RESULTS.md), [index scan](../benchmarks/rust-indexes/RESULTS.md)
+  or [parallel bulk](../benchmarks/rust-dask/RESULTS.md) measurements change.
   Keep burst, sustained and durable write rates distinct.
+
+## Homepage checks
+
+- Play, pause and seek the sample. With reduced motion enabled before loading, playback starts paused.
+- Change the operation and symbol in the Python preview. Copy includes the table definition and sample prices.
+- In the walkthrough, add and remove a node, stage four files, publish them and advance the matrix window.
+  Before publication the example stays at 10,000 visible rows. After publication it shows 12,000.
+- Select each worker count. These are individual runs from 27 December 2026 on AWS m8i.xlarge workers
+  with same-zone S3 Express and 16 tasks per worker. The [Dask report](../benchmarks/rust-dask/RESULTS.md)
+  gives 11.1, 21.5, 37.2, 72.6 and 133.1 million rows/s for 1, 2, 4, 8 and 16 workers.
+- Trigger each fault and restore service. Only the node failure moves the example to Node B.

@@ -1,0 +1,298 @@
+/* The grid stays still as the price trace and surface move across it. */
+.hero {
+  background: radial-gradient(ellipse at 82% 55%, #163529, transparent 56%), #171c1b;
+}
+.visual::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle, #79f3ba4a 1.2px, transparent 1.5px) center / 84px 84px,
+    linear-gradient(#5af6ac0d 1px, transparent 1px) center 42px / 84px 84px,
+    linear-gradient(90deg, #5af6ac0d 1px, transparent 1px) 42px center / 84px 84px;
+  mask-image: radial-gradient(ellipse at 70% 50%, #000 25%, transparent 76%);
+  pointer-events: none;
+}
+.visual canvas {
+  cursor: crosshair;
+  mask-image: linear-gradient(90deg, transparent, #0002 16%, #000 34%);
+}
+.playback {
+  padding: 6px 15px 6px 7px;
+  border: 1px solid #456057;
+  background: #101916e8;
+  border-radius: 40px;
+  bottom: 5%;
+}
+#play { background: var(--mint); color: var(--bg); }
+#play:hover { background: #a4ffcf; }
+#tick { height: 32px; }
+#tick::-webkit-slider-thumb { width: 13px; height: 13px; }
+.stats .wrap { padding-block: 34px; }
+.stats strong { display: inline-block; font-variant-numeric: tabular-nums; }
+#playground p, #explore > .wrap > p, #benchmarks > p { max-width: 700px; }
+.switch { margin: 28px 0 24px; }
+h2 { margin-bottom: 20px; }
+#workloads { padding-bottom: 0; }
+#benchmarks { margin-top: clamp(54px, 6vw, 88px); border-top: 1px solid var(--line); }
+
+/* Python and the corresponding sample data. */
+.terminal {
+  display: grid;
+  grid-template-columns: 55% 45%;
+  border-radius: 16px;
+  background: #181d1b;
+  border: 1px solid #384942;
+  overflow: hidden;
+}
+.source, .preview {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: clamp(18px, 2.4vw, 36px);
+}
+.toolbar, .scale {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--gray);
+}
+.toolbar { min-height: 38px; }
+#instrument, #copy-program {
+  border-radius: 6px;
+  border: 1px solid #43574e;
+  color: var(--mint);
+  background: #14281f;
+  font: 13px var(--mono);
+  padding: 9px;
+  cursor: pointer;
+}
+#copy-program:hover, #instrument:hover { border-color: var(--mint); }
+#copy-program svg { width: 15px; height: 15px; }
+.source pre {
+  padding: 20px 0;
+  border-top: 1px solid var(--line);
+  margin: 16px 0 0;
+  flex: 1;
+  max-height: 300px;
+}
+#example { color: #d3f1e2; }
+#example i { color: var(--gray); }
+#example b { color: #ffce98; font-weight: inherit; }
+.source .link { margin: auto 0 0; align-self: flex-start; }
+.preview {
+  background: linear-gradient(160deg, #1d362c, #102019);
+  border-left: 1px solid #384942;
+}
+#sample-result { margin: 30px 0 24px; color: #d0e4d8; }
+#sample-result strong { color: var(--mint); vertical-align: middle; }
+#sample-result small { color: var(--gray); margin-top: 14px; }
+#spark {
+  margin-top: auto;
+  width: 100%;
+  height: 118px;
+  stroke: var(--mint);
+  background:
+    linear-gradient(to bottom, #5af6ac18 1px, transparent 1px) 0 0 / 100% 25%,
+    linear-gradient(to right, #5af6ac18 1px, transparent 1px) 0 0 / 10% 100%;
+}
+#spark circle { fill: #143427; }
+#spark polyline { stroke-dasharray: 1; }
+.scale { font: 11px var(--mono); margin-top: 12px; }
+
+/* On a tall screen, the same diagram follows each chapter down the page. */
+.lab { align-items: start; margin-top: 42px; }
+.diagram { min-width: 0; }
+.chapter { border-left: 1px solid #41524b; padding: 22px 0 22px 26px; }
+.chapter:has([aria-pressed="true"]) { border-color: var(--mint); }
+.chapter button {
+  font: 13px var(--mono);
+  color: var(--gray);
+  gap: 12px;
+  padding: 8px 0;
+}
+.chapter button::before {
+  content: "";
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.chapter button[aria-pressed="true"], .chapter button:hover { color: var(--mint); }
+.chapter h3 { margin-top: 12px; }
+.chapter .link { margin-top: 14px; }
+.diagram small { color: var(--mint); }
+#status { line-height: 1.6; min-height: 3.2em; }
+#actions { margin-top: 14px; flex-wrap: wrap; }
+#actions button:last-child { background: var(--mint); color: var(--bg); }
+#actions button:last-child:hover { background: #9afacb; }
+#model { min-width: 0; }
+.nodes span { display: flex; flex-wrap: wrap; gap: 5px; justify-content: center; }
+.nodes b {
+  display: inline-block;
+  color: #c9efda;
+  font-weight: 500;
+  background: #0e261c;
+  border-radius: 4px;
+  padding: 4px 5px;
+}
+.branches { height: 42px; stroke: #39795f; }
+.pending { height: 42px; }
+[data-mode="bulk"][data-step="0"] .packet { display: none; }
+[data-mode="bulk"][data-step="2"] .branches:not(.reverse) .packet { display: none; }
+.series { position: relative; }
+.window {
+  position: absolute;
+  inset: -4px -1px;
+  border: 1px solid var(--mint);
+  border-radius: 6px;
+}
+.series .selected { color: #caffdf; background: #194430; }
+@media (min-width: 881px) and (min-height: 640px) {
+  .diagram { position: sticky; top: max(106px, 50vh - 190px); }
+}
+@media (max-width: 880px), (max-height: 639px) {
+  .chapters { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px 18px; }
+  .chapter { display: contents; }
+  .chapter div { order: 1; width: 100%; }
+  .chapter button[aria-pressed="false"] + div { display: none; }
+}
+
+/* Measurements */
+#report { padding-top: 24px; min-height: 385px; }
+#report small { color: var(--gray); margin: 20px 0 14px; }
+.reading-bar { width: 100%; display: block; }
+.track { border-radius: 3px; margin: 10px 0 16px; height: 10px; }
+.track span { transform-origin: left; border-radius: inherit; }
+button.reading-bar[aria-pressed="false"] .track span { background: #428863; }
+button.reading-bar[aria-pressed="true"] { color: var(--mint); }
+button.reading-bar:hover .track span { background: #b7ffda; }
+#workers:not(:empty) { display: flex; gap: 18px; align-items: center; margin: 16px 0; }
+#run { font: 14px var(--mono); color: var(--mint); }
+.fleet {
+  display: grid;
+  grid-template-columns: repeat(4, 10px);
+  gap: 3px;
+  flex: none;
+}
+.fleet i {
+  height: 10px;
+  background: #34413c;
+  border-radius: 2px;
+  transition: background 0.3s, transform 0.35s;
+  transform: scale(0.75);
+}
+.fleet .on { background: var(--mint); transform: scale(1); }
+
+/* The buffer remains with the producer during a fault. */
+.machines { margin: 24px 0 18px; }
+.machines div { position: relative; transition: background 0.32s, color 0.32s; }
+.buffer {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--gray);
+  margin-bottom: 24px;
+  font: 12px var(--mono);
+}
+.buffer span {
+  flex: 1;
+  height: 9px;
+  background: #3a4540;
+  mask-image: repeating-linear-gradient(90deg, black 0 5px, transparent 5px 8px);
+}
+.buffer span::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: var(--mint);
+  transform: scaleX(0.06);
+  transform-origin: left;
+  transition: transform 0.75s ease-out;
+}
+.waiting .buffer span::before { transform: scaleX(0.8); background: #ffc496; }
+#fault-demo[data-fault="storage"] #owner { background: #142b21; color: var(--mint); border-color: #406a56; }
+#fault-demo[data-fault="restored"] .buffer span::before { transform: scaleX(0); }
+#recover { min-height: 32px; }
+#outcome { min-height: 6em; }
+#fault-demo { min-height: 426px; }
+
+/* Short, finite motion for content. Only the pausable replay loops. */
+@media (prefers-reduced-motion: no-preference) {
+  .intro > *, .entered, #report > div, .nodes div, #model .box, #spark circle {
+    animation: arrive 0.5s cubic-bezier(.22,.7,.25,1) backwards;
+  }
+  .diagram:not(.entered) .packet, #report:not(.entered) .track span,
+  .terminal:not(.entered) #spark polyline, #fault-demo:not(.entered) .machines div::after {
+    animation-play-state: paused;
+  }
+  .intro h1 { animation-delay: 80ms; }
+  .intro p { animation-delay: 150ms; }
+  .intro .row { animation-delay: 220ms; }
+  #spark polyline { animation: trace 0.65s ease-out; }
+  .track span { animation: grow 0.62s cubic-bezier(.22,.7,.25,1) backwards; }
+  .nodes div:nth-child(2) { animation-delay: 60ms; }
+  .nodes div:nth-child(3) { animation-delay: 120ms; }
+  .nodes div:nth-child(4) { animation-delay: 180ms; }
+  [data-mode="bulk"][data-step="2"] .box:last-child { animation: commit 0.9s ease-out; }
+  .machines div:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    top: calc(50% - 3px);
+    left: 100%;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--mint);
+    opacity: 0;
+    animation: transfer 0.8s linear 4;
+  }
+  .machines #owner::after { animation-delay: 0.8s; }
+  .waiting .machines div::after { animation: none; }
+  .primary svg { transition: transform 180ms; }
+  .primary:hover svg { transform: translateX(4px); }
+}
+@keyframes trace { from { stroke-dashoffset: 1; } }
+@keyframes grow { from { transform: scaleX(0); } }
+@keyframes commit { 65% { background: #326349; border-color: var(--mint); } }
+@keyframes transfer {
+  0% { opacity: 0; }
+  20%, 80% { opacity: 1; }
+  100% { left: 125%; opacity: 0; }
+}
+@media (max-width: 880px) {
+  .visual canvas { mask-image: linear-gradient(90deg, transparent, black 9%, black 92%, transparent); }
+  .playback { right: 50%; transform: translateX(50%); white-space: nowrap; }
+  .terminal { grid-template-columns: 1fr; }
+  .preview { border-left: none; border-top: 1px solid #384942; }
+  .source pre { min-height: 240px; }
+  .lab { margin-top: 24px; gap: 24px; }
+  #report { gap: 22px; }
+  .stats .wrap { padding-block: 26px; }
+}
+@media (max-width: 540px) {
+  .playback { padding: 3px 9px 3px 4px; bottom: 2%; }
+  #tick { width: 20vw; }
+  .switch { margin: 20px 0; }
+  .switch button { padding: 10px 8px; }
+  .toolbar small { font-size: 10px; }
+  #copy-program, #instrument { font-size: 11px; }
+  #sample-result { font-size: 14px; margin: 20px 0; }
+  #spark { height: 88px; }
+  .chapters { gap: 6px 12px; }
+  .chapter button { font-size: 12px; gap: 6px; }
+  .nodes b { padding: 2px; }
+  .nodes span { font-size: 10px; }
+  #actions button { padding: 10px; }
+  .measure, .measure b { font-size: 13px; }
+  .chapter button::before { display: none; }
+  .nodes div { overflow-wrap: anywhere; }
+  .nodes b { white-space: nowrap; }
+}
+@media (max-width: 370px) {
+  .playback label { position: absolute; clip-path: inset(100%); }
+  #tick { width: 36vw; }
+  .chapter button { font-size: 11px; }
+  .toolbar { flex-wrap: wrap; gap: 6px; }
+}

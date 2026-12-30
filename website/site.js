@@ -35,7 +35,9 @@ function flow(source, columns, target, connected = true) {
   function links(reverse) {
     const paths = columns.map((_, i) => {
       const x = ((i + 0.5) * 100) / columns.length;
-      return '<path vector-effect="non-scaling-stroke" d="M50 0 C50 19 ' + x + " 11 " + x + ' 30"/>';
+      const d = `M50 0 C50 19 ${x} 11 ${x} 30`;
+      return `<path vector-effect="non-scaling-stroke" d="${d}"/>
+        <path class="packet" pathLength="100" d="${d}"/>`;
     });
     return (
       '<svg aria-hidden="true" class="branches ' +
@@ -73,7 +75,8 @@ const lessons = [
       const symbols = ["AAPL", "MSFT", "NVDA", "TSLA", "META", "AMZN"];
       const nodes = Array.from({ length: count }, (_, i) => {
         const keys = symbols.slice((i * 6) / count, ((i + 1) * 6) / count);
-        return "<div>Node 0" + (i + 1) + "<span>" + keys.join(" · ") + "</span></div>";
+        const tags = keys.map((key) => `<b data-key="${key}">${key}</b>`).join("");
+        return `<div>Node 0${i + 1}<span>${tags}</span></div>`;
       });
       return {
         html: flow("Producer · 6 series", nodes, "S3 · Iceberg tables"),
@@ -152,7 +155,7 @@ const lessons = [
           (start + 1) +
           "–" +
           (start + 3) +
-          '<div class="series">' +
+          `<div class="series"><i class="window" style="grid-column:${start + 2} / span 3"></i>` +
           cells.join("") +
           "</div>",
         status: returns.join(" · "),
@@ -162,38 +165,91 @@ const lessons = [
   },
 ];
 
-switcher("#explore", (index) => {
-  const lesson = lessons[index];
-  let state = lesson.initial;
-  find("#lesson").textContent = lesson.title;
-  find("#description").textContent = lesson.description;
-  find("#guide").href = lesson.page;
-  find("#guide").textContent = lesson.link + (lesson.page.startsWith("https:") ? " ↗" : " →");
-  const actions = lesson.buttons.map((_, i) => {
-    const button = document.createElement("button");
-    button.onclick = () => {
-      state = i ? state + 1 : Math.max(0, state - 1);
-      if (lesson.reset && !i) state = lesson.initial;
-      render();
-    };
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const stacked = matchMedia("(min-width: 881px) and (min-height: 640px)");
+
+// Keep the same symbols visually attached to their old positions while ownership changes.
+function layout(model) {
+  const elements = model.querySelectorAll("[data-key], .window");
+  return new Map(Array.from(elements, (el) => [el.dataset.key, el.getBoundingClientRect()]));
+}
+
+function walkthrough() {
+  const model = find("#model");
+  const chapters = find(".chapters");
+  const states = lessons.map((lesson) => lesson.initial);
+  const names = ["Live cluster", "Bulk ingestion", "Backtesting"];
+  let active;
+  const buttons = lessons.map((lesson, i) => {
+    const chapter = document.createElement("div");
+    chapter.className = "chapter";
+    chapter.innerHTML = `<button aria-pressed="false">${names[i]}</button>
+      <div><h3>${lesson.title}</h3><p>${lesson.description}</p>
+      <a class="link" href="${lesson.page}">${lesson.link} →</a></div>`;
+    chapters.append(chapter);
+    const button = chapter.querySelector("button");
+    button.onclick = () => select(i);
     return button;
   });
-  find("#actions").replaceChildren(...actions);
-  function render() {
-    const { html, status, labels, disabled } = lesson.draw(state);
-    find("#model").innerHTML = html;
+  const actions = [-1, 1].map((delta) => {
+    const button = document.createElement("button");
+    button.onclick = () => {
+      if (delta < 0 && lessons[active].reset) states[active] = 0;
+      else states[active] += delta;
+      render(true);
+    };
+    find("#actions").append(button);
+    return button;
+  });
+  function select(index) {
+    if (active === index) return;
+    active = index;
+    buttons.forEach((b, i) => b.setAttribute("aria-pressed", i === index));
+    find("#lesson").textContent = names[index] + " / Interactive example";
+    render(false);
+  }
+  function render(moving) {
+    const lesson = lessons[active];
+    const { html, status, labels, disabled } = lesson.draw(states[active]);
+    const old = moving && !reducedMotion.matches ? layout(model) : null;
+    model.innerHTML = html;
+    model.dataset.mode = ["live", "bulk", "matrix"][active];
+    model.dataset.step = states[active];
     find("#status").textContent = status;
     actions.forEach((button, i) => {
       button.disabled = disabled[i];
       button.textContent = (labels || lesson.buttons)[i];
     });
+    if (old) {
+      for (const el of model.querySelectorAll("[data-key], .window")) {
+        const from = old.get(el.dataset.key);
+        const to = el.getBoundingClientRect();
+        if (!from) continue;
+        const transform = `translate(${from.left - to.left}px, ${from.top - to.top}px)`;
+        el.animate([{ transform }, { transform: "none" }], {
+          duration: 580, easing: "cubic-bezier(.22,.7,.25,1)",
+        });
+      }
+    }
   }
-  render();
-});
+  select(0);
+
+  // Only a chapter crossing the reading line changes the example. Manual choices stick in between.
+  let previous;
+  function follow() {
+    if (!stacked.matches || reducedMotion.matches || find("#actions :focus-visible")) return;
+    const index = Math.max(0, buttons.findLastIndex((b) => b.getBoundingClientRect().top < innerHeight * 0.53));
+    if (index !== previous) select(index);
+    previous = index;
+  }
+  window.addEventListener("scroll", follow, { passive: true });
+  follow();
+}
+walkthrough();
 
 const reports = [
   {
-    title: "1.6 billion ticks in one commit",
+    title: "Parallel ingestion",
     unit: "M rows/s",
     bars: [
       ["1 worker", 11.1],
@@ -203,7 +259,7 @@ const reports = [
       ["16 workers", 133.1],
     ],
     notes:
-      "Each worker generated 100M synthetic ticks across 16 tasks on an AWS EC2 m8i.xlarge instance. The timer covered generation, staging to same-zone S3 Express and publication. One run per configuration. A count verified the total after each run.",
+      "On 27 Dec 2026, each AWS m8i.xlarge worker generated 100M synthetic ticks across 16 tasks. The timer covered generation, staging to same-zone S3 Express and publication. One run per configuration. A count verified the total after each run.",
     source: "parallel-ingestion",
   },
   {
@@ -257,35 +313,70 @@ const reports = [
 switcher("#benchmarks", (index) => {
   const report = reports[index];
   const max = Math.max(...report.bars.map(([, value]) => value));
-  const bars = report.bars
-    .map(
-      ([name, value]) =>
-        '<div class="measure">' +
-        name +
-        "<b>" +
-        value +
-        " " +
-        report.unit +
-        "</b></div>" +
-        '<div class="track"><div style="width:' +
-        (100 * value) / max +
-        '%"></div></div>',
-    )
-    .join("");
   const guidance = report.unit === "M rows/s"
     ? "Millions of rows per second · Higher is better"
     : report.unit === "ms"
       ? "Median latency in milliseconds · Lower is better"
       : "Elapsed time in seconds · Lower is better";
-  find("#report").innerHTML =
-    '<div><div class="units">' + guidance + "</div>" +
-    bars +
-    "</div><div><h3>" +
-    report.title +
-    "</h3><p>" +
-    report.notes +
-    '</p><a class="link" href="' +
-    "benchmarks.html#" +
-    report.source +
-    '">See methods and results →</a></div>';
+  const hint = index === 0 ? "<small>Choose a worker count</small>" : "";
+  const bars = report.bars.map(([name, value]) => {
+    const tag = index === 0 ? "button" : "div";
+    return `<${tag} class="reading-bar">
+      <span class="measure">${name}<b>${value} ${report.unit}</b></span>
+      <span class="track"><span style="width:${100 * value / max}%"></span></span>
+    </${tag}>`;
+  });
+  const panel = find("#report");
+  panel.innerHTML = `<div><div class="units">${guidance}</div>${hint}${bars.join("")}</div>
+    <div><h3>${report.title}</h3><div id="workers"></div><p>${report.notes}</p>
+    <a class="link" href="benchmarks.html#${report.source}">See methods and results →</a></div>`;
+  if (index !== 0) return;
+  const options = panel.querySelectorAll("button");
+  const workers = find("#workers");
+  workers.innerHTML = '<div class="fleet" aria-hidden="true">' + "<i></i>".repeat(16) +
+    '</div><div id="run"></div>';
+  function choose(i) {
+    const [label, rate] = report.bars[i];
+    const count = parseInt(label, 10);
+    options.forEach((option, j) => option.setAttribute("aria-pressed", i === j));
+    workers.querySelectorAll("i").forEach((worker, j) => worker.classList.toggle("on", j < count));
+    find("#run").textContent = `${label} · ${rate} M rows/s`;
+    panel.querySelector("h3").textContent =
+      (count === 16 ? "1.6 billion" : count * 100 + " million") + " ticks in one commit";
+  }
+  options.forEach((option, i) => {
+    const [label, rate] = report.bars[i];
+    option.title = `${label} · ${parseInt(label, 10) * 100}M ticks · ${rate} M rows/s`;
+    option.onclick = () => choose(i);
+  });
+  choose(options.length - 1);
 });
+
+// Leave the final measurements in the document for assistive technology and without JS.
+const entrances = new IntersectionObserver((entries) => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    const element = entry.target;
+    entrances.unobserve(element);
+    element.classList.add("entered");
+    if (reducedMotion.matches) continue;
+    for (const value of element.querySelectorAll(".stats strong")) {
+      const label = value.textContent;
+      value.style.minWidth = value.getBoundingClientRect().width + "px";
+      const number = parseFloat(label);
+      const decimals = (String(number).split(".")[1] || "").length;
+      const unit = label.slice(String(number).length);
+      const start = performance.now();
+      value.parentElement.setAttribute("aria-label", value.parentElement.textContent.trim());
+      function count(now) {
+        const t = Math.min(1, Math.max(0, (now - start) / 850));
+        value.textContent = (number * (1 - (1 - t) ** 3)).toFixed(decimals) + unit;
+        if (t < 1) requestAnimationFrame(count);
+        else value.style.removeProperty("min-width");
+      }
+      requestAnimationFrame(count);
+    }
+  }
+});
+document.querySelectorAll(".stats, .terminal, .columns, .diagram, #report, #fault-demo, .snippet")
+  .forEach((el) => entrances.observe(el));

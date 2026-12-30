@@ -29,6 +29,7 @@
     const scenario = scenarios[fault];
     const waiting = scenario && !restored;
     panel.classList.toggle("waiting", !!waiting);
+    panel.dataset.fault = waiting ? fault : restored ? "restored" : "ready";
     owner.textContent = waiting ? scenario[0] : restored && fault === "node" ? "Node B" : "Node A";
     store.textContent = waiting ? scenario[1] : "S3";
     outcome.textContent = scenario

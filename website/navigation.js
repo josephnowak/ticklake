@@ -3,11 +3,12 @@
   header.innerHTML = `<div class="wrap bar">
 <a class="brand" href="index.html" aria-label="Ticklake home"><img src="mark.svg" alt="">Ticklake</a>
 <nav id="menu" aria-label="Main">
-<a href="index.html">Home</a>
 <div class="dropdown">
-<button aria-expanded="false" aria-controls="topics">How it works <span>⌄</span></button>
+<button aria-expanded="false" aria-controls="topics">Product <span>⌄</span></button>
 <div id="topics" hidden>
+<a href="index.html#playground">Python playground</a>
 <a href="index.html#explore">Interactive overview</a>
+<a href="index.html#workloads">Use cases</a>
 <a href="cluster.html">Cluster architecture</a>
 <a href="cluster.html#recovery">Producer recovery</a>
 <a href="backtesting.html">Parallel backtesting</a>
@@ -15,16 +16,16 @@
 <a href="bulk.html">New field ingestion</a>
 <a href="bulk.html#risk">Portfolio &amp; index risk</a>
 <a href="cluster.html#testing">Simulation testing</a>
-<a href="index.html#about">About Ticklake</a>
+<a href="why.html">Why Ticklake</a>
 </div></div>
-<a href="index.html#workloads">Use cases</a>
 <a href="cluster.html">Architecture</a>
 <a href="benchmarks.html">Benchmarks</a>
+<a href="docs.html">Docs</a>
 <a href="blog.html">Blog</a>
-<a href="why.html">Why Ticklake</a>
 </nav>
 <a class="docs" href="docs.html">Docs</a>
 <a class="git button" href="https://github.com/josephnowak/ticklake">GitHub ↗</a>
+<a class="button primary start-link" href="index.html#start">Get started →</a>
 <button class="toggle" aria-expanded="false" aria-controls="menu" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M2 6h20M2 12h20M2 18h20"/></svg></button></div>`;
   const menu = header.querySelector("nav"),
     toggle = header.querySelector(".toggle"),

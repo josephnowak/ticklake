@@ -148,7 +148,8 @@ function connections(from, to, label) {
   const paths = Array.from({ length: Math.max(from, to) }, (_, i) => {
     const x = from === 1 ? 50 : ((i + 0.5) * 100) / from;
     const y = to === 1 ? 50 : ((i + 0.5) * 100) / to;
-    return `<path vector-effect="non-scaling-stroke" d="M${x} 0 C${x} 35 ${y} 25 ${y} 60"/>`;
+    const d = `M${x} 0 C${x} 35 ${y} 25 ${y} 60`;
+    return `<path vector-effect="non-scaling-stroke" d="${d}"/><path class="packet" pathLength="100" d="${d}"/>`;
   });
   return `<div class="wires"><svg viewBox="0 0 100 60" preserveAspectRatio="none">${paths.join("")}</svg><span>↓ ${label}</span></div>`;
 }
