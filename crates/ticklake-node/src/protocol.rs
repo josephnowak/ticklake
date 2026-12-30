@@ -104,7 +104,15 @@ pub enum Request {
     Refresh {
         table: String,
     },
+    /// A table is gone. Let go of it, with the rows that nobody has published.
+    Forget {
+        table: String,
+    },
     // To the scheduler.
+    /// Take the name of a table away, and let all nodes forget it.
+    Drop {
+        table: String,
+    },
     Join {
         node: NodeId,
         member: Member,

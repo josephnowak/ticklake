@@ -17,6 +17,7 @@ mod node;
 mod plan;
 mod producer;
 mod protocol;
+mod remove;
 mod replay;
 mod scheduler;
 mod shard;

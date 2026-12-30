@@ -23,6 +23,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
+from types import EllipsisType
 from typing import Any, Self
 
 import numpy as np
@@ -44,6 +45,7 @@ from ticklake._expressions import functions as _functions
 from ticklake._partitions import Auto, Partition, PartitionBy, auto, bucket, day, hour, month, truncate, year
 from ticklake._partitions import decode as _partitions_of
 from ticklake._partitions import encode as _partitions
+from ticklake._partitions import size as _size
 
 __all__ = [
     "Aggregate",
@@ -89,6 +91,10 @@ def connect(url: str, *, cache_bytes: int = 0, cache_dir: str | None = None, cac
     `cache_bytes` of data files stay in memory, and up to `cache_dir_bytes` in a directory, which the processes of a machine
     can share."""
     return Lake(url, cache_bytes=cache_bytes, cache_dir=cache_dir, cache_dir_bytes=cache_dir_bytes)
+
+
+def _bytes_of(limit: Any) -> Any:
+    return limit if limit is None or limit is ... else _size(limit)
 
 
 def _list(value: str | Iterable[str] | None) -> list[str]:
@@ -213,6 +219,10 @@ class Table:
     unique: bool
     known_at: str | None
     keep_days: int | None
+    keep_bytes: int | None
+    keep_commits_days: int | None
+    """`None` is 7 days."""
+    keep_commits_bytes: int | None
     claim_idle: timedelta | None
     units: dict[str, int]
 
@@ -427,6 +437,9 @@ class Lake:
         unique: bool = False,
         known_at: str | None = None,
         keep_days: int | None = None,
+        keep_bytes: int | str | None = None,
+        keep_commits_days: int | None = None,
+        keep_commits_bytes: int | str | None = None,
         claim_idle: timedelta | None = timedelta(hours=8),
         units: Mapping[str, int] | None = None,
     ) -> None:
@@ -441,6 +454,8 @@ class Lake:
         * `unique` keeps one row for each series and time, the newest.
         * `known_at` names a timestamp column that says when each row became known. Rows without it get the time of
           their writing. See `read_known`.
+        * `keep_days` and `keep_bytes` limit how much is kept, and `keep_commits_days` and `keep_commits_bytes` how much of old
+          versions. See `set_retention`, which can change them later.
         * `claim_idle`: a key whose producer has sent nothing for so long is free for another one. `None` is never. See
           `retire`.
         * `units` names integer columns that count parts of 1, such as `{"price": 64}`.
@@ -457,6 +472,9 @@ class Lake:
             "unique": unique,
             "known_at": known_at,
             "keep_days": keep_days,
+            "keep_bytes": _bytes_of(keep_bytes),
+            "keep_commits_days": keep_commits_days,
+            "keep_commits_bytes": _bytes_of(keep_commits_bytes),
             "claim_idle_s": None if claim_idle is None else max(1, int(claim_idle.total_seconds())),
             "units": dict(units or {}),
         }
@@ -479,6 +497,9 @@ class Lake:
             "unique",
             "known_at",
             "keep_days",
+            "keep_bytes",
+            "keep_commits_days",
+            "keep_commits_bytes",
             "units",
         )
         return Table(
@@ -495,9 +516,44 @@ class Lake:
     def schema(self, table: str) -> pa.Schema:
         return self._table(table).schema
 
-    def drop_table(self, name: str) -> None:
-        """Forget a table. Its files stay."""
-        self._core.drop_table(name)
+    def set_retention(
+        self,
+        table: str,
+        *,
+        keep_days: int | None | EllipsisType = ...,
+        keep_bytes: int | str | None | EllipsisType = ...,
+        keep_commits_days: int | None | EllipsisType = ...,
+        keep_commits_bytes: int | str | None | EllipsisType = ...,
+    ) -> None:
+        """Change how much a table keeps. What is not given stays as it is, and `None` takes a limit away.
+
+        * `keep_days`: files go when all of their rows are older, by the `time` of the table.
+        * `keep_bytes`, such as `"500GB"`: while the files of the table have more, those of the oldest day go. The newest day
+          always stays.
+        * `keep_commits_days`: how long old versions of the table can be read. `None` is 7 days.
+        * `keep_commits_bytes`: while the files that only old versions have are more, the oldest versions go. Those of the last
+          hour always stay.
+
+        The nodes do it when they maintain the table, every hour, or now with `maintain`. What went is deleted from the store
+        after `delete_after` of `serve`, which is a day."""
+        given = {
+            "keep_days": keep_days,
+            "keep_bytes": _bytes_of(keep_bytes),
+            "keep_commits_days": keep_commits_days,
+            "keep_commits_bytes": _bytes_of(keep_commits_bytes),
+        }
+        limits = {name: limit for name, limit in given.items() if limit is not ...}
+        if any(limit is not None and limit < 0 for limit in limits.values()):
+            raise InvalidRequest("a limit cannot be negative")
+        self._core.set_retention(table, limits)
+
+    def drop_table(self, name: str, *, delete_files: bool = False) -> None:
+        """Forget a table. Its files stay on the store, and nobody deletes them.
+
+        With `delete_files` everything of it is deleted at once: its files, its old versions and the live rows of the nodes. **It
+        cannot be undone.** Then its name is free for another table. Stop those who write it first. If this fails half
+        way, call it again. It also deletes what an earlier `drop_table` has left."""
+        self._core.drop_table(name, delete_files)
         self._known.pop(name, None)
 
     # History.
@@ -896,17 +952,19 @@ class Lake:
         flush_every: float = 30.0,
         promote_every: float = 600.0,
         maintain_every: float = 3600.0,
+        delete_after: float = 86400.0,
         encrypt: bool = True,
         open_files: int = 128 << 10,
     ) -> Node:
         """Run a node in this process. Other machines run `ticklake node`, or this.
 
         `log` keeps rows on the disk of the node until they are on the store. It can be a directory, or `False` for none. The
-        times are in seconds: from memory to files on the store, from there to Iceberg, and between two compactions.
+        times are in seconds: from memory to files on the store, from there to Iceberg, between two compactions, and until a
+        file is deleted that nothing uses any more, which is an hour at least.
 
         Each client that is connected is an open file for the system, and so is each connection to the store. The limit of this
         process (`ulimit -n`) is raised to `open_files`, if the system lets it."""
-        every = (flush_every, promote_every, maintain_every)
+        every = (flush_every, promote_every, maintain_every, delete_after)
         limits = (memory_bytes, open_files)
         directory = None if isinstance(log, bool) else log
         return Node(self._core.serve(name, bind, advertise, directory, log is not False, limits, every, encrypt))

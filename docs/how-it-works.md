@@ -201,9 +201,15 @@ properties of the table are respected.
 | `unique` | one row for each series and time. The newer one wins, also if a key has moved to another node in between. Such live rows go to Iceberg in one commit for each second, and not all together, because files of one commit have no order. Old copies stay in files until a compaction, and reads leave them out |
 | `known_at` | a timestamp that says when each row became known. Rows without it get the time of writing, once, so a repeated batch keeps it |
 | `keep_days` | files whose rows are all older are removed. Single rows are not |
+| `keep_bytes` | while the files of the newest snapshot have more bytes, those of the oldest day are removed. Never those of the newest day, or of today if some rows have a later time |
+| `keep_commits_days`, `keep_commits_bytes` | when old snapshots are forgotten. The bytes are those of files that no newer snapshot than the forgotten ones has |
 | `units` | an integer column counts parts of 1. Matrices show the real value, and other engines see the count |
 
-**Dropping a table** removes its name. The files stay.
+**Dropping a table** removes its name. The files stay, and block the name for another table. With `delete_files` the scheduler takes the name
+away and waits until every node has let go of the table and its rows, and then the client deletes the manifests of the nodes, the files, and the
+versions of the metadata last. As long as one of those is there, no table can be made in its place, so a deletion that stopped half way
+cannot damage a new table. If no scheduler runs, the client does it alone. The log of a node belongs to one table and not
+to its name, so a new table never gets rows of the old one. All nodes must be newer than 0.1.0 for this.
 
 There is no command to add or rename columns yet. If another engine does it, reads handle it, but nodes and producers that have
 the table open go on with the old columns until they start again.
@@ -568,7 +574,7 @@ newer one. A read that comes earlier computes them itself, so a read is always u
 last depends on who computed the bar: a node takes them as they came, and a computation from files as it finds them. So the open
 or the close of such a bar can change when it is computed again. All other measures are the same.
 
-If the source rows are removed (by a replace, or by `keep_days`), their bars stay. A follower hears of rows of a bulk write only
+If the source rows are removed (by a replace, `keep_days` or `keep_bytes`), their bars stay. A follower hears of rows of a bulk write only
 when the bar changes again. A subscription to bars cannot be `durable`, because it gives states and not rows. A measure can be a
 function of yours. Each process that computes the bars must have registered it, so `ticklake node` cannot keep such a table up to
 date, but a node that you start from Python can.
@@ -631,15 +637,15 @@ a time, checking its lease before each table. A manual `maintain` request goes t
 
 | Task | What it does |
 |---|---|
-| Retention | removes files that are older than `keep_days` |
+| Retention | removes files that are older than `keep_days`, and after the compaction the oldest days beyond `keep_bytes`. In a table with `unique`, a file stays while an older one stays that may have older copies of its rows |
 | Compaction | joins the small files of a partition when there are 8 or more and they are worth it, up to 256 MB at once. Small is less than half of the target size. Worth it: together they make a file of the target size, or there are 240 of them, or their partition has got nothing for 2 hours. Otherwise nothing is done until the next time, so that the same rows are not written every hour. `maintain` does not wait for that. Files of an old kind of partition are written again under the new one |
-| Snapshots | forgets those older than 7 days |
-| Orphans | deletes files that nothing has named for a day |
+| Snapshots | forgets those older than `keep_commits_days` (7 days), and the oldest beyond `keep_commits_bytes`. Never the newest, nor by their size those of the last hour |
+| Orphans | deletes files that nothing has named for a day (`delete_after`) |
 | Old lives | deletes manifests of ended lives a day after Iceberg has all of them |
 
 Each step can stop anywhere and be done again. A compaction never loses a row that is written meanwhile: if its inputs change, it
 gives up and starts again later. Readers keep working, because old files stay as long as a snapshot names them. **A read that takes
-longer than 7 days can fail.**
+longer than its snapshot is kept, and the day after, can fail.**
 
 Another cache of files (`cache_bytes`, `cache_dir`) is safe, because data files never change. Blocks on disk have checksums. They are in a
 directory `ticklake-cache-1` of their own, and nothing else is ever deleted. Several lakes can share it.
@@ -677,7 +683,7 @@ is missing or doubled. Damaged disks, several bulk loads and other engines have 
 | Promote, maintain | 10 min, 1 hour | `promote_every`, `maintain_every`, `--promote-every`, `--maintain-every`. `promote` and `maintain` do it now |
 | The log of a node | on | `log`, `--log`, `--no-log` |
 | A compaction waits for more | less than 256 MB, fewer than 240 files, and new rows in the last 2 hours | in Rust |
-| Keep snapshots, and orphans | 7 days, 1 day | in Rust |
+| Keep snapshots, and orphans | 7 days, 1 day | `keep_commits_days` of a table, `delete_after`, `--delete-after` |
 | Producer: buffer, patience | 256 MB, 60 s | yes |
 | A key without rows is free after | 8 hours | `claim_idle` |
 | Producer: on their way with `ahead` | 8 batches of about 1 MB to each node, 32 MB in the queue | no |

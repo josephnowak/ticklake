@@ -140,6 +140,9 @@ struct Definition {
     unique: bool,
     known_at: Option<String>,
     keep_days: Option<u32>,
+    keep_bytes: Option<u64>,
+    keep_commits_days: Option<u32>,
+    keep_commits_bytes: Option<u64>,
     claim_idle_s: Option<u32>,
     units: BTreeMap<String, u32>,
 }
@@ -161,6 +164,9 @@ impl Definition {
         spec.unique = self.unique;
         spec.known_at = self.known_at;
         spec.keep_days = self.keep_days;
+        spec.keep_bytes = self.keep_bytes;
+        spec.keep_commits_days = self.keep_commits_days;
+        spec.keep_commits_bytes = self.keep_commits_bytes;
         spec.claim_idle_s = self.claim_idle_s;
         spec.units = self.units;
         Ok(spec)
@@ -313,22 +319,37 @@ impl Lake {
             "unique": spec.unique,
             "known_at": spec.known_at,
             "keep_days": spec.keep_days,
+            "keep_bytes": spec.keep_bytes,
+            "keep_commits_days": spec.keep_commits_days,
+            "keep_commits_bytes": spec.keep_commits_bytes,
             "claim_idle_s": spec.claim_idle_s,
             "units": spec.units,
         });
         Ok(definition.to_string())
     }
 
+    /// Set the limits that are given, by their names. `None` is no limit.
+    fn set_retention(&self, py: Python<'_>, name: &str, limits: BTreeMap<String, Option<u64>>) -> PyResult<()> {
+        let days = |limit: Option<u64>| limit.map(|days| u32::try_from(days).unwrap_or(u32::MAX));
+        let change = |spec: &mut TableSpec| {
+            for (name, limit) in limits {
+                match &*name {
+                    "keep_days" => spec.keep_days = days(limit),
+                    "keep_bytes" => spec.keep_bytes = limit,
+                    "keep_commits_days" => spec.keep_commits_days = days(limit),
+                    _ => spec.keep_commits_bytes = limit,
+                }
+            }
+        };
+        wait(py, async { self.client.table(name).await?.set_retention(change).await })
+    }
+
     fn tables(&self, py: Python<'_>) -> PyResult<Vec<String>> {
         wait(py, self.shared.catalog.live_tables())
     }
 
-    fn drop_table(&self, py: Python<'_>, name: &str) -> PyResult<()> {
-        wait(py, async {
-            let table = self.client.table(name).await?;
-            self.shared.catalog.drop_table(name).await?;
-            self.shared.catalog.drop_table(table.list_name()).await
-        })
+    fn drop_table(&self, py: Python<'_>, name: &str, delete_files: bool) -> PyResult<()> {
+        wait(py, self.client.drop_table(name, delete_files))
     }
 
     fn write(
@@ -738,7 +759,7 @@ impl Lake {
         log: Option<PathBuf>,
         has_log: bool,
         limits: (usize, u64),
-        every_s: (f64, f64, f64),
+        every_s: (f64, f64, f64, f64),
         encrypt: bool,
     ) -> PyResult<Node> {
         let mut settings = Serve::new(name);
@@ -752,6 +773,7 @@ impl Lake {
         settings.limits.flush_every = seconds(every_s.0)?;
         settings.maintenance.promote_every = seconds(every_s.1)?;
         settings.maintenance.maintain_every = seconds(every_s.2)?;
+        settings.maintenance.grace = seconds(every_s.3)?;
         let shared = self.shared.clone();
         let running = wait(py, async move {
             let running = serve(shared, settings).await?;

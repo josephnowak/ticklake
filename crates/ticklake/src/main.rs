@@ -10,7 +10,7 @@ use ticklake::{Grant, Lake, Serve, open_store, own_identity, serve, share, show_
 const USAGE: &str = "usage:
   ticklake node --store URL --name NAME [--bind HOST:PORT] [--advertise HOST:PORT] [--log DIRECTORY | --no-log]
                 [--memory-mb N] [--publish-every SECONDS] [--promote-every SECONDS] [--maintain-every SECONDS]
-                [--open-files N] [--leave] [--plaintext]
+                [--delete-after SECONDS] [--open-files N] [--leave] [--plaintext]
       Run a node until it is interrupted. It keeps its keys for its next start, and with --leave it
       gives them to the others. Rows that are not on the store yet are also in a log on the disk of
       the node, so give a container a volume for it.
@@ -90,7 +90,7 @@ async fn run() -> Result<()> {
     let command = args.next().unwrap_or_default();
     match command.as_str() {
         "node" => {
-            let every = ["publish-every", "promote-every", "maintain-every"];
+            let every = ["publish-every", "promote-every", "maintain-every", "delete-after"];
             let values = ["store", "name", "bind", "advertise", "log", "memory-mb", "open-files"];
             let values = [&values[..], &every].concat();
             node(&Options::parse(args, &["leave", "plaintext", "no-log"], &values)?).await
@@ -144,6 +144,7 @@ async fn node(options: &Options) -> Result<()> {
         ("publish-every", &mut settings.limits.flush_every),
         ("promote-every", &mut settings.maintenance.promote_every),
         ("maintain-every", &mut settings.maintenance.maintain_every),
+        ("delete-after", &mut settings.maintenance.grace),
     ];
     for (name, time) in times {
         if let Some(seconds) = options.get(name) {
