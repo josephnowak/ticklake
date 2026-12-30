@@ -10,12 +10,17 @@
     />
     <link rel="icon" href="mark.svg" />
     <link rel="stylesheet" href="style.css" />
+    <script defer src="surface.js"></script>
     <script defer src="wave.js"></script>
+    <script defer src="reliability.js"></script>
     <script defer src="site.js"></script>
     <link rel="stylesheet" href="pages.css" />
     <script defer src="navigation.js"></script>
     <link rel="stylesheet" href="story.css" />
-    <script defer src="reliability.js"></script>
+    <script defer src="examples.js"></script>
+    <script defer src="python.js"></script>
+    <script defer src="playground.js"></script>
+    <link rel="stylesheet" href="home.css" />
   </head>
   <body>
     <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
@@ -51,12 +56,13 @@
         <div class="wrap">
           <div class="intro">
             <a class="eyebrow" href="https://github.com/josephnowak/ticklake/blob/main/LICENSE"
-              ><span></span>Open source <i>/</i> Apache 2.0</a
+              ><span></span>100% free and open source <i>/</i> Apache 2.0</a
             >
             <h1>Backtest<br /><em>every tick.</em></h1>
             <p>
               Ticklake is an open-source time series database for live market data and large-scale
-              backtesting. Run it on a laptop or across a cluster with your own S3 bucket.
+              backtesting. Run it on a laptop or scale across a cloud cluster. Every feature, including
+              clustering and tiered storage, is completely free and open source.
             </p>
             <div class="row">
               <a class="button primary" href="#start"
@@ -68,13 +74,14 @@
             </div>
           </div>
           <div class="visual">
-            <canvas aria-hidden="true"></canvas>
+            <canvas id="surface" aria-hidden="true"></canvas>
+            <canvas id="trace" aria-hidden="true"></canvas>
             <div class="cursor" aria-hidden="true"><span></span></div>
             <div class="playback">
               <button id="play" aria-label="Play sample ticks">
                 <svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z" /></svg>
               </button>
-              <label for="tick">Tick replay</label
+              <label for="tick">Sample replay</label
               ><input
                 id="tick"
                 aria-description="Illustrative market data"
@@ -83,7 +90,7 @@
                 max="160"
                 value="101"
               />
-              <output for="tick"></output>
+              <output for="tick" aria-live="off"></output>
             </div>
           </div>
         </div>
@@ -97,7 +104,7 @@
           </a>
           <a href="benchmarks.html#rust-questdb-2">
             <small
-              ><svg><use href="#pulse" /></svg>Live burst · 4s</small
+              ><svg><use href="#pulse" /></svg>Live burst · 4 s</small
             ><strong>25M</strong> rows/s
           </a>
           <a href="benchmarks.html#rust-questdb-2">
@@ -107,47 +114,151 @@
           </a>
           <a href="benchmarks.html#rust-indexes">
             <small
-              ><svg><use href="#grid" /></svg>34K securities · full history</small
+              ><svg><use href="#grid" /></svg>34K securities · 1 GB</small
             ><strong>0.64</strong> s p50
           </a>
         </div>
       </div>
-      <section id="principles" class="wrap block">
-        <div class="eyebrow">Principles</div>
-        <h2>One lake for live ticks and history.</h2>
+      <section class="wrap block" id="playground">
+        <div class="eyebrow">Code playground</div>
+        <div class="play-heading">
+          <h2>Explore Ticklake.</h2>
+          <div class="languages" role="group" aria-label="Example language">
+            <button aria-pressed="true" data-lang="python">Python</button>
+            <button aria-pressed="false" data-lang="rust">Rust</button>
+          </div>
+        </div>
+        <p id="language-intro"></p>
+        <div class="switch" role="group" aria-label="Operations">
+          <button data-example="write" aria-pressed="true">Write</button>
+          <button data-example="query" aria-pressed="false">Query</button>
+          <button data-example="sql" aria-pressed="false">SQL</button>
+          <button data-example="subscribe" aria-pressed="false">Subscribe</button>
+          <button data-example="mirror" aria-pressed="false">Mirror</button>
+          <button data-example="replay" aria-pressed="false">Replay</button>
+          <button data-example="backtest" aria-pressed="false">Backtest</button>
+        </div>
+        <div class="terminal">
+          <div class="source">
+            <div class="toolbar">
+              <small id="filename">Python / trades.py</small>
+              <button id="copy-program">Copy program <svg><use href="#copy" /></svg></button>
+            </div>
+            <pre tabindex="0"><code id="example"></code></pre>
+            <div class="requirements"></div>
+            <a class="link" id="example-guide" href="docs.html#guide-5">Open Python guide →</a>
+          </div>
+          <div class="preview">
+            <div class="toolbar">
+              <small>Sample output</small>
+              <select id="instrument" aria-label="Symbol">
+                <option>AAPL</option>
+                <option>MSFT</option>
+                <option>NVDA</option>
+              </select>
+            </div>
+            <div id="sample-result" aria-live="polite"></div>
+            <div id="sample-view"></div>
+          </div>
+        </div>
+        <details id="python-lab">
+          <summary>Try Python in your browser</summary>
+          <p>Edit a calculation on the selected prices. Run downloads Python from jsDelivr on first use.
+            This editor runs standard Python locally. The Ticklake examples above require a local installation.</p>
+          <label for="python-code">Python · <span id="python-symbol"></span> sample</label>
+          <textarea id="python-code" spellcheck="false" rows="6"></textarea>
+          <div class="run-controls">
+            <button class="primary button" id="run-python">Run Python</button>
+            <button id="reset-python">Reset code</button>
+          </div>
+          <pre id="python-result" role="status">Ready. Only run code you trust.</pre>
+        </details>
+      </section>
+      <section id="explore" class="block">
+        <div class="wrap">
+          <div class="eyebrow">How it works</div>
+          <h2>Follow the data.</h2>
+          <p>
+            Write history without a server. Add nodes for live feeds. Your data stays in your bucket
+            as Parquet files in Apache Iceberg tables.
+          </p>
+          <div class="switch" aria-label="Interactive examples" role="group">
+            <button aria-pressed="true">Live cluster</button>
+            <button aria-pressed="false">Bulk ingestion</button>
+            <button aria-pressed="false">Backtesting</button>
+          </div>
+          <div class="lab">
+            <div class="instructions">
+              <h3 id="lesson"></h3>
+              <p id="description"></p>
+              <div id="actions"></div>
+              <div id="fault-demo">
+                <small>Inject a failure</small>
+                <div role="group" aria-label="Choose a failure">
+                  <button data-fault="node">Stop node B</button>
+                  <button data-fault="network">Cut network</button>
+                  <button data-fault="storage">Fail upload</button>
+                  <button data-fault="scheduler">Stop scheduler</button>
+                </div>
+              </div>
+              <a class="link" id="guide" href="cluster.html"></a>
+            </div>
+            <div class="diagram">
+              <div class="toolbar">
+                <small id="phase">Interactive example</small>
+                <small id="timing">Illustrative timing</small>
+              </div>
+              <div id="model"></div>
+              <div id="status" aria-live="polite"></div>
+              <div id="controls" hidden>
+                <button id="pause">Pause</button>
+                <button id="step">Next step</button>
+                <button id="speed">1×</button>
+                <button id="reset">Reset</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="wrap block" id="workloads">
+        <div class="eyebrow">Use cases</div>
+        <h2>From market ticks to sensor readings.</h2>
+        <p>
+          Ticklake uses the same time-series table design for trades, equipment telemetry and energy demand.
+          Each row has a timestamp. A stock symbol, device ID or meter number identifies the series.
+        </p>
         <div class="columns">
           <article>
-            <span
-              >01
+            <span>01 / Quantitative research
               <svg viewBox="0 0 64 48" aria-hidden="true">
                 <path class="accent" d="M3 30 32 17l29 13-29 14z" />
                 <path d="M3 22 32 9l29 13-29 14z" />
                 <path d="M3 15 32 2l29 13-29 14z" />
                 <path fill="none" d="m18 16 7-3 6 6 3-10 5 6 6-3" /></svg
             ></span>
-            <h3>Keep the stack small</h3>
+            <h3>Backtest in parallel</h3>
             <p>
-              Load and query history without a server. Add Ticklake nodes for live feeds. They handle
-              buffering and subscriptions without Kafka, a separate in-memory database or a catalog service.
+              Read prices directly from S3, calculate signals across a matrix of instruments and write results
+              from each worker.
             </p>
+            <a class="link" href="backtesting.html">Explore matrix scans →</a>
           </article>
           <article>
-            <span
-              >02
+            <span>02 / Portfolio risk
               <svg viewBox="0 0 64 48" aria-hidden="true">
                 <path class="accent" d="m3 29 29-13 29 13-29 14z" />
                 <path d="M12 25 25 7l7 6 6-10 14 22-20 10z" />
                 <path fill="none" d="m25 7 3 12 4-6m6-10-2 17 10 8M18 28l10-9 4 16 4-15" /></svg
             ></span>
-            <h3>Keep the data yours</h3>
+            <h3>Rebuild an index</h3>
             <p>
-              Store ticks as Parquet files in Apache Iceberg tables. Your bucket holds the data and the
-              cluster state. Even with every node offline, you can still query durable history.
+              Track changing constituents, align weights with returns and calculate portfolio exposures across
+              scenarios.
             </p>
+            <a class="link" href="bulk.html#risk">Explore portfolio risk →</a>
           </article>
           <article>
-            <span
-              >03
+            <span>03 / Telemetry
               <svg viewBox="0 0 64 48" aria-hidden="true">
                 <path fill="none" stroke-dasharray="3 3" d="M12 34 32 10l20 24z" />
                 <g transform="translate(2 25)">
@@ -163,66 +274,10 @@
                   <path d="m0 5 10 5 10-5-10-5zM10 10v10" />
                 </g></svg
             ></span>
-            <h3>Scale on your terms</h3>
+            <h3>Monitor equipment</h3>
             <p>
-              Start with a local directory. Connect your team’s laptops and desktops over a shared network
-              using an S3 bucket, or run the nodes in a cloud VPC. Clustering is included.
-            </p>
-          </article>
-        </div>
-      </section>
-      <section id="explore" class="block">
-        <div class="wrap">
-          <div class="eyebrow">How it works</div>
-          <h2>Follow the data.</h2>
-          <div class="switch" aria-label="Interactive examples" role="group">
-            <button aria-pressed="true">Live cluster</button
-            ><button aria-pressed="false">Bulk ingestion</button
-            ><button aria-pressed="false">Backtesting</button>
-          </div>
-          <div class="lab">
-            <div>
-              <h3 id="lesson"></h3>
-              <p id="description"></p>
-              <div id="actions"></div>
-              <a class="link" id="guide" href="cluster.html">Explore cluster architecture →</a>
-            </div>
-            <div class="diagram">
-              <small>Interactive example</small>
-              <div id="model"></div>
-              <div id="status" aria-live="polite"></div>
-            </div>
-          </div>
-        </div>
-      </section>
-      <section class="wrap block" id="workloads">
-        <div class="eyebrow">Use cases</div>
-        <h2>Built for finance.<br />Useful beyond it.</h2>
-        <div class="columns">
-          <article>
-            <span>01 / Research</span>
-            <h3>Backtest in parallel</h3>
-            <p>
-              Read prices directly from S3, calculate signals across a matrix of instruments and write results
-              from each worker.
-            </p>
-            <a class="link" href="backtesting.html">Explore matrix scans →</a>
-          </article>
-          <article>
-            <span>02 / Risk</span>
-            <h3>Rebuild an index</h3>
-            <p>
-              Track changing constituents, align weights with returns and calculate portfolio exposures across
-              scenarios.
-            </p>
-            <a class="link" href="bulk.html#risk">Explore portfolio risk →</a>
-          </article>
-          <article>
-            <span>03 / Time series</span>
-            <h3>Follow a live system</h3>
-            <p>
-              Stream sensor readings or energy demand. Keep reference data in keyed tables without timestamps.
-              For transaction-heavy applications, consider a relational database.
+              Stream temperature and vibration readings from each machine. Compare live readings with
+              past readings to spot unusual spikes during a shift.
             </p>
             <a class="link" href="docs.html#guide-4">Explore tables →</a>
           </article>
@@ -231,8 +286,7 @@
       <section id="benchmarks" class="wrap block">
         <div class="eyebrow">Benchmarks</div>
         <h2>Performance by workload.</h2>
-        <p>Explore the measurements on synthetic data. Pick a workload for its setup and full results.</p>
-        <a class="link" href="benchmarks.html">Browse all benchmark reports →</a>
+        <p>Measured on synthetic data. Select a workload to see the hardware and test conditions.</p>
         <div class="results">
           <div class="switch" role="group" aria-label="Workloads">
             <button aria-pressed="true">Parallel bulk</button
@@ -241,64 +295,28 @@
             ><button aria-pressed="false">Matrices</button>
           </div>
           <div id="report" aria-live="polite"></div>
+          <a class="link" href="benchmarks.html">Browse all benchmark reports →</a>
         </div>
       </section>
       <section class="wrap split block" id="reliability">
         <div>
           <div class="eyebrow">Reliability</div>
           <h2>Built to survive failure.</h2>
-          <p>
-            We follow <a href="https://tigerbeetle.com/">TigerBeetle’s</a> deterministic simulation testing
-            philosophy. We run production cluster code under a virtual clock, inject crashes, network
-            failures, clock drift and storage errors, then check for missing or duplicate rows.
-          </p>
-          <p>A seed lets us replay the same sequence of events to investigate a bug and verify a fix.</p>
           <a class="link" href="cluster.html#testing">How we test Ticklake →</a>
         </div>
-        <div id="fault-demo">
-          <small>Illustration / Live ingestion</small>
-          <div class="machines">
-            <div>Producer</div>
-            <div id="owner">Node A</div>
-            <div id="store">S3</div>
-          </div>
-          <div role="group" aria-label="Choose a failure">
-            <button data-fault="node">Stop node</button><button data-fault="network">Cut network</button
-            ><button data-fault="storage">Fail upload</button>
-          </div>
-          <p id="outcome" aria-live="polite"></p>
-          <button id="recover">Restore service →</button>
+        <div>
+          <p>We run production cluster code under a virtual clock, then inject crashes, network failures,
+            clock drift and storage errors. We check for missing or duplicate rows.</p>
+          <p>A seed lets us replay the same sequence of events to investigate a bug and verify a fix.
+            Our approach follows <a href="https://tigerbeetle.com/">TigerBeetle’s</a> deterministic simulation testing philosophy.</p>
         </div>
       </section>
       <section id="why" class="block">
-        <div class="wrap split">
+        <div id="about" class="wrap split">
           <div>
             <div class="eyebrow">From the creator</div>
             <h2>Why I built Ticklake.</h2>
             <a class="link" href="why.html">Read the full story →</a>
-          </div>
-          <div>
-            <p>
-              I wanted a thousand backtests to read market history and write their results without waiting in
-              line at one server. I wanted open files, streaming and clustering that anyone could use on
-              machines they already owned.
-            </p>
-            <p>
-              AI has changed what it costs to build software. Across industries, I believe the lasting
-              advantage will come from the data people can access.
-            </p>
-            <p class="belief">Your data is valuable. The technology to manage it should be free.</p>
-          </div>
-        </div>
-      </section>
-      <section id="about" class="block">
-        <div class="wrap split">
-          <div>
-            <div class="eyebrow">About Ticklake</div>
-            <h2>Ten years of backtesting experience.</h2>
-            <a class="link" href="https://github.com/josephnowak/ticklake"
-              >Explore the source <svg><use href="#external" /></svg
-            ></a>
           </div>
           <div>
             <p>
@@ -307,16 +325,11 @@
               one database server.
             </p>
             <p>
-              That’s why S3 is central to Ticklake. Each worker reads the history it needs and writes its own
-              files. Live nodes keep recent data in memory and publish it in batches.
+              I wanted a thousand backtests to read market history without waiting in line. With Ticklake,
+              each worker reads what it needs directly from S3 and writes its own files.
             </p>
-            <p>
-              We built the Rust engine and Python interface with extensive AI assistance from Opus and Astra.
-            </p>
-            <p>
-              Every part of Ticklake, including clustering, is free and open source under Apache 2.0. There
-              are no license fees. You provide the machines, network and storage.
-            </p>
+            <p>We built the Rust engine and Python interface with extensive AI assistance from Opus and Astra.</p>
+            <p class="belief">Your data is valuable. The technology to manage it should be free.</p>
           </div>
         </div>
       </section>
@@ -328,6 +341,7 @@
             Start a temporary lake with Python 3.11+ or Rust. This early release may change its API and
             storage format.
           </p>
+          <p>Apache 2.0 covers every feature, with no licensing limits on nodes or data volume. You pay only for your own infrastructure.</p>
           <a class="link" href="docs.html#quickstart"
             >Choose Python or Rust <svg><use href="#external" /></svg
           ></a>

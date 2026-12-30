@@ -31,66 +31,6 @@
 .letter a.link {
   display: inline-flex;
 }
-#fault-demo {
-  background: var(--panel);
-  padding: clamp(18px, 3vw, 36px);
-  border: 1px solid var(--line);
-  border-radius: 16px;
-}
-.machines {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 7%;
-  margin: 32px 0;
-  background: linear-gradient(var(--mint), var(--mint)) center/90% 1px no-repeat;
-}
-.machines div {
-  display: grid;
-  place-items: center;
-  min-height: 72px;
-  text-align: center;
-  background: #142b21;
-  border: 1px solid #406a56;
-  border-radius: 7px;
-  color: var(--mint);
-  font: clamp(11px, 1vw, 14px)/1.4 var(--mono);
-  padding: 4px;
-  overflow-wrap: anywhere;
-  min-width: 0;
-}
-.waiting .machines {
-  background: repeating-linear-gradient(90deg, #e9af85 0 3px, transparent 3px 7px) center/90% 1px no-repeat;
-}
-.waiting .machines div + div,
-#fault-demo button[aria-pressed="true"] {
-  background: #352a20;
-  color: #ffc496;
-  border-color: #946344;
-}
-#fault-demo [role="group"] {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-#fault-demo button {
-  font-size: 14px;
-  padding: 8px 11px;
-  border: 1px solid #48554e;
-  border-radius: 7px;
-}
-#fault-demo #recover {
-  color: var(--mint);
-  border: 0;
-  padding: 0;
-}
-#fault-demo [hidden] {
-  display: none;
-}
-#outcome {
-  font-size: 15px;
-  margin: 20px 0;
-  min-height: 5em;
-}
 .letter {
   max-width: 770px;
   margin: auto;
@@ -110,13 +50,4 @@
 }
 .letter .belief {
   margin: 46px 0 10px;
-}
-@media (max-width: 740px) {
-  .machines {
-    gap: 4%;
-  }
-  #fault-demo button {
-    font-size: 12px;
-    padding: 7px;
-  }
 }

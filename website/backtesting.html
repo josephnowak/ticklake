@@ -21,7 +21,7 @@
           serving the same files repeatedly. Ticklake moves historical reads to each research process.
         </p>
         <div class="jump">
-          <a href="#universe">Filter a universe ↓</a><a href="bulk.html#risk">Portfolio and index factors →</a
+          <a href="#portfolio">Select a portfolio ↓</a><a href="bulk.html#risk">Portfolio and index factors →</a
           ><a href="bulk.html">Add a field →</a>
         </div>
       </div>
@@ -71,13 +71,13 @@
           </div>
         </div>
       </section>
-      <section class="detail" id="universe">
-        <div>
-          <small>Interactive / Universe selection</small>
+      <section class="detail" id="portfolio">
+        <div id="universe">
+          <small>Interactive / Portfolio selection</small>
           <h2>Choose the columns once.</h2>
           <p>
             Use a stable ID for each instrument. With all series requested, the matrix axis is sorted by full
-            identity. With an explicit list, the output follows your order. Switch universes and move the
+            identity. With an explicit list, the output follows your order. Switch portfolios and move the
             window to compare changes.
           </p>
         </div>
@@ -114,7 +114,7 @@ if ids:
         evaluate(batch.times[2:], batch.series, change)</code></pre>
           </div>
           <p>
-            This small example uses three new days per batch, a fixed universe and an application-defined
+            This small example uses three new days per batch, a fixed portfolio and an application-defined
             <code>evaluate</code>. A sorted list lets you align weights and prices by position. For changing
             constituents use only the membership known on each date. Missing observations propagate as NaN.
           </p>
