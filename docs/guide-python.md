@@ -120,7 +120,7 @@ assert lake.schema("market.trades").names == trades.names
 * `key` names a series, such as an option with an identifier of its own. It can be several columns, of integers or text.
 * `cluster_by` keeps related series on one node and side by side in files. Here, all options of an underlying.
 * `time` is a date or a timestamp. Without it the table is a plain keyed table. It says when each row happened: `start` and `end`,
-  the newest row, matrices, bars, replays, `unique` and `keep_days` go by it. How the files are divided is another question, and
+  the newest row, matrices, bars, replays, `unique`, `keep_days` and `keep_bytes` go by it. How the files are divided is another question, and
   `partition_by` answers it below.
 
 What else a table can say:
@@ -132,7 +132,8 @@ What else a table can say:
 | `time_first=True` | sort files by time and then key, for reads of all series at some times |
 | `unique=True` | one row for each series and time: a newer one replaces the older |
 | `known_at="column"` | when each row became known, for reads as of then |
-| `keep_days=30` | forget older rows |
+| `keep_days=30` | forget older rows: see below |
+| `keep_bytes="500GB"` | forget the oldest days while the table is larger: see below |
 | `units={"price": 64}` | an integer column that counts parts, such as 1/64 |
 
 ```python
@@ -141,6 +142,22 @@ lake.create_table("eq.daily", daily, key="quote", time="date", partition_by=tick
 ```
 
 `lake.drop_table(name)` forgets a table. Its files stay on the store.
+
+**Old data.** By default a table keeps everything. It can have a limit of days, of bytes, or both, from the start or later:
+
+```python
+lake.set_retention("eq.daily", keep_days=3650, keep_bytes="500GB")
+assert lake.describe("eq.daily").keep_bytes == 500 * 10**9
+lake.set_retention("eq.daily")  # no limits any more
+```
+
+* Each call sets both limits: one that you leave out is gone.
+* A node applies them when it maintains the table, every hour, or now with `lake.maintain(name)`. Without a node nothing is removed.
+* `keep_days` counts back from today, by the `time` of the rows and not by when they were written.
+* `keep_bytes` counts the compressed files of the table. The oldest days go until the rest fits, and the newest day always stays.
+* Only whole files go, so divide the table by time: with a partition for each month, a month goes when all of it is old. `keep_bytes`
+  refuses a table that is not divided by time.
+* **The bucket gets smaller about 8 days later**, because older snapshots can be read for 7 days. So it holds more than `keep_bytes`.
 
 **Partitions.** `partition_by` takes the name of any column, a function of one, or a list of both. A read opens only the partitions
 that it needs. Here every index has its own, one for each month:

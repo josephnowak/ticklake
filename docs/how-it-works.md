@@ -201,6 +201,7 @@ properties of the table are respected.
 | `unique` | one row for each series and time. The newer one wins, also if a key has moved to another node in between. Such live rows go to Iceberg in one commit for each second, and not all together, because files of one commit have no order. Old copies stay in files until a compaction, and reads leave them out |
 | `known_at` | a timestamp that says when each row became known. Rows without it get the time of writing, once, so a repeated batch keeps it |
 | `keep_days` | files whose rows are all older are removed. Single rows are not |
+| `keep_bytes` | while the files of the newest snapshot have more bytes, those of the oldest day are removed. Never those of the newest day, or of today if some rows have a later time |
 | `units` | an integer column counts parts of 1. Matrices show the real value, and other engines see the count |
 
 **Dropping a table** removes its name. The files stay.
@@ -568,7 +569,7 @@ newer one. A read that comes earlier computes them itself, so a read is always u
 last depends on who computed the bar: a node takes them as they came, and a computation from files as it finds them. So the open
 or the close of such a bar can change when it is computed again. All other measures are the same.
 
-If the source rows are removed (by a replace, or by `keep_days`), their bars stay. A follower hears of rows of a bulk write only
+If the source rows are removed (by a replace, `keep_days` or `keep_bytes`), their bars stay. A follower hears of rows of a bulk write only
 when the bar changes again. A subscription to bars cannot be `durable`, because it gives states and not rows. A measure can be a
 function of yours. Each process that computes the bars must have registered it, so `ticklake node` cannot keep such a table up to
 date, but a node that you start from Python can.
@@ -631,7 +632,7 @@ a time, checking its lease before each table. A manual `maintain` request goes t
 
 | Task | What it does |
 |---|---|
-| Retention | removes files that are older than `keep_days` |
+| Retention | removes files that are older than `keep_days`, and after the compaction the oldest days beyond `keep_bytes`. In a table with `unique`, a file stays while an older one stays that may have older copies of its rows |
 | Compaction | joins the small files of a partition when there are 8 or more and they are worth it, up to 256 MB at once. Small is less than half of the target size. Worth it: together they make a file of the target size, or there are 240 of them, or their partition has got nothing for 2 hours. Otherwise nothing is done until the next time, so that the same rows are not written every hour. `maintain` does not wait for that. Files of an old kind of partition are written again under the new one |
 | Snapshots | forgets those older than 7 days |
 | Orphans | deletes files that nothing has named for a day |

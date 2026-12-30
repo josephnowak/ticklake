@@ -83,7 +83,7 @@ def auto(*, bytes: int | str | None = None, keys: int | None = None) -> Auto:
     `"1GB"`, or so many keys. At least one of the two is needed."""
     if bytes is None and keys is None:
         raise InvalidRequest('auto needs a size or a number of keys, such as auto(bytes="1GB")')
-    return Auto(None if bytes is None else _size(bytes), None if keys is None else _positive(keys, "keys"))
+    return Auto(None if bytes is None else size(bytes), None if keys is None else _positive(keys, "keys"))
 
 
 def _positive(value: Any, name: str) -> int:
@@ -92,7 +92,7 @@ def _positive(value: Any, name: str) -> int:
     return value
 
 
-def _size(value: int | str) -> int:
+def size(value: int | str) -> int:
     if not isinstance(value, str):
         return _positive(value, "bytes")
     found = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([A-Z]+)", value.strip().upper())

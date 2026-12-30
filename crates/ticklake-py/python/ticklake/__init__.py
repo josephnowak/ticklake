@@ -44,6 +44,7 @@ from ticklake._expressions import functions as _functions
 from ticklake._partitions import Auto, Partition, PartitionBy, auto, bucket, day, hour, month, truncate, year
 from ticklake._partitions import decode as _partitions_of
 from ticklake._partitions import encode as _partitions
+from ticklake._partitions import size as _size
 
 __all__ = [
     "Aggregate",
@@ -213,6 +214,7 @@ class Table:
     unique: bool
     known_at: str | None
     keep_days: int | None
+    keep_bytes: int | None
     claim_idle: timedelta | None
     units: dict[str, int]
 
@@ -427,6 +429,7 @@ class Lake:
         unique: bool = False,
         known_at: str | None = None,
         keep_days: int | None = None,
+        keep_bytes: int | str | None = None,
         claim_idle: timedelta | None = timedelta(hours=8),
         units: Mapping[str, int] | None = None,
     ) -> None:
@@ -441,6 +444,7 @@ class Lake:
         * `unique` keeps one row for each series and time, the newest.
         * `known_at` names a timestamp column that says when each row became known. Rows without it get the time of
           their writing. See `read_known`.
+        * `keep_days` and `keep_bytes` limit how much is kept. See `set_retention`.
         * `claim_idle`: a key whose producer has sent nothing for so long is free for another one. `None` is never. See
           `retire`.
         * `units` names integer columns that count parts of 1, such as `{"price": 64}`.
@@ -457,6 +461,7 @@ class Lake:
             "unique": unique,
             "known_at": known_at,
             "keep_days": keep_days,
+            "keep_bytes": None if keep_bytes is None else _size(keep_bytes),
             "claim_idle_s": None if claim_idle is None else max(1, int(claim_idle.total_seconds())),
             "units": dict(units or {}),
         }
@@ -479,6 +484,7 @@ class Lake:
             "unique",
             "known_at",
             "keep_days",
+            "keep_bytes",
             "units",
         )
         return Table(
@@ -494,6 +500,17 @@ class Lake:
 
     def schema(self, table: str) -> pa.Schema:
         return self._table(table).schema
+
+    def set_retention(self, table: str, *, keep_days: int | None = None, keep_bytes: int | str | None = None) -> None:
+        """Say how much a table keeps, in place of what it was told before. `None` is no limit.
+
+        * `keep_days`: files go when all of their rows are older, by the `time` of the table.
+        * `keep_bytes`, such as `"500GB"`: while the files of the table have more, those of the oldest day go. The newest day
+          always stays.
+
+        The nodes do it when they maintain the table, every hour, or now with `maintain`. What went stays on the store for
+        about 8 days more, for reads that still use it."""
+        self._core.set_retention(table, keep_days, None if keep_bytes is None else _size(keep_bytes))
 
     def drop_table(self, name: str) -> None:
         """Forget a table. Its files stay."""

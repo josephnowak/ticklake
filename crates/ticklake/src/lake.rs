@@ -172,6 +172,12 @@ impl Table {
         self.client.retire(self.name(), keys).await
     }
 
+    /// Forget rows that are older than so many days, and the oldest days while the table has more than so many bytes. Nothing is
+    /// no limit. The next maintenance of a node goes by it.
+    pub async fn set_retention(&self, keep_days: Option<u32>, keep_bytes: Option<u64>) -> Result<()> {
+        self.series.set_retention(keep_days, keep_bytes).await
+    }
+
     /// The table as Iceberg has it, without live rows.
     pub fn stored(&self) -> &Arc<SeriesTable> {
         &self.series

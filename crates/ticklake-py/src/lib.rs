@@ -140,6 +140,7 @@ struct Definition {
     unique: bool,
     known_at: Option<String>,
     keep_days: Option<u32>,
+    keep_bytes: Option<u64>,
     claim_idle_s: Option<u32>,
     units: BTreeMap<String, u32>,
 }
@@ -161,6 +162,7 @@ impl Definition {
         spec.unique = self.unique;
         spec.known_at = self.known_at;
         spec.keep_days = self.keep_days;
+        spec.keep_bytes = self.keep_bytes;
         spec.claim_idle_s = self.claim_idle_s;
         spec.units = self.units;
         Ok(spec)
@@ -313,10 +315,21 @@ impl Lake {
             "unique": spec.unique,
             "known_at": spec.known_at,
             "keep_days": spec.keep_days,
+            "keep_bytes": spec.keep_bytes,
             "claim_idle_s": spec.claim_idle_s,
             "units": spec.units,
         });
         Ok(definition.to_string())
+    }
+
+    fn set_retention(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        keep_days: Option<u32>,
+        keep_bytes: Option<u64>,
+    ) -> PyResult<()> {
+        wait(py, async { self.client.table(name).await?.set_retention(keep_days, keep_bytes).await })
     }
 
     fn tables(&self, py: Python<'_>) -> PyResult<Vec<String>> {

@@ -12,6 +12,7 @@ const TIME: &str = "ticklake.time";
 const ORDER: &str = "ticklake.order";
 const UNIQUE: &str = "ticklake.unique";
 const KEEP_DAYS: &str = "ticklake.keep-days";
+const KEEP_BYTES: &str = "ticklake.keep-bytes";
 const CLAIM_IDLE: &str = "ticklake.claim-idle-s";
 const KNOWN_AT: &str = "ticklake.known-at";
 /// And the name of the column.
@@ -55,6 +56,8 @@ pub struct TableSpec {
     pub known_at: Option<String>,
     /// Rows that are older go, once all of their file are.
     pub keep_days: Option<u32>,
+    /// The oldest days go, while the files of the table have more bytes than this. See `SeriesTable::shrink`.
+    pub keep_bytes: Option<u64>,
     /// A key whose producer has sent nothing for so many seconds is free for another one. `None` is never.
     pub claim_idle_s: Option<u32>,
     /// Integer columns that count units, with so many of them in 1: 64 for prices in 1/64. Matrices hold the
@@ -77,6 +80,7 @@ impl TableSpec {
             unique: false,
             known_at: None,
             keep_days: None,
+            keep_bytes: None,
             claim_idle_s: Some(CLAIM_IDLE_S),
             units: BTreeMap::new(),
         }
@@ -181,11 +185,9 @@ impl TableSpec {
         new.properties.insert(KEY.into(), list(&self.key));
         new.properties.insert(CLUSTER_BY.into(), list(&self.cluster_by));
         new.properties.extend(self.units.iter().map(|(name, units)| (format!("{UNITS}{name}"), units.to_string())));
-        if self.keep_days.is_some() && self.time.is_none() {
-            return Err(Error::invalid("only a table with a time can forget old rows"));
-        }
+        self.check_retention()?;
         new.properties.extend(self.known_at.clone().map(|name| (KNOWN_AT.into(), name)));
-        new.properties.extend(self.keep_days.map(|days| (KEEP_DAYS.into(), days.to_string())));
+        new.properties.extend(self.retention());
         if self.claim_idle_s != Some(CLAIM_IDLE_S) {
             new.properties.insert(CLAIM_IDLE.into(), self.claim_idle_s.unwrap_or(0).to_string());
         }
@@ -197,6 +199,33 @@ impl TableSpec {
         }
         new.properties.extend(self.time.clone().map(|time| (TIME.into(), time)));
         Ok(new)
+    }
+
+    pub(crate) fn check_retention(&self) -> Result<()> {
+        if (self.keep_days.is_some() || self.keep_bytes.is_some()) && self.time.is_none() {
+            return Err(Error::invalid("only a table with a time can forget old rows"));
+        }
+        if self.keep_bytes == Some(0) {
+            return Err(Error::invalid("a table cannot be kept in 0 bytes"));
+        }
+        let by_time = |by: &Divide| {
+            Some(&by.column) == self.time.as_ref() && !matches!(by.by, Transform::Bucket(_) | Transform::Void)
+        };
+        // Else every file has rows of all times, and none could ever go.
+        if self.keep_bytes.is_some() && self.goal.is_none() && !self.partition.iter().any(by_time) {
+            return Err(Error::invalid("a table with a limit of bytes must be divided by its time, such as by month"));
+        }
+        Ok(())
+    }
+
+    /// The names of the properties of `retention`.
+    pub(crate) const RETENTION: [&'static str; 2] = [KEEP_DAYS, KEEP_BYTES];
+
+    /// What a table keeps, as its properties.
+    pub(crate) fn retention(&self) -> HashMap<String, String> {
+        let days = self.keep_days.map(|days| (KEEP_DAYS.to_owned(), days.to_string()));
+        let bytes = self.keep_bytes.map(|bytes| (KEEP_BYTES.to_owned(), bytes.to_string()));
+        days.into_iter().chain(bytes).collect()
     }
 
     /// The specification that a table was created with, and its partitions of today.
@@ -235,6 +264,11 @@ impl TableSpec {
                 None => None,
                 Some(Ok(days)) => Some(days),
                 Some(Err(_)) => return Err(Error::invalid(format!("{KEEP_DAYS} is no number"))),
+            },
+            keep_bytes: match properties.get(KEEP_BYTES).map(|bytes| bytes.parse()) {
+                None => None,
+                Some(Ok(bytes)) => Some(bytes),
+                Some(Err(_)) => return Err(Error::invalid(format!("{KEEP_BYTES} is no number"))),
             },
             claim_idle_s: match properties.get(CLAIM_IDLE).map(|text| text.parse()) {
                 None => Some(CLAIM_IDLE_S),

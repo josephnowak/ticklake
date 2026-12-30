@@ -272,6 +272,8 @@ pub async fn maintain(shared: &Shared, name: &str, term: u64, settings: &Mainten
     while let Some(files) = table.compact(&shared.ids, compaction, Some(term)).await? {
         done.joined += files;
     }
+    // Now the files are as small as they get.
+    done.expired += table.shrink(&*shared.clock, Some(term)).await?;
     for name in [name, table.list_name()] {
         shared.catalog.expire_snapshots(name, settings.keep_snapshots).await?;
         done.deleted += sweep(shared, name, term, settings.grace).await?;
