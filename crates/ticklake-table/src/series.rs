@@ -42,7 +42,10 @@ use crate::matrix::{self, Codec, Matrix, time_datum};
 use crate::scan::{Batches, Calendar, Life, MatrixRead, Plan};
 use crate::spec::{column, missing};
 use crate::tail::{Data, FileRef, Piece, Selection, Tail, read_files};
-use crate::write::{RowGroup, Seen, arrow, arrow_schema, conform, last_of, newest, stamp, write_as, write_in_order};
+use crate::write::{
+    RowGroup, Seen, arrow, arrow_schema, conform, is_by_series, last_of, newest, partitions_of, stamp, write_as,
+    write_in_order,
+};
 use crate::{Lookup, TableSpec, write};
 
 /// The property of a table that names its list.
@@ -326,6 +329,13 @@ impl SeriesTable {
         let spec_id = table.metadata().default_partition_spec_id();
         let files = write_as(&table, &self.ids, rows, quick, None).await?;
         files.into_iter().map(|file| FileRef::new(&table, spec_id, file)).collect()
+    }
+
+    /// The numbers of the partitions of some rows, for `prepare_in_order`. `None` if rows of this table cannot go there.
+    pub async fn partitions(&self, rows: &RecordBatch) -> Result<Option<Vec<u32>>> {
+        let table = self.catalog.load(&self.name).await?;
+        let metadata = table.metadata();
+        if is_by_series(metadata)? { partitions_of(metadata, rows).map(Some) } else { Ok(None) }
     }
 
     /// The same for rows of one partition that are in the order of the table already.

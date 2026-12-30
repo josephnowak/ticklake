@@ -91,9 +91,11 @@ impl Shape {
     }
 
     /// The rows side by side, but for texts, which are given apart: the column and the bytes of each row.
-    fn words(&self, batch: u32, rows: &RecordBatch) -> Result<(Vec<u64>, Vec<(usize, Bytes)>)> {
+    pub(super) fn prepare(&self, rows: &RecordBatch) -> Result<Prepared> {
         let mut words = vec![0; rows.num_rows() * self.width];
-        words.iter_mut().step_by(self.width).for_each(|word| *word = u64::from(batch));
+        if words.is_empty() {
+            return Ok(Prepared { words, texts: Vec::new(), bytes: 0 });
+        }
         let mut texts = Vec::new();
         for (column, values) in self.columns.iter().zip(rows.columns()) {
             let mut put = |of: &mut dyn FnMut(usize) -> u64, at: usize| {
@@ -135,7 +137,14 @@ impl Shape {
                 }
             }
         }
-        Ok((words, texts))
+        let mut bytes = size_of_val(&words[..]);
+        for text in texts.iter().flat_map(|(_, texts)| (0..rows.num_rows()).map(|row| texts.of(row).len())) {
+            if text >= 1 << TEXT_BITS {
+                return Err(Error::invalid("a value has more than 256 MB"));
+            }
+            bytes += text;
+        }
+        Ok(Prepared { words, texts, bytes })
     }
 }
 
@@ -162,7 +171,26 @@ struct Own {
     newest: usize,
     /// Some rows came after others with a later time.
     is_late: bool,
+    /// They are in their places now, and batches are not in their order any more.
+    is_settled: bool,
 }
+
+/// Rows of one series that are side by side.
+#[derive(Clone, Debug)]
+pub(super) struct Stretch {
+    pub(super) id: u32,
+    pub(super) rows: Range<usize>,
+}
+
+/// A batch as it will be stored.
+pub(super) struct Prepared {
+    words: Vec<u64>,
+    texts: Vec<(usize, Bytes)>,
+    pub(super) bytes: usize,
+}
+
+/// So many bits of the word of a text are its length, and the others where it starts.
+const TEXT_BITS: u32 = 28;
 
 /// Which rows of a series are wanted.
 #[derive(Clone, Copy, Debug)]
@@ -204,11 +232,11 @@ impl Block {
     }
 
     /// Add a batch. `ids` has the series of each row. The batches of one series come one after another.
-    pub(super) fn append(&self, batch: u32, rows: &RecordBatch, ids: &[u32]) -> Result<()> {
+    pub(super) fn append(&self, batch: u32, rows: &Prepared, ids: &[u32]) {
         if ids.is_empty() {
-            return Ok(());
+            return;
         }
-        let (words, texts) = self.shape.words(batch, rows)?;
+        let Prepared { words, texts, .. } = rows;
         let most = ids.iter().max().map_or(0, |&id| id as usize + 1);
         if self.series.read().unwrap_or_else(PoisonError::into_inner).len() < most {
             let mut all = self.series.write().unwrap_or_else(PoisonError::into_inner);
@@ -224,12 +252,10 @@ impl Block {
             for _ in run {
                 let start = own.words.len();
                 own.words.extend_from_slice(&words[row * self.shape.width..][..self.shape.width]);
-                for (at, texts) in &texts {
+                own.words[start] |= u64::from(batch);
+                for (at, texts) in texts {
                     let text = texts.of(row);
-                    let (Ok(from), Ok(size)) = (u32::try_from(own.bytes.len()), u32::try_from(text.len())) else {
-                        return Err(Error::invalid("a series has more than 4 GB of text in memory"));
-                    };
-                    own.words[start + at] = u64::from(from) << 32 | u64::from(size);
+                    own.words[start + at] = (own.bytes.len() as u64) << TEXT_BITS | text.len() as u64;
                     own.bytes.extend_from_slice(text);
                 }
                 if let Some(at) = self.time {
@@ -243,7 +269,67 @@ impl Block {
                 row += 1;
             }
         }
-        Ok(())
+    }
+
+    /// Nothing comes any more: put late rows in their places. Rows of one time stay in the order in which they came.
+    pub(super) fn settle(&self) {
+        let Some(at) = self.time else { return };
+        let width = self.shape.width;
+        for own in self.series.read().unwrap_or_else(PoisonError::into_inner).iter().filter_map(|own| own.get()) {
+            let mut own = lock(own);
+            if !own.is_late || own.is_settled {
+                continue;
+            }
+            let mut order: Vec<usize> = (0..own.words.len() / width).collect();
+            order.sort_by_key(|&row| own.words[row * width + at] as i64);
+            let mut words = Vec::with_capacity(own.words.len());
+            order.iter().for_each(|&row| words.extend_from_slice(&own.words[row * width..][..width]));
+            (own.newest, own.words, own.is_settled) = (order.len() - 1, words, true);
+        }
+    }
+
+    /// The rows of a series of a settled block, cut where the time goes from one `unit` to the next.
+    pub(super) fn stretches(&self, id: u32, unit: i64) -> Vec<Stretch> {
+        let own = self.of(std::iter::once(id)).pop().flatten();
+        let Some(own) = own.as_ref().and_then(|own| own.get()) else { return Vec::new() };
+        let own = lock(own);
+        let count = own.words.len() / self.shape.width;
+        let Some(at) = self.time else { return vec![Stretch { id, rows: 0..count }] };
+        let time = |row: usize| (own.words[row * self.shape.width + at] as i64).div_euclid(unit);
+        let (mut found, mut start) = (Vec::new(), 0);
+        while start < count {
+            let now = time(start);
+            let end = start + partition_point(count - start, |row| time(start + row) <= now);
+            found.push(Stretch { id, rows: start..end });
+            start = end;
+        }
+        found
+    }
+
+    /// Rows of a settled block, by their places.
+    pub(super) fn take(&self, some: &[Stretch], series: &dyn Fn(u32) -> SeriesKey) -> Result<RecordBatch> {
+        let mut table = Out::new(&self.shape);
+        for (stretch, own) in some.iter().zip(self.of(some.iter().map(|stretch| stretch.id))) {
+            if let Some(own) = own.as_ref().and_then(|own| own.get()) {
+                table.add(&self.shape, stretch.id, &lock(own), Places::All(stretch.rows.clone()));
+            }
+        }
+        table.finish(&self.shape, series)
+    }
+
+    pub(super) fn count(&self, id: u32) -> usize {
+        let own = self.of(std::iter::once(id)).pop().flatten();
+        own.as_ref().and_then(|own| own.get()).map_or(0, |own| lock(own).words.len() / self.shape.width)
+    }
+
+    pub(super) fn newest_time(&self) -> Option<i64> {
+        let at = self.time?;
+        let all = self.series.read().unwrap_or_else(PoisonError::into_inner);
+        let newest = |own: &Mutex<Own>| {
+            let own = lock(own);
+            own.words.get(own.newest * self.shape.width + at).map(|time| *time as i64)
+        };
+        all.iter().filter_map(|own| own.get()).filter_map(newest).max()
     }
 
     /// The rows of some series, one series after another, as they came. With `sorted` those of each are in the order of time.
@@ -296,8 +382,12 @@ impl Block {
     fn wanted(&self, own: &Own, wish: Wish, sorted: bool) -> Places {
         let width = self.shape.width;
         let count = own.words.len() / width;
-        // Batches come one after another, so the first ones are at the start.
         let batch = |row: usize| own.words[row * width] as u32;
+        if own.is_settled && wish.upto < u32::MAX {
+            let time = |row: usize| self.time.map_or(0, |at| own.words[row * width + at] as i64);
+            return Places::Some((0..count).filter(|&row| batch(row) <= wish.upto && wish.has(time(row))).collect());
+        }
+        // Batches come one after another, so the first ones are at the start.
         let count = if count > 0 && batch(count - 1) > wish.upto {
             partition_point(count, |row| batch(row) <= wish.upto)
         } else {
@@ -305,7 +395,7 @@ impl Block {
         };
         let Some(at) = self.time else { return Places::All(0..count) };
         let time = |row: usize| own.words[row * width + at] as i64;
-        if !own.is_late {
+        if !own.is_late || own.is_settled {
             let start = wish.from.map_or(0, |from| partition_point(count, |row| time(row) < from));
             let end = wish.until.map_or(count, |until| partition_point(count, |row| time(row) < until));
             return Places::All(start..end.max(start));
@@ -391,7 +481,8 @@ impl Out {
         self.count += count;
         for (column, (lane, valid, has_nulls)) in shape.columns.iter().zip(&mut self.lanes) {
             let words = |at: usize| places.clone().map(move |row| own.words[row * shape.width + at]);
-            let text = |word: u64| &own.bytes[(word >> 32) as usize..][..word as u32 as usize];
+            let text =
+                |word: u64| &own.bytes[(word >> TEXT_BITS) as usize..][..(word & ((1 << TEXT_BITS) - 1)) as usize];
             match lane {
                 Lane::Key => continue,
                 Lane::One(to) => to.extend(words(column.at).map(|word| word as u8)),
@@ -534,7 +625,7 @@ mod tests {
                 // A slice, so that nothing depends on where its memory starts.
                 let start = (rng.below(3) as usize).min(count);
                 let (rows, ids) = (rows.slice(start, count - start), &ids[start..]);
-                block.append(number, &rows, ids).unwrap();
+                block.append(number, &block.shape.prepare(&rows).unwrap(), ids);
                 places.extend(ids.iter().map(|&id| (id, number)));
                 all.push(rows);
             }
@@ -543,7 +634,10 @@ mod tests {
             let series =
                 |id: u32| SeriesKey::new(vec![format!("name {id}").as_str().into(), (i64::from(id) - 2).into()]);
             let series = |id: u32| series(id).unwrap();
-            for _ in 0..12 {
+            for ask in 0..12 {
+                if ask == 6 {
+                    block.settle();
+                }
                 let mut some = |most: i64| (rng.below(2) == 0).then(|| rng.below(most as u64) as i64);
                 let wish =
                     Wish { upto: some(13).map_or(u32::MAX, |upto| upto as u32), from: some(300), until: some(300) };
@@ -555,7 +649,9 @@ mod tests {
                 };
                 let take = |rows: Vec<u32>| take_record_batch(&all, &UInt32Array::from(rows)).unwrap();
                 let came: Vec<u32> = ids.iter().flat_map(|&id| own(id)).collect();
-                assert_eq!(block.rows(&ids, wish, false, &series).unwrap(), take(came), "seed {seed}");
+                if ask < 6 {
+                    assert_eq!(block.rows(&ids, wish, false, &series).unwrap(), take(came), "seed {seed}");
+                }
                 let mut sorted = Vec::new();
                 for &id in &ids {
                     let mut own = own(id);
@@ -567,6 +663,19 @@ mod tests {
                 let newest = ids.iter().filter_map(newest).collect();
                 assert_eq!(block.last(&ids, wish, &series).unwrap(), take(newest), "seed {seed}");
             }
+            let hour = |time: i64| time.div_euclid(7);
+            for id in 0..5 {
+                let stretches = block.stretches(id, 7);
+                let rows = block.take(&stretches, &series).unwrap();
+                assert_eq!(rows, block.rows(&[id], Wish::ALL, true, &series).unwrap());
+                assert_eq!(rows.num_rows(), block.count(id));
+                let times = rows.column(2).as_primitive::<arrow_array::types::TimestampMicrosecondType>().values();
+                assert!(stretches.iter().all(|own| hour(times[own.rows.start]) == hour(times[own.rows.end - 1])));
+                assert!(
+                    stretches.windows(2).all(|two| hour(times[two[0].rows.start]) < hour(times[two[1].rows.start]))
+                );
+            }
+            assert_eq!(block.newest_time(), times.iter().max().copied());
             let mut known: Vec<u32> = places.iter().map(|place| place.0).collect();
             known.sort_unstable();
             known.dedup();

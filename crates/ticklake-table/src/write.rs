@@ -13,7 +13,7 @@ use arrow_schema::{ArrowError, DataType, SchemaRef as ArrowSchemaRef, TimeUnit};
 use arrow_select::take::{take, take_record_batch};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use iceberg::arrow::{PartitionValueCalculator, RecordBatchPartitionSplitter, schema_to_arrow_schema};
-use iceberg::spec::{DataFile, PartitionKey, PartitionSpecRef, Schema, SchemaRef, Struct, TableMetadata};
+use iceberg::spec::{DataFile, PartitionKey, PartitionSpecRef, Schema, SchemaRef, Struct, TableMetadata, Transform};
 use iceberg::table::Table;
 use ticklake_core::{Error, Result, SeriesKey};
 use ticklake_iceberg::{Split, iceberg, ours};
@@ -188,6 +188,34 @@ impl std::fmt::Debug for RowGroup {
 
 /// So many files are written at once, each by all cores: the next one starts while the last parts of another are sent.
 const FILES_AT_ONCE: usize = 2;
+
+/// Whether the rows of a series can go to files without a look at the others: its partitions depend only on its key and on
+/// the hour, files are sorted by series, and no row takes the place of another one.
+pub(crate) fn is_by_series(metadata: &TableMetadata) -> Result<bool> {
+    let spec = TableSpec::of(metadata)?;
+    let identity = spec.identity();
+    let schema = metadata.current_schema();
+    let fits = metadata.default_partition_spec().fields().iter().all(|field| {
+        let name = schema.name_by_field_id(field.source_id).unwrap_or_default();
+        let by_hour = matches!(field.transform, Transform::Year | Transform::Month | Transform::Day | Transform::Hour);
+        identity.contains(&name) || (spec.time.as_deref() == Some(name) && by_hour)
+    });
+    Ok(fits && spec.order == Order::Series && !spec.unique)
+}
+
+/// The partition of each row, as a number. Those of one partition have the same.
+pub(crate) fn partitions_of(metadata: &TableMetadata, rows: &RecordBatch) -> Result<Vec<u32>> {
+    let spec = metadata.default_partition_spec();
+    if spec.is_unpartitioned() || rows.num_rows() == 0 {
+        return Ok(vec![0; rows.num_rows()]);
+    }
+    let values = PartitionValueCalculator::try_new(spec, metadata.current_schema())
+        .and_then(|found| found.calculate(rows))
+        .map_err(ours)?;
+    let columns = values.as_struct().columns().to_vec();
+    let found = number_rows(&columns).ok_or_else(|| Error::invalid("partitions without a number"))?;
+    Ok(found.ids)
+}
 
 /// Write rows of one partition that are in the order of the table already: nothing is looked up, sorted or taken again.
 /// A file has as many row groups as fit in it, and each is sent as soon as it is encoded. They are `quick` files.

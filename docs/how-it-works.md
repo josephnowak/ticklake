@@ -313,10 +313,21 @@ the producer does, waits for room, waits up to a second for the batches before i
 also gives the rows to subscribers. With its log, it answers once the rows are on its disk, with one sync for all
 batches that wait.
 
+**Rows by series.** The rows of each series are by themselves in memory, one after another as they come, so mostly in the order of time.
+A read of a series copies only its rows, and a segment is written series by series, without a sort. Several batches are copied at
+once: each waits for the table only to get its number. A series has a lock of its own, and one producer, so only a reader or a
+segment can be in the way. A row says in which batch it came. A batch can be read once all its rows are there, and all batches before it.
+[What was measured](../benchmarks/rust-memory/RESULTS.md).
+
+**While one part is written, the next one fills.** At 64 MB the rows of a table are closed, and new ones go to another part. Writers
+wait for the store only if the memory of the node is full before that.
+
 **Memory.** One limit for all tables of a node (1 GB by default). Published rows stay, because they make reads fast, and leave
 when room is needed: the oldest of any table first. If only unpublished rows are left, whoever writes waits until one file is
 published. **Accepted rows are never dropped.** The limit counts rows. Parsing, encoding and answers need more on top, so leave
-the machine some room.
+the machine some room. A segment is encoded in pieces of 64,000 rows, and each row group is sent as soon as it is ready, so there is no
+second copy of it. The exceptions are tables with `unique` rows, those sorted by time first, and those divided by another column than the key and
+the time: their segments are put together in memory before they are written.
 
 **The log** is on by default, on the disk of the node, in a directory for each lake and name of a node. A node that restarts
 publishes what its log has. If somebody took over meanwhile (after about 6 s), the log is thrown away, because the producers have

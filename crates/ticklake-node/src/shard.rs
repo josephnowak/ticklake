@@ -6,23 +6,20 @@ mod boards;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use arrow_array::{RecordBatch, UInt32Array};
+use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
 use arrow_select::concat::concat_batches;
-use arrow_select::filter::filter_record_batch;
-use arrow_select::interleave::interleave_record_batch;
-use arrow_select::take::take_record_batch;
 use iceberg::table::Table;
 use ticklake_control::{DocumentStore, Snapshot, TableMap};
 use ticklake_core::{Clock, Component, Error, NodeId, Result, SeriesKey, Span, require};
 use ticklake_iceberg::{iceberg, watermarks};
 use ticklake_store::SharedStore;
 use ticklake_table::{
-    Age, ByKey, Claim, Data, FileRef, KeyIndex, Numbered, Piece, Selection, SeriesTable, TableSpec, arrow_schema,
-    conform_to, cpu, last_of, size_of, time_values,
+    Age, Claim, Data, FileRef, KeyIndex, Numbered, Piece, RowGroup, Selection, SeriesTable, TableSpec, arrow_schema,
+    conform_to, cpu, last_of, size_of,
 };
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until, timeout};
@@ -35,6 +32,7 @@ use crate::wal::{Record, Wal};
 use crate::{Progress, Refused, TableState};
 
 use audience::{Audience, Pick, Waiting, gather};
+use block::{Block, Shape, Stretch, Wish};
 use boards::{Board, Step, Steps, bars_of_segment};
 
 #[derive(Clone, Copy, Debug)]
@@ -67,6 +65,7 @@ impl Default for Limits {
     }
 }
 
+/// A batch on its way through a shard.
 #[derive(Clone, Debug)]
 struct Chunk {
     seq: u64,
@@ -76,30 +75,42 @@ struct Chunk {
     bytes: usize,
     /// The series of each row, by its number in the ledger.
     ids: Arc<Vec<u32>>,
-    /// Made when somebody looks for a few series.
-    by_key: Arc<OnceLock<ByKey>>,
-    /// If it was put together from others: their numbers, and where the rows of each start.
-    parts: Arc<Vec<(u64, u32)>>,
 }
 
-impl Chunk {
-    fn new(seq: u64, rows: RecordBatch, ids: Arc<Vec<u32>>) -> Self {
-        Self { seq, map: 0, bytes: size_of(&rows), rows, ids, by_key: Arc::default(), parts: Arc::default() }
-    }
+/// The rows of some batches that become one segment.
+#[derive(Clone, Debug)]
+struct Part {
+    block: Arc<Block>,
+    /// The batch before its first one, and the last one so far.
+    before: u64,
+    last: u64,
+    /// The version of the map of the last one.
+    map: u64,
+    bytes: usize,
+    since: Instant,
+    is_closed: bool,
+}
 
-    /// Where a row is that was the row `at` of the batch `seq`.
-    fn place(&self, seq: u64, at: u32) -> Option<usize> {
-        if self.parts.is_empty() {
-            return (self.seq == seq).then_some(at as usize);
-        }
-        let part = self.parts.binary_search_by_key(&seq, |(seq, _)| *seq).ok()?;
-        Some((self.parts[part].1 + at) as usize)
-    }
-
-    fn rows_of(&self, id: u32) -> &[u32] {
-        self.by_key.get_or_init(|| ByKey::new(&self.ids)).rows(id)
+impl Part {
+    /// The number that a batch has in the block.
+    fn number(&self, seq: u64) -> u32 {
+        u32::try_from(seq.saturating_sub(self.before)).unwrap_or(u32::MAX)
     }
 }
+
+/// A batch whose rows are in their block.
+#[derive(Debug)]
+struct Arrival {
+    chunk: Chunk,
+    distinct: Vec<u32>,
+    producer: String,
+}
+
+/// Rows that a read gives at once.
+const ROWS_AT_ONCE: usize = 1 << 20;
+/// Rows that go to the encoder of a file at once, and those of a row group.
+const PIECE_ROWS: usize = 64 << 10;
+const GROUP_ROWS: usize = 1 << 20;
 
 /// What this node knows of each series, by its number.
 #[derive(Debug)]
@@ -115,8 +126,6 @@ struct Ledger {
     heard: Vec<i64>,
     /// How often all claims were forgotten.
     forgotten: u64,
-    /// The time of the newest row, and in which batch and where it came.
-    newest: Vec<(i64, u64, u32)>,
 }
 
 impl Ledger {
@@ -127,18 +136,7 @@ impl Ledger {
         self.starts.resize(known, 0);
         self.claimed.resize(known, None);
         self.heard.resize(known, 0);
-        self.newest.resize(known, (i64::MIN, 0, 0));
         Ok(found)
-    }
-
-    /// Take note of the newest row of each series. Of one time it is the last that came.
-    fn see(&mut self, seq: u64, ids: &[u32], times: &[i64]) {
-        for (row, (&id, &time)) in ids.iter().zip(times).enumerate() {
-            let held = &mut self.newest[id as usize];
-            if time >= held.0 {
-                *held = (time, seq, row as u32);
-            }
-        }
     }
 }
 
@@ -147,7 +145,8 @@ impl Ledger {
 struct Wanted {
     /// Sorted, or `None` for all.
     ids: Option<Vec<u32>>,
-    mask: Vec<bool>,
+    /// How many series there were.
+    known: usize,
     /// The times that it asks for.
     bounds: Selection,
 }
@@ -195,8 +194,7 @@ impl Memory {
 #[derive(Debug)]
 struct Hot {
     turn: u64,
-    last: u64,
-    chunks: Vec<Chunk>,
+    part: Part,
 }
 
 /// A watch that nobody asks for ends after this.
@@ -212,9 +210,18 @@ struct State {
     /// Since when it has the keys that the map gives it.
     since_us: i64,
     next: u64,
-    pending: Vec<Chunk>,
-    /// On their way to a segment.
-    going: Vec<Chunk>,
+    /// Everything up to this batch can be read. Those after it are still being copied.
+    visible: u64,
+    /// Those of them that are done, but not the ones before them.
+    arrived: BTreeMap<u64, Arrival>,
+    /// Producers whose last batch is being copied. The next one waits, so rows of a series stay in their order.
+    copying: BTreeSet<String>,
+    /// Keys got another producer when this was the last batch. It must be visible before more come.
+    handed_over: u64,
+    /// The last one takes more rows, if it is not closed.
+    pending: VecDeque<Part>,
+    /// On its way to a segment.
+    going: Option<Part>,
     hot: VecDeque<Hot>,
     segments: Vec<Segment>,
     /// See `Manifest::gone`.
@@ -238,15 +245,11 @@ struct State {
     audience: Audience,
     /// Bytes that came in and went to subscribers, by the start of their interval.
     load: BTreeMap<u64, u64>,
-    pending_since: Option<Instant>,
     ended: bool,
     /// The tables of bars that it keeps, and what their task has to do.
     boards: Vec<Arc<Board>>,
     steps: Steps,
     steps_bytes: usize,
-    /// Where the next segments end, and what came in after the last of them. The boards must know it in time.
-    ends: VecDeque<u64>,
-    since_end: usize,
 }
 
 /// A segment that is being published. It stays until it is, so a retry writes nothing twice.
@@ -254,8 +257,6 @@ struct State {
 struct Prepared {
     /// Its files are not older than this.
     since: Instant,
-    /// All rows as one batch, which stays in memory in place of the many.
-    whole: Option<Chunk>,
     files: Option<Vec<FileRef>>,
     first: u64,
     last: u64,
@@ -291,6 +292,7 @@ pub struct Shard {
     memory: Arc<Memory>,
     wal: Option<Wal>,
     health: Arc<Health>,
+    shape: Arc<Shape>,
     state: Mutex<State>,
     /// Whoever holds `state` may lock this, and never the other way round.
     ledger: Mutex<Ledger>,
@@ -369,14 +371,16 @@ impl Shard {
         let Owner { node, instance, memory, health } = owner;
         let opened = table.catalog().load(table.name()).await?;
         let spec = TableSpec::of(opened.metadata())?;
+        let schema = arrow_schema(opened.metadata().current_schema())?;
         let shard = Self {
+            shape: Arc::new(Shape::new(&schema, &spec.identity())?),
             maps: TableMap::store(store.clone(), table.name())?,
             manifests: Manifest::store(store.clone(), table.name(), &node, instance),
             store,
             steps: Notify::new(),
             folded: Notify::new(),
             writer: writer_name(&node, instance).into(),
-            schema: arrow_schema(opened.metadata().current_schema())?,
+            schema,
             ledger: Mutex::new(Ledger {
                 keys: KeyIndex::new(&spec.identity(), spec.placement()?),
                 owned: Vec::new(),
@@ -384,7 +388,6 @@ impl Shard {
                 claimed: Vec::new(),
                 heard: Vec::new(),
                 forgotten: 0,
-                newest: Vec::new(),
             }),
             state: Mutex::new(State { next: 1, ..State::default() }),
             publisher: tokio::sync::Mutex::default(),
@@ -556,10 +559,10 @@ impl Shard {
         self.wait_for_boards().await;
 
         let empty = rows.num_rows() == 0;
-        let chunk = Chunk::new(0, rows, Arc::new(found.ids));
-        let bytes = chunk.bytes;
+        let ready = self.shape.prepare(&rows)?;
+        let bytes = ready.bytes;
+        let mut chunk = Chunk { seq: 0, map: 0, bytes: size_of(&rows), rows, ids: Arc::new(found.ids) };
         let until = Instant::now() + TURN;
-        let mut slow = Vec::new();
         // Before the lock, or every reader and producer of the table would wait for it.
         let mut record = self.wal.as_ref().map(|_| Wal::encode(&chunk.rows)).transpose()?;
         let taken = loop {
@@ -576,9 +579,13 @@ impl Shard {
                     return Err(error.clone());
                 }
                 // An empty batch takes the numbers of those before it.
-                if empty || position.seq == looked.last + 1 {
+                let is_next = empty || position.seq == looked.last + 1;
+                if is_next && !state.copying.contains(producer) && state.visible >= state.handed_over {
                     // The spans may have been released since.
                     self.check_series(&state, &found.distinct)?;
+                    if !self.has_claimed(producer, &found.distinct) {
+                        return Err(Error::Unavailable(format!("keys of {producer} are changing hands")));
+                    }
                     let known = state.received.get(producer).filter(|known| known.epoch == position.epoch);
                     let (void, voids) = match known {
                         _ if empty => (position.seq, position.seq - looked.last),
@@ -587,34 +594,17 @@ impl Shard {
                     };
                     let position = Position { void, voids, ..position };
                     let map = state.map.as_ref().map_or(0, |map| map.version);
-                    let chunk = Chunk { seq: state.next, map, ..chunk };
+                    (chunk.seq, chunk.map) = (state.next, map);
                     let logged = self.wal.as_ref().zip(record.take());
                     let logged = logged.map(|(wal, rows)| wal.append(producer, position, rows));
                     state.next += 1;
                     state.received.insert(producer.into(), position);
                     state.positions.push_back((chunk.seq, producer.into(), position));
-                    state.pending_since.get_or_insert_with(Instant::now);
-                    self.count_load(&mut state, &found.distinct, bytes);
-                    slow = self.offer(&mut state, &chunk, &found.distinct);
+                    self.count_load(&mut state, &found.distinct, chunk.bytes);
                     self.hear(&found.distinct);
-                    if let Some(time) = &self.spec.time {
-                        self.ledger().see(chunk.seq, &chunk.ids, &time_values(&chunk.rows, time)?);
-                    }
-                    if !state.boards.is_empty() {
-                        state.steps.push_back(Step::Rows(chunk.clone()));
-                        state.steps_bytes += bytes;
-                        state.since_end += bytes;
-                        if state.since_end >= 2 * self.limits.flush_bytes {
-                            state.since_end = 0;
-                            state.steps.push_back(Step::Cut(chunk.seq));
-                            state.ends.push_back(chunk.seq);
-                        }
-                        self.steps.notify_one();
-                    }
-                    let seq = chunk.seq;
-                    state.pending.push(chunk);
-                    self.memory.used.fetch_add(bytes, Relaxed);
-                    break Some((logged, seq, position));
+                    let place = self.place(&mut state, chunk.seq, map, bytes);
+                    state.copying.insert(producer.into());
+                    break Some((logged, place, position));
                 }
             }
             // One before it is still on its way, or was lost.
@@ -622,6 +612,12 @@ impl Shard {
                 return Err(Error::Unavailable(format!("batch {} of {producer} came before others", position.seq)));
             }
         };
+        // With what it takes back, if it does.
+        let Some((logged, (block, number), position)) = taken else { return self.confirm(producer, position).await };
+        // Next to those of others: this holds up nobody but who reads the same keys.
+        let seq = chunk.seq;
+        block.append(number, &ready, &chunk.ids);
+        let slow = self.arrive(Arrival { chunk, distinct: found.distinct, producer: producer.into() });
         self.changed.notify_waiters();
         if !slow.is_empty() {
             let spec = self.spec.clone();
@@ -633,8 +629,6 @@ impl Shard {
                 }
             });
         }
-        // With what it takes back, if it does.
-        let Some((logged, seq, position)) = taken else { return self.confirm(producer, position).await };
         // On disk before anybody hears of it.
         let done = match logged {
             None => Ok(()),
@@ -690,6 +684,79 @@ impl Shard {
         }
     }
 
+    /// Where a new batch goes: the open part, or a new one if that is large enough for a segment.
+    fn place(&self, state: &mut State, seq: u64, map: u64, bytes: usize) -> (Arc<Block>, u32) {
+        if state.pending.back().is_some_and(|part| !part.is_closed && part.bytes >= self.limits.flush_bytes) {
+            self.close(state);
+        }
+        let mut part = match state.pending.pop_back_if(|part| !part.is_closed) {
+            Some(part) => part,
+            None => Part {
+                block: Arc::new(Block::new(self.shape.clone(), self.spec.time.as_deref())),
+                before: seq - 1,
+                last: seq - 1,
+                map,
+                bytes: 0,
+                since: Instant::now(),
+                is_closed: false,
+            },
+        };
+        self.memory.used.fetch_add(bytes, Relaxed);
+        (part.last, part.map) = (seq, map);
+        part.bytes += bytes;
+        let place = (part.block.clone(), part.number(seq));
+        state.pending.push_back(part);
+        place
+    }
+
+    /// The open part takes no more rows.
+    fn close(&self, state: &mut State) {
+        let State { pending, visible, boards, steps, .. } = state;
+        let Some(part) = pending.back_mut().filter(|part| !part.is_closed) else { return };
+        part.is_closed = true;
+        if let Some(wal) = &self.wal {
+            wal.turn(part.last);
+        }
+        // Else its last batch says so when it is there.
+        if !boards.is_empty() && *visible >= part.last {
+            steps.push_back(Step::Cut(part.last));
+            self.steps.notify_one();
+        }
+    }
+
+    /// The rows of a batch are in their places. It can be read once all before it are, too. Returns what subscribers have left
+    /// for so long that it must be copied.
+    fn arrive(&self, arrival: Arrival) -> Vec<Arc<Pick>> {
+        let mut state = self.state();
+        state.copying.remove(&arrival.producer);
+        state.arrived.insert(arrival.chunk.seq, arrival);
+        let mut slow = Vec::new();
+        loop {
+            let next = state.visible + 1;
+            let Some(Arrival { chunk, distinct, .. }) = state.arrived.remove(&next) else { break };
+            slow.extend(self.offer(&mut state, &chunk, &distinct));
+            state.visible = chunk.seq;
+            if !state.boards.is_empty() {
+                let is_end = |part: &Part| part.is_closed && part.last == chunk.seq;
+                let ends = state.pending.iter().chain(&state.going).any(is_end);
+                state.steps_bytes += chunk.bytes;
+                state.steps.push_back(Step::Rows(chunk));
+                if ends {
+                    let last = state.visible;
+                    state.steps.push_back(Step::Cut(last));
+                }
+                self.steps.notify_one();
+            }
+        }
+        slow
+    }
+
+    /// Whether all these series are still those of the producer.
+    fn has_claimed(&self, producer: &str, series: &[u32]) -> bool {
+        let ledger = self.ledger();
+        series.iter().all(|&id| ledger.claimed[id as usize].as_deref() == Some(producer))
+    }
+
     fn hear(&self, series: &[u32]) {
         let now = self.clock.now_us();
         let mut ledger = self.ledger();
@@ -724,6 +791,9 @@ impl Shard {
             let why = format!("{series} is written by the producer {owner}");
             return Ok(Some(Refused { why, series: others.into_iter().map(|(series, _)| series).collect() }));
         }
+        let mut state = self.state();
+        // Rows of the producer before this one may still be on their way.
+        state.handed_over = state.next - 1;
         let mut ledger = self.ledger();
         if ledger.forgotten == forgotten {
             for (id, _) in new {
@@ -798,7 +868,7 @@ impl Shard {
     fn wanted(&self, selection: &Selection) -> Wanted {
         let bounds = Selection { values: BTreeMap::new(), ..selection.clone() };
         if selection.values.is_empty() {
-            return Wanted { ids: None, mask: Vec::new(), bounds };
+            return Wanted { ids: None, known: 0, bounds };
         }
         let (ledger, identity) = (self.ledger(), self.spec.identity());
         let values: Option<Vec<_>> = identity.iter().map(|name| selection.values.get(*name)).collect();
@@ -821,127 +891,70 @@ impl Shard {
             }
         };
         ids.sort_unstable();
-        let mut mask = vec![false; ledger.keys.len()];
-        ids.iter().for_each(|&id| mask[id as usize] = true);
-        Wanted { ids: Some(ids), mask, bounds }
+        Wanted { ids: Some(ids), known: ledger.keys.len(), bounds }
     }
 
-    /// The rows of a chunk that are wanted, in the order in which they came.
-    fn pick(&self, chunk: &Chunk, wanted: &Wanted) -> Result<Option<RecordBatch>> {
-        let Some(ids) = &wanted.ids else { return wanted.bounds.filter(&chunk.rows, &self.spec) };
-        if chunk.ids.len() < 64 || ids.len() * 16 > chunk.ids.len() {
-            return pick_all(chunk, &wanted.mask, &wanted.bounds, &self.spec);
-        }
-        if let ([one], None) = (ids.as_slice(), chunk.by_key.get())
-            && chunk.ids.len() <= 100_000
-        {
-            let own = chunk.ids.iter().enumerate().filter(|(_, id)| *id == one).map(|(row, _)| row as u32);
-            let own: Vec<u32> = own.collect();
-            return self.take(chunk, own, wanted);
-        }
-        let mut rows: Vec<u32> = ids.iter().flat_map(|&id| chunk.rows_of(id)).copied().collect();
-        if ids.len() > 1 {
-            rows.sort_unstable();
-        }
-        self.take(chunk, rows, wanted)
+    /// The series of these numbers.
+    fn names(&self, ids: &[u32]) -> HashMap<u32, SeriesKey> {
+        let ledger = self.ledger();
+        ids.iter().map(|&id| (id, ledger.keys.series(id).clone())).collect()
     }
 
-    fn take(&self, chunk: &Chunk, rows: Vec<u32>, wanted: &Wanted) -> Result<Option<RecordBatch>> {
-        if rows.is_empty() {
-            return Ok(None);
+    /// The rows of a part that are wanted, up to a batch, those of one series after another.
+    fn pick(&self, part: &Part, wanted: &Wanted, upto: u64) -> Result<Vec<RecordBatch>> {
+        let wish = Wish { upto: part.number(upto), from: wanted.bounds.from, until: wanted.bounds.until };
+        let all = wanted.ids.clone().unwrap_or_else(|| part.block.ids());
+        let names = self.names(&all);
+        let (mut found, mut start) = (Vec::new(), 0);
+        while start < all.len() {
+            let (mut end, mut rows) = (start, 0);
+            while end < all.len() && rows < ROWS_AT_ONCE {
+                rows += part.block.count(all[end]);
+                end += 1;
+            }
+            let rows = part.block.rows(&all[start..end], wish, false, &|id| names[&id].clone())?;
+            found.extend(Some(rows).filter(|rows| rows.num_rows() > 0));
+            start = end;
         }
-        let rows = take_record_batch(&chunk.rows, &UInt32Array::from(rows));
-        wanted.bounds.filter(&rows.map_err(|error| Error::invalid(error.to_string()))?, &self.spec)
+        Ok(found)
     }
 
     /// The rows in memory, whether they are published or not. With `last` only the newest one of each series. In a table with
     /// unique rows, only the newest copy of each.
     pub fn recent(&self, selection: &Selection, last: bool) -> Result<Vec<RecordBatch>> {
         let wanted = self.wanted(selection);
-        let chunks: Vec<Chunk> = {
+        let (parts, visible) = {
             let state = self.state();
-            let hot = state.hot.iter().flat_map(|hot| &hot.chunks);
-            hot.chain(&state.going).chain(&state.pending).filter(|chunk| !chunk.ids.is_empty()).cloned().collect()
+            let hot = state.hot.iter().map(|hot| &hot.part);
+            (hot.chain(&state.going).chain(&state.pending).cloned().collect::<Vec<Part>>(), state.visible)
+        };
+        let join = |found: &[RecordBatch]| {
+            concat_batches(&self.schema, found).map_err(|error| Error::invalid(error.to_string()))
         };
         if !last {
-            let found = chunks.iter().filter_map(|chunk| self.pick(chunk, &wanted).transpose());
-            let found = found.collect::<Result<Vec<RecordBatch>>>()?;
-            let Some(first) = found.first().filter(|_| self.spec.unique) else { return Ok(found) };
-            let all = concat_batches(&first.schema(), &found).map_err(|error| Error::invalid(error.to_string()))?;
+            let found = parts.iter().map(|part| self.pick(part, &wanted, visible)).collect::<Result<Vec<_>>>()?;
+            let found = found.concat();
+            if !self.spec.unique || found.is_empty() {
+                return Ok(found);
+            }
             let cell: Vec<&str> = self.spec.identity().into_iter().chain(self.spec.time.as_deref()).collect();
-            return Ok(vec![last_of(&all, &cell, None)?]);
+            return Ok(vec![last_of(&join(&found)?, &cell, None)?]);
         }
         let time = self.spec.time.as_deref().ok_or_else(|| Error::invalid("the table has no time"))?;
-        if wanted.bounds == Selection::default()
-            && let Some(found) = self.newest(&chunks, &wanted)?
-        {
-            return Ok(found);
+        let mut found = Vec::new();
+        for part in &parts {
+            let ids = wanted.ids.clone().unwrap_or_else(|| part.block.ids());
+            let names = self.names(&ids);
+            let bounds = &wanted.bounds;
+            let wish = Wish { upto: part.number(visible), from: bounds.from, until: bounds.until };
+            let rows = part.block.last(&ids, wish, &|id| names[&id].clone())?;
+            found.extend(Some(rows).filter(|rows| rows.num_rows() > 0));
         }
-        let mut newest = HashMap::<u32, (i64, usize, usize)>::new();
-        // The newest chunks first, because they mostly have the newest rows, and then few rows change anything.
-        for (at, chunk) in chunks.iter().enumerate().rev() {
-            let times = time_values(&chunk.rows, time)?;
-            let mut look = |id: u32, row: usize| {
-                let inside = wanted.bounds.from.is_none_or(|from| times[row] >= from)
-                    && wanted.bounds.until.is_none_or(|until| times[row] < until);
-                if inside {
-                    let held = newest.entry(id).or_insert((times[row], at, row));
-                    // Of one time the last that came.
-                    if (times[row], at, row) > *held {
-                        *held = (times[row], at, row);
-                    }
-                }
-            };
-            match &wanted.ids {
-                Some(ids) if ids.len() * 16 <= chunk.ids.len() => {
-                    ids.iter().for_each(|&id| chunk.rows_of(id).iter().for_each(|&row| look(id, row as usize)));
-                }
-                ids => {
-                    for (row, &id) in chunk.ids.iter().enumerate() {
-                        if ids.is_none() || wanted.mask.get(id as usize).copied().unwrap_or(false) {
-                            look(id, row);
-                        }
-                    }
-                }
-            }
+        match &found[..] {
+            [] | [_] => Ok(found),
+            // Of one time the last that came.
+            _ => Ok(vec![last_of(&join(&found)?, &self.spec.identity(), Some(time))?]),
         }
-        if newest.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut places: Vec<(usize, usize)> = newest.into_values().map(|(_, chunk, row)| (chunk, row)).collect();
-        places.sort_unstable();
-        let batches: Vec<&RecordBatch> = chunks.iter().map(|chunk| &chunk.rows).collect();
-        let rows = interleave_record_batch(&batches, &places);
-        Ok(vec![rows.map_err(|error| Error::invalid(error.to_string()))?])
-    }
-
-    /// The newest row of each series as the ledger knows it, or `None` if one of them has left memory.
-    fn newest(&self, chunks: &[Chunk], wanted: &Wanted) -> Result<Option<Vec<RecordBatch>>> {
-        let held: Vec<(i64, u64, u32)> = {
-            let ledger = self.ledger();
-            match &wanted.ids {
-                Some(ids) => ids.iter().map(|&id| ledger.newest[id as usize]).collect(),
-                None => ledger.newest.clone(),
-            }
-        };
-        let mut used: Vec<&RecordBatch> = Vec::new();
-        let mut slots: Vec<Option<usize>> = vec![None; chunks.len()];
-        let mut places = Vec::with_capacity(held.len());
-        for (_, seq, row) in held.into_iter().filter(|held| held.1 > 0) {
-            // The numbers of chunks go up, and one that was put together has the last of its parts.
-            let at = chunks.partition_point(|chunk| chunk.seq < seq);
-            let Some(place) = chunks.get(at).and_then(|chunk| chunk.place(seq, row)) else { return Ok(None) };
-            let slot = *slots[at].get_or_insert_with(|| {
-                used.push(&chunks[at].rows);
-                used.len() - 1
-            });
-            places.push((slot, place));
-        }
-        if places.is_empty() {
-            return Ok(Some(Vec::new()));
-        }
-        let rows = interleave_record_batch(&used, &places);
-        Ok(Some(vec![rows.map_err(|error| Error::invalid(error.to_string()))?]))
     }
 
     /// Published rows leave memory first. If all others are too many, whoever brings more waits for them to
@@ -952,7 +965,7 @@ impl Shard {
             self.memory.cool(limit);
             let own = {
                 let state = self.state();
-                !state.pending.is_empty() || !state.going.is_empty()
+                !state.pending.is_empty() || state.going.is_some()
             };
             if self.memory.used() <= limit || !own {
                 break;
@@ -966,7 +979,7 @@ impl Shard {
     fn drop_oldest(&self) -> bool {
         let hot = self.state().hot.pop_front();
         if let Some(hot) = &hot {
-            self.memory.used.fetch_sub(hot.chunks.iter().map(|chunk| chunk.bytes).sum(), Relaxed);
+            self.memory.used.fetch_sub(hot.part.bytes, Relaxed);
         }
         hot.is_some()
     }
@@ -975,17 +988,17 @@ impl Shard {
 
     /// The bytes that wait to be published.
     pub fn unpublished(&self) -> usize {
-        self.state().pending.iter().map(|chunk| chunk.bytes).sum()
+        self.state().pending.iter().map(|part| part.bytes).sum()
     }
 
     /// Whether it is time to publish.
     pub fn is_due(&self) -> bool {
         let bytes = self.unpublished();
         let state = self.state();
-        !state.going.is_empty()
+        state.going.is_some()
             || (state.log_down.is_some() && bytes > 0)
             || bytes >= self.limits.flush_bytes
-            || state.pending_since.is_some_and(|since| since.elapsed() >= self.limits.flush_every)
+            || state.pending.front().is_some_and(|part| part.since.elapsed() >= self.limits.flush_every)
     }
 
     /// Publish everything that was accepted before this call.
@@ -1008,25 +1021,51 @@ impl Shard {
         Ok(())
     }
 
-    /// Write the rows of the segment that is on its way. Returns its files, and the rows as one batch.
-    async fn rows_of_segment(&self, last: u64) -> Result<(Vec<FileRef>, Option<Chunk>)> {
-        let going = self.state().going.clone();
-        let Some(first) = going.first() else { return Ok((Vec::new(), None)) };
-        let rows = concat_batches(&first.rows.schema(), going.iter().map(|chunk| &chunk.rows));
-        let rows = rows.map_err(|error| Error::invalid(error.to_string()))?;
-        let ids: Arc<Vec<u32>> = Arc::new(going.iter().flat_map(|chunk| chunk.ids.iter().copied()).collect());
-        let mut start = 0;
-        let part = |chunk: &Chunk| {
-            let part = (chunk.seq, start);
-            start += chunk.ids.len() as u32;
-            part
+    /// Write the rows of the segment that is on its way.
+    async fn rows_of_segment(&self) -> Result<Vec<FileRef>> {
+        let Some(part) = self.state().going.clone() else { return Ok(Vec::new()) };
+        let block = part.block.clone();
+        let settled = block.clone();
+        cpu(move || {
+            settled.settle();
+            Ok(())
+        })
+        .await?;
+        let mut ids = block.ids();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let names = Arc::new(self.names(&ids));
+        ids.sort_unstable_by(|one, other| names[one].cmp(&names[other]));
+        // Rows of one series and hour are in one partition, so one row of them says which.
+        let hour = self.spec.units_per_day(self.opened.metadata().current_schema()).map_or(i64::MAX, |day| day / 24);
+        let stretches: Vec<Stretch> = ids.iter().flat_map(|&id| block.stretches(id, hour.max(1))).collect();
+        let firsts: Vec<Stretch> =
+            stretches.iter().map(|own| Stretch { id: own.id, rows: own.rows.start..own.rows.start + 1 }).collect();
+        let firsts = block.take(&firsts, &|id| names[&id].clone())?;
+        let Some(partitions) = self.table.partitions(&firsts).await? else {
+            // These have to be compared with each other.
+            let rows = block.take(&stretches, &|id| names[&id].clone())?;
+            return self.table.prepare(&rows, true).await;
         };
-        let parts = going.iter().map(part).collect();
-        let files = self.table.prepare(&rows, true).await?;
-        let own = ids.clone();
-        let by_key = cpu(move || Ok(ByKey::new(&own))).await?;
-        let whole = Chunk { by_key: Arc::new(by_key.into()), parts: Arc::new(parts), ..Chunk::new(last, rows, ids) };
-        Ok((files, Some(whole)))
+        let mut divided = BTreeMap::<u32, Vec<Stretch>>::new();
+        for (partition, own) in partitions.into_iter().zip(stretches) {
+            divided.entry(partition).or_default().push(own);
+        }
+        let mut files = Vec::new();
+        for own in divided.into_values() {
+            let groups = cut(own, GROUP_ROWS).into_iter().map(|group| {
+                let (block, names) = (block.clone(), names.clone());
+                let rows = group.iter().map(|own| own.rows.len()).sum();
+                let pieces = cut(group, PIECE_ROWS).into_iter();
+                RowGroup {
+                    rows,
+                    batches: Box::new(pieces.map(move |piece| block.take(&piece, &|id| names[&id].clone()))),
+                }
+            });
+            files.extend(self.table.prepare_in_order(groups.collect()).await?);
+        }
+        Ok(files)
     }
 
     /// Publish what is there, but not much more than a segment at a time, so that nobody waits long for room.
@@ -1049,45 +1088,24 @@ impl Shard {
             if state.pending.is_empty() && !seal {
                 return Ok(());
             }
-            require!(state.going.is_empty(), "one segment at a time");
-            let mut bytes = 0;
-            let fits = |chunk: &&Chunk| {
-                let fits = seal || bytes < 2 * self.limits.flush_bytes;
-                bytes += chunk.bytes;
-                fits
-            };
-            let count = if state.boards.is_empty() {
-                state.pending.iter().take_while(fits).count()
-            } else if let Some(end) = state.ends.pop_front() {
-                state.pending.iter().take_while(|chunk| chunk.seq <= end).count()
-            } else {
-                if let Some(last) = state.pending.last().map(|chunk| chunk.seq) {
-                    state.since_end = 0;
-                    state.steps.push_back(Step::Cut(last));
-                    self.steps.notify_one();
-                }
-                state.pending.len()
-            };
-            let rest = state.pending.split_off(count);
-            state.going = std::mem::replace(&mut state.pending, rest);
-            let (last, producers) = if state.pending.is_empty() {
-                state.pending_since = None;
-                state.positions.clear();
-                (state.next - 1, state.received.clone())
-            } else {
-                let last = state.going.last().map_or(state.durable_last, |chunk| chunk.seq);
-                let mut producers = state.durable.clone();
-                while let Some((_, producer, position)) = state.positions.pop_front_if(|(seq, ..)| *seq <= last) {
-                    producers.insert(producer, position);
-                }
-                (last, producers)
-            };
+            require!(state.going.is_none(), "one segment at a time");
+            if state.pending.len() == 1 {
+                self.close(&mut state);
+            }
+            state.going = state.pending.pop_front();
+            let last = state.going.as_ref().map_or(state.next - 1, |part| part.last);
+            let mut producers = state.durable.clone();
+            while let Some((_, producer, position)) = state.positions.pop_front_if(|(seq, ..)| *seq <= last) {
+                producers.insert(producer, position);
+            }
+            if last == state.next - 1 {
+                producers = state.received.clone();
+            }
             // Not the newest one: the bars of these rows have this one, too.
-            let map = state.going.last().map_or(0, |chunk| chunk.map);
-            let boards = if state.going.is_empty() { Vec::new() } else { state.boards.clone() };
+            let map = state.going.as_ref().map_or(0, |part| part.map);
+            let boards = if state.going.is_none() { Vec::new() } else { state.boards.clone() };
             publisher.prepared = Some(Prepared {
                 since: Instant::now(),
-                whole: None,
                 files: None,
                 first: state.durable_last + 1,
                 last,
@@ -1096,18 +1114,24 @@ impl Shard {
                 boards,
                 bars: None,
             });
-            if let Some(wal) = &self.wal {
-                wal.turn(state.next - 1);
-            }
         }
         let Some(prepared) = &mut publisher.prepared else { return Ok(()) };
         // Side by side, because whoever waits for a release waits for both.
         let (first, last) = (prepared.first, prepared.last);
+        // Some of its rows may still be on their way to their places.
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.state().visible >= last {
+                break;
+            }
+            changed.await;
+        }
         loop {
             let rows = async {
                 if prepared.files.is_none() {
-                    let (files, whole) = self.rows_of_segment(last).await?;
-                    (prepared.files, prepared.whole) = (Some(files), whole);
+                    prepared.files = Some(self.rows_of_segment().await?);
                 }
                 Ok::<_, Error>(())
             };
@@ -1123,7 +1147,7 @@ impl Shard {
                 break;
             }
             // Nothing names these files yet, so whoever cleans the table may be about to delete them. The rows are still here.
-            (prepared.files, prepared.whole, prepared.bars) = (None, None, None);
+            (prepared.files, prepared.bars) = (None, None);
             prepared.since = Instant::now();
         }
 
@@ -1186,12 +1210,10 @@ impl Shard {
             } else {
                 state.audience.wake_durable();
             }
-            let old: usize = std::mem::take(&mut state.going).iter().map(|chunk| chunk.bytes).sum();
-            self.memory.used.fetch_sub(old, Relaxed);
-            if let Some(whole) = prepared.whole.take() {
-                self.memory.used.fetch_add(whole.bytes, Relaxed);
+            // It stays in memory as it is.
+            if let Some(part) = state.going.take() {
                 let turn = self.memory.turn.fetch_add(1, Relaxed);
-                state.hot.push_back(Hot { turn, last: prepared.last, chunks: vec![whole] });
+                state.hot.push_back(Hot { turn, part });
             }
         }
         prepared.boards.iter().for_each(|board| board.published(prepared.last));
@@ -1243,38 +1265,48 @@ impl Shard {
     /// What this node has of some rows. With a `watch`, everything that comes later goes to that queue,
     /// without a gap. The spans must be of this node: else its answer would miss rows.
     pub fn tail(&self, spans: &[Span], selection: &Selection, watch: Option<(u64, bool)>) -> Result<ShardTail> {
+        self.tail_upto(spans, selection, watch, u64::MAX)
+    }
+
+    /// The same, but of the rows in memory only those up to a batch.
+    fn tail_upto(
+        &self,
+        spans: &[Span],
+        selection: &Selection,
+        watch: Option<(u64, bool)>,
+        upto: u64,
+    ) -> Result<ShardTail> {
         let wanted = self.wanted(selection);
-        let (files, rows, durable, last, gone, map) = {
+        let (files, parts, durable, last, gone) = {
             let mut state = self.state();
             if state.ended {
                 return Err(self.ended());
             }
             self.check_owned(&state, spans)?;
             if let Some((token, durable)) = watch {
-                let State { audience, going, pending, .. } = &mut *state;
-                let (ids, known) = (wanted.ids.as_deref().unwrap_or_default(), wanted.mask.len());
+                let State { audience, going, pending, visible, .. } = &mut *state;
+                let (ids, known) = (wanted.ids.as_deref().unwrap_or_default(), wanted.known);
                 let identity = self.spec.identity();
                 let is_new = audience.add(token, durable, selection, (ids, known), &self.ledger(), &identity);
                 // These are not in the answer of a durable subscriber yet.
-                for chunk in going.iter().chain(&*pending).filter(|_| is_new && durable) {
-                    if let Some(rows) = self.pick(chunk, &wanted)? {
+                for part in going.iter().chain(&*pending).filter(|_| is_new && durable) {
+                    for rows in self.pick(part, &wanted, *visible)? {
                         let bytes = size_of(&rows);
-                        audience.put(token, chunk.seq, rows, bytes, &self.memory);
+                        audience.put(token, part.last.min(*visible), rows, bytes, &self.memory);
                     }
                 }
             }
             let mut files = Vec::new();
-            let mut rows: Vec<Chunk> = Vec::new();
+            let mut parts: Vec<Part> = Vec::new();
             // A reader loads the table after this answer, so it finds there what this node knows to be there. A
             // subscriber catches up from the segments themselves.
             let known = if watch.is_some() { 0 } else { state.promoted };
             // A read of everything takes what is published from the store, and only the rest costs this node something. For
             // some series the rows are few, and quicker from here.
             let whole = selection.values.is_empty();
-            let map = state.map.as_ref().map_or(0, |map| map.version);
             for segment in state.segments.iter().filter(|segment| segment.last > known) {
-                match state.hot.iter().find(|hot| !whole && hot.last == segment.last) {
-                    Some(hot) => rows.extend(hot.chunks.iter().cloned()),
+                match state.hot.iter().find(|hot| !whole && hot.part.last == segment.last) {
+                    Some(hot) => parts.push(hot.part.clone()),
                     None => files.push(Piece {
                         writer: self.writer.clone(),
                         last: segment.last,
@@ -1283,14 +1315,15 @@ impl Shard {
                     }),
                 }
             }
-            rows.extend(state.going.iter().chain(&state.pending).cloned());
-            (files, rows, state.durable_last, state.next - 1, state.gone, map)
+            parts.extend(state.going.iter().chain(&state.pending).cloned());
+            (files, parts, state.durable_last, state.visible, state.gone)
         };
         let mut pieces = files;
-        let age = Age { map, life: self.instance };
-        for chunk in rows {
-            if let Some(rows) = self.pick(&chunk, &wanted)? {
-                pieces.push(Piece { writer: self.writer.clone(), last: chunk.seq, age, data: Data::Rows(rows) });
+        for part in parts {
+            let age = Age { map: part.map, life: self.instance };
+            for rows in self.pick(&part, &wanted, last.min(upto))? {
+                let last = part.last.min(last);
+                pieces.push(Piece { writer: self.writer.clone(), last, age, data: Data::Rows(rows) });
             }
         }
         Ok(ShardTail {
@@ -1318,7 +1351,7 @@ impl Shard {
             woken.as_mut().enable();
             let (upto, ended, found) = {
                 let mut state = self.state();
-                let upto = if state.audience.is_durable(token) { state.durable_last } else { state.next - 1 };
+                let upto = if state.audience.is_durable(token) { state.durable_last } else { state.visible };
                 (upto, state.ended, state.audience.waiting(token, after, upto))
             };
             let Some(Waiting { lost, not_before, picks }) = found else { return Ok(gone()) };
@@ -1392,8 +1425,8 @@ impl Shard {
         let state = self.state();
         TableState {
             table: self.table.name().into(),
-            pending_bytes: state.pending.iter().chain(&state.going).map(|chunk| chunk.bytes).sum(),
-            pending_ms: state.pending_since.map_or(0, |since| since.elapsed().as_millis() as u64),
+            pending_bytes: state.pending.iter().chain(&state.going).map(|part| part.bytes).sum(),
+            pending_ms: state.pending.front().map_or(0, |part| part.since.elapsed().as_millis() as u64),
             last: state.next - 1,
             durable: state.durable_last,
             watches: state.audience.len(),
@@ -1429,6 +1462,7 @@ impl Shard {
             let mut state = self.state();
             if let Some(found) = &manifest {
                 state.next = found.body.last + 1;
+                state.visible = found.body.last;
                 state.durable_last = found.body.last;
                 state.segments = found.body.segments.clone();
                 state.gone = found.body.gone;
@@ -1444,12 +1478,14 @@ impl Shard {
                 let rows = conform_to(&self.schema, &record.rows)?;
                 let ids = self.ledger().number(&rows)?.ids;
                 let map = state.map.as_ref().map_or(0, |map| map.version);
-                let chunk = Chunk { map, ..Chunk::new(state.next, rows, Arc::new(ids)) };
-                self.memory.used.fetch_add(chunk.bytes, Relaxed);
+                let ready = self.shape.prepare(&rows)?;
+                let seq = state.next;
+                let (block, number) = self.place(&mut state, seq, map, ready.bytes);
+                block.append(number, &ready, &ids);
+                state.visible = seq;
                 state.next += 1;
                 state.received.insert(record.producer.clone(), record.position);
-                state.positions.push_back((chunk.seq, record.producer, record.position));
-                state.pending.push(chunk);
+                state.positions.push_back((seq, record.producer, record.position));
             }
         }
         self.publisher.lock().await.manifest = manifest;
@@ -1465,9 +1501,9 @@ impl Shard {
 impl Drop for Shard {
     fn drop(&mut self) {
         let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
-        let hot = state.hot.iter().flat_map(|hot| &hot.chunks);
+        let hot = state.hot.iter().map(|hot| &hot.part);
         let all = state.pending.iter().chain(&state.going).chain(hot);
-        self.memory.used.fetch_sub(all.map(|chunk| chunk.bytes).sum(), Relaxed);
+        self.memory.used.fetch_sub(all.map(|part| part.bytes).sum(), Relaxed);
     }
 }
 
@@ -1488,19 +1524,22 @@ fn progress(state: &State, producer: &str, epoch: u64) -> Progress {
     Progress { received: received.seq, durable: of(&state.durable).seq, void: received.void, voids: received.voids }
 }
 
-/// The rows of the series in a mask, or of all if it is empty and the selection names none. A look at each row.
-fn pick_all(chunk: &Chunk, mask: &[bool], selection: &Selection, spec: &TableSpec) -> Result<Option<RecordBatch>> {
-    let bounds = Selection { values: BTreeMap::new(), ..selection.clone() };
-    if mask.is_empty() && selection.values.is_empty() {
-        return bounds.filter(&chunk.rows, spec);
+/// Some rows in parts of about so many, in their order.
+fn cut(rows: Vec<Stretch>, most: usize) -> Vec<Vec<Stretch>> {
+    let (mut parts, mut held) = (vec![Vec::new()], 0);
+    for Stretch { id, mut rows } in rows {
+        while !rows.is_empty() {
+            if held == most {
+                parts.push(Vec::new());
+                held = 0;
+            }
+            let end = rows.end.min(rows.start + most - held);
+            held += end - rows.start;
+            if let Some(part) = parts.last_mut() {
+                part.push(Stretch { id, rows: rows.start..end });
+            }
+            rows.start = end;
+        }
     }
-    let keep: Vec<bool> = chunk.ids.iter().map(|&id| mask.get(id as usize).copied().unwrap_or(false)).collect();
-    if !keep.contains(&true) {
-        return Ok(None);
-    }
-    if !keep.contains(&false) {
-        return bounds.filter(&chunk.rows, spec);
-    }
-    let rows = filter_record_batch(&chunk.rows, &keep.into());
-    bounds.filter(&rows.map_err(|error| Error::invalid(error.to_string()))?, spec)
+    parts
 }
