@@ -175,7 +175,7 @@ print(lake.sql("""${stmt}""").to_pylist())`;
   function relatedCalls() {
     const calls = {
       "guide-3": ["connect Lake.serve Node.stop", "Lake::open Lake::serve Running::stop"],
-      "guide-4": ["Lake.create_table Lake.describe month", "Lake::create_table TableSpec"],
+      "guide-4": ["Lake.create_table Lake.table Table Lake.describe month", "Lake::create_table Lake::table TableSpec"],
       "guide-5": ["Lake.write Lake.stage Lake.publish", "Table::write Table::stage Table::publish"],
       parallel: ["Lake.stage Lake.publish Lake.pin", "Table::stage Table::publish Client::pin"],
       "guide-6": [

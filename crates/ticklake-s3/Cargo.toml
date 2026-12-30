@@ -19,3 +19,4 @@ async-trait.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 object_store.workspace = true
+tokio.workspace = true

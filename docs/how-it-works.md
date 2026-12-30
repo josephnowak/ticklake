@@ -179,7 +179,8 @@ the whole identity, so a cluster is one range. Nodes own ranges.
 can be seen, so a reader that knows only the key finds its cluster there. The list is never shortened. A bulk write reads only the part
 of the list that can have its series, such as that of one index, so other keys do not slow it down. A node knows the whole list, and reads
 only the files that are new. The small files of the list are
-joined when there are 32.
+joined when there are 32. **Each live batch with a new key waits for a commit to the list**, so a thousand new keys in one batch cost
+as much as one, and a thousand batches with one new key each cost a thousand times that.
 
 **Partitions** are Iceberg's: `partition_by` takes any columns as they are (`identity`), or their `bucket`, `truncate`, `year`,
 `month`, `day` or `hour`. By default the day of `time`. Partitions have no manifests of their own: each commit writes one manifest
@@ -250,7 +251,10 @@ commit was faster, it starts again on that one: up to 100 times, waiting 5 to 25
 
 * **Once.** Each change has an id in its snapshot. If the answer to a commit is lost, the retry finds its id and does nothing.
 * **Watermarks.** Each snapshot says how far it has the rows of every life of every node. They never go back. Those of a life go
-  a day after its manifest (section 21), or each start of a node would make every snapshot larger.
+  a day after its manifest (section 21), or each start of a node would make every snapshot larger. Other engines do not write
+  them, so those of the last commit of ours count. The property `ticklake.live` says which one that is, and it does not expire
+  before the next one. If another engine removes that snapshot, reads and commits fail with an error: nobody could say which live
+  rows the table has.
 * **Terms.** Commits of the scheduler carry its term. One that was replaced and wakes up is refused.
 * **Replace** removes the partitions that the new files are in. If somebody writes to them meanwhile, the replace fails and
   changes nothing, so a new file is never dropped: call it again. It is refused while files of an older kind of partition may
@@ -309,16 +313,28 @@ the producer does, waits for room, waits up to a second for the batches before i
 also gives the rows to subscribers. With its log, it answers once the rows are on its disk, with one sync for all
 batches that wait.
 
+**Rows by series.** The rows of each series are by themselves in memory, one after another as they come, so mostly in the order of time.
+A read of a series copies only its rows, and a segment is written series by series, without a sort. Several batches are copied at
+once: each waits for the table only to get its number. A series has a lock of its own, and one producer, so only a reader or a
+segment can be in the way. A row says in which batch it came. A batch can be read once all its rows are there, and all batches before it.
+[What was measured](../benchmarks/rust-memory/RESULTS.md).
+
+**While one part is written, the next one fills.** At 256 MB the rows of a table are closed, and new ones go to another part. Writers
+wait for the store only if the memory of the node is full before that.
+
 **Memory.** One limit for all tables of a node (1 GB by default). Published rows stay, because they make reads fast, and leave
 when room is needed: the oldest of any table first. If only unpublished rows are left, whoever writes waits until one file is
 published. **Accepted rows are never dropped.** The limit counts rows. Parsing, encoding and answers need more on top, so leave
-the machine some room.
+the machine some room. A segment is encoded in pieces of 64,000 rows, so there is no second copy of its
+rows, only the compressed files. There are about four, sent at the same time: one of up to 32 MB in one request, a larger one in parts while
+it is made. The exceptions are tables with `unique` rows, those sorted by time first, and those divided by another column than the key and
+the time: their segments are put together in memory before they are written.
 
 **The log** is on by default, on the disk of the node, in a directory for each lake and name of a node. A node that restarts
 publishes what its log has. If somebody took over meanwhile (after about 6 s), the log is thrown away, because the producers have
 sent those rows elsewhere. That also holds for a disk that comes back months later, when the manifest of that life is long
 deleted. It limits what a node can take to what its disk can write: 3.2 M rows/s
-[on one disk](../benchmarks/rust-questdb/RESULTS.md). What follows a damaged record is not used: a
+[on one disk](../benchmarks/rust-questdb/HISTORY.md). What follows a damaged record is not used: a
 producer is told how far the node got, and would never send what is missing in between. An incomplete last write is normal after a
 crash, because nobody was told of it. If more can be damaged, the log is kept as `damaged-…`, and the node says so.
 
@@ -327,7 +343,7 @@ those rows because they are on the store, and then tries the disk again. Until i
 
 | Setting | Default |
 |---|---|
-| publish after | 30 s, or 64 MB |
+| publish after | 30 s, or 256 MB |
 | memory for rows | 1 GB |
 | a subscriber may lag | 64 MB |
 
@@ -393,7 +409,7 @@ sequenceDiagram
 A Ticklake reader can see a received row before it is durable. [Producer acknowledgements](#10-producers)
 and the [failure table](#22-what-happens-when) describe what happens if a machine stops at each step.
 
-1. **Publish**, every 30 s or 64 MB of a table, by each node: its new rows become sorted Parquet files (lz4, because they will be joined
+1. **Publish**, every 30 s or 256 MB of a table, by each node: its new rows become sorted Parquet files (lz4, because they will be joined
    soon), and its manifest names them. **Now they are durable**, and every Ticklake reader sees them as files.
 2. **Promote**, every 10 minutes, by the scheduler: one commit adds the files of all nodes to the Iceberg table. Nothing is copied. **Now
    any engine sees them.**
@@ -591,8 +607,13 @@ Level 2 has the size at each price, and level 3 every order.
 
 A book at a time is the last snapshot before it, and the changes since. The scheduler makes snapshots every hour, 5 minutes behind
 the present. **A change that is later than those 5 minutes is missing from later books until `rebuild_book`.** Changes with the
-same number of the feed count once. Changes of orders that the book does not know are counted in `unknown`: there is a gap in
-the feed.
+same time and number are one event, such as a message with several levels: a `clear` among them comes first, and equal rows count
+once. An event has at most one row for each price or order, because nothing says which of two comes first. The numbers may start again, such as every day, as long as time goes on.
+
+A change that cannot be applied is counted in `unknown`, and the book goes on without it: an order that the book does not have,
+or a row without its price. It means a gap in the feed. Snapshots keep the count, and a `clear` sets it back to 0. **A gap
+in a book of level 2 cannot be seen**, because every level stands for itself. Snapshot tables of 0.1.0 have no column for the count,
+so there it starts again with each snapshot. A key without any changes is `NotFound`, and not an empty book.
 
 ## 18. Finance functions
 
@@ -633,6 +654,11 @@ everybody, and somebody must be admin: the nodes are. Nodes learn changes within
 store itself: use the policies of the bucket for that.
 
 The gateway and the SQL server need a token as soon as they listen beyond this machine.
+
+**Versions.** A client begins with the version of the messages that it speaks, and with the oldest one that it still can. A node
+that cannot work with it says so, instead of failing on a message that it does not understand. 0.1.0 says nothing, and is let
+in. Manifests of nodes may have fields that a later version adds. Other documents on the store are strict still: a new field there needs
+all nodes to be updated first.
 
 ## 21. Maintenance
 
@@ -683,7 +709,7 @@ is missing or doubled. Damaged disks, several bulk loads and other engines have 
 
 | What | Value | Can be changed |
 |---|---|---|
-| Publish a segment | 30 s or 64 MB | `flush_every`, `--publish-every`; the size only in Rust |
+| Publish a segment | 30 s or 256 MB | `flush_every`, `--publish-every`; the size only in Rust |
 | Memory of a node | 1 GB | `memory_bytes` |
 | Promote, maintain | 10 min, 1 hour | `promote_every`, `maintain_every`, `--promote-every`, `--maintain-every`. `promote` and `maintain` do it now |
 | The log of a node | on | `log`, `--log`, `--no-log` |
@@ -712,22 +738,27 @@ each data file. CI runs the same 100 for each change, the workflow `nightly` 100
 notices, were all found. Joins, matrices and loads are compared with simple definitions on random data. DuckDB and pyiceberg read
 the files. The code of the Python guide runs as a test.
 
-**Speed.** All on machines with 8 vCPU, on 2026-12-26, with synthetic ticks of five columns, without a log on disk, and with files
-every second. The defaults of today were not measured. Details, and what was not measured:
+**Speed.** With synthetic ticks of five columns. History and single reads were measured on 2026-12-26 on machines with 8 vCPU.
+Details, and what was not measured:
 [rust-questdb](../benchmarks/rust-questdb/RESULTS.md), [rust-matrix](../benchmarks/rust-matrix/RESULTS.md).
 
 | | Ticklake | QuestDB 10.4 |
 |---|---:|---:|
 | Load 300 M rows in the order of time, S3 | 12.8 M rows/s | 6.1 (local disk) |
 | Load in no order | 9.2 M rows/s | 0.7 (100 M rows) |
-| Live, one producer, a burst | 9 to 10 M rows/s | 9 to 12 |
-| Live, four producers, a burst | 24 to 25 M rows/s | 5 to 7 readable |
-| Live, four producers, for 30 s | 8.1 M rows/s | 4.6 readable |
-| From a producer to a subscriber, 1 M rows/s, p50 | 2.2 ms | 3.3 ms |
 | Last row of a key, from the memory of a node, p50 (one machine) | 0.16 ms | 1.2 ms |
 | A key over an hour, from files, p50 (one machine) | **5.5 ms** | 2.5 ms |
 
-In the 30-second test with four producers, Ticklake made 8.1 million rows/s readable and published
-5.9 million rows/s to S3 Express. These rates describe different stages of the same run. The test did
-not establish a long-term throughput limit.
+Live rows were measured on 2026-12-30 on machines with 16 vCPU, with new values in each
+batch, segments of 256 MB as is the default, 8 GB for the node, and four producers:
+
+| | Ticklake | QuestDB 10.4 |
+|---|---:|---:|
+| For 40 s, accepted | **17.9 M rows/s** | 11.9 |
+| For 40 s, readable | **17.9 M rows/s** | 8.9 |
+| For 40 s, on S3 | 13.9 M rows/s | - |
+| For 40 s, accepted once it is on a disk | **11.2 M rows/s** | 5.4 |
+| A burst of 4 s, accepted | 20 M rows/s | **46** |
+| A burst of 4 s, readable | **20 M rows/s** | 12 |
+| From a producer to a reader, 1 M rows/s, p50 | 3.0 ms | 2.7 ms |
 

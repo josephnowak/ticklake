@@ -23,7 +23,6 @@ use ticklake_core::{Error, Result, SeriesKey};
 use ticklake_iceberg::{foreign_commits, iceberg};
 use ticklake_table::{
     Age, Data, FileRef, LiveFold, Piece, Place, Selection, SeriesTable, TableSpec, Tail, newest_time, series_of,
-    times_of,
 };
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep, timeout};
@@ -175,12 +174,11 @@ impl Shard {
         if shard.boards.iter().any(|board| board.name == table.name()) {
             return Ok(());
         }
-        let from = shard.next - 1;
+        let from = shard.visible;
         // The store does not know of these rows, and they do not come through here.
         let mut newest = i64::MIN;
-        for chunk in shard.going.iter().chain(&shard.pending) {
-            let times = times_of(&chunk.rows, self.spec.time.as_deref().unwrap_or_default())?;
-            newest = newest.max(times.into_iter().max().unwrap_or(i64::MIN));
+        for part in shard.going.iter().chain(&shard.pending) {
+            newest = newest.max(part.block.newest_time().unwrap_or(i64::MIN));
         }
         let state = State {
             fold,
@@ -447,8 +445,7 @@ impl Shard {
             (state.fold.bars().every, state.fold.bars().columns(&self.spec))
         };
         // The memory first, then what others have published, and the table last: so nothing falls in between.
-        let mut tail = Tail { pieces: self.tail(&[], &Selection::default(), None)?.pieces };
-        tail.pieces.retain(|piece| matches!(piece.data, Data::Files(_)) || piece.last <= done);
+        let mut tail = Tail { pieces: self.tail_upto(&[], &Selection::default(), None, done)?.pieces };
         for found in Manifest::all(&self.store, self.table.name()).await? {
             let manifest = found.body;
             let writer: Arc<str> = manifest.writer().into();
@@ -485,7 +482,7 @@ impl Shard {
             let names: Vec<&str> = columns.iter().map(String::as_str).collect();
             let lookup = own.lookup(&self.spec, at.metadata().current_schema())?.select(&names);
             for rows in self.table.read_table(&at, &lookup, &tail).await? {
-                let ids = self.ledger().number(&rows)?.ids;
+                let ids = self.number(&rows)?.ids;
                 found.push((rows, ids));
             }
         }
@@ -521,7 +518,7 @@ impl Shard {
         let last = {
             let shard = self.state();
             self.check_owned(&shard, spans)?;
-            shard.next - 1
+            shard.visible
         };
         // A subscriber gets the rest when it comes.
         if let Some(board) = board.as_ref().filter(|_| watch.is_none()) {

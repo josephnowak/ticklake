@@ -12,7 +12,9 @@ use iceberg::table::Table;
 use iceberg::transaction::{ApplyTransactionAction, Transaction};
 use iceberg::{Catalog as _, TableIdent};
 use ticklake_core::{Error, SystemClock};
-use ticklake_iceberg::{Catalog, Change, Divide, NewTable, Remove, Retry, iceberg, term_of, watermarks};
+use ticklake_iceberg::{
+    Catalog, Change, Divide, NewTable, Remove, Retry, foreign_commits, iceberg, term_of, watermarks,
+};
 use ticklake_store::{Ids, MemoryStore};
 
 const TABLE: &str = "lake.quotes";
@@ -193,6 +195,51 @@ async fn small_manifests_are_joined() {
     let mut first: Vec<_> = after.into_values().map(Option::unwrap).collect();
     first.sort_unstable();
     assert!(first.is_sorted_by(|a, b| a + 7 <= *b), "two files share row ids");
+}
+
+/// A commit of another engine, which knows nothing of writers and terms.
+async fn theirs(catalog: &Catalog, path: &str) -> Table {
+    let table = catalog.load(TABLE).await.unwrap();
+    let transaction = Transaction::new(&table);
+    let action = transaction.fast_append().add_data_files([file(path, 4, &[1])]);
+    action.apply(transaction).unwrap().commit(catalog).await.unwrap()
+}
+
+#[tokio::test]
+async fn commits_of_other_engines_do_not_hide_the_watermarks() {
+    let catalog = lake().await;
+    let promote = |path, to| Change {
+        watermarks: [("w1".to_owned(), to)].into(),
+        term: Some(3),
+        ..append([file(path, 1, &[1])])
+    };
+    let wanted = |to: u64| BTreeMap::from([("w1".to_owned(), to)]);
+    catalog.commit(TABLE, &promote("p1", 5)).await.unwrap();
+    let mut table = theirs(&catalog, "x1").await;
+    assert_eq!((watermarks(&table), term_of(&table)), (Ok(wanted(5)), Ok(3)));
+    assert_eq!(foreign_commits(&table).unwrap(), [2]);
+    for path in ["x2", "x3"] {
+        table = theirs(&catalog, path).await;
+    }
+    assert_eq!((watermarks(&table), term_of(&table)), (Ok(wanted(5)), Ok(3)));
+    // Those of ours that are needed outlive the others that are as old.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(catalog.expire_snapshots(TABLE, std::time::Duration::from_millis(1)).await.unwrap(), 2);
+    assert_eq!(watermarks(&catalog.load(TABLE).await.unwrap()), Ok(wanted(5)));
+    catalog.commit(TABLE, &append([file("bulk", 1, &[1])])).await.unwrap();
+    catalog.commit(TABLE, &promote("p2", 6)).await.unwrap();
+    let table = catalog.load(TABLE).await.unwrap();
+    assert_eq!(watermarks(&table), Ok(wanted(6)));
+    assert_eq!(foreign_commits(&table).unwrap().last(), Some(&5), "the bulk write, and not the live rows after it");
+
+    // Another engine that removes the last one of ours: nobody can say what is in the table, so nothing is added.
+    let table = theirs(&catalog, "x4").await;
+    let current = table.metadata().current_snapshot_id();
+    let others = table.metadata().snapshots().map(|snapshot| snapshot.snapshot_id()).filter(|id| Some(*id) != current);
+    let others: Vec<i64> = others.collect();
+    catalog.alter(TABLE, |_, builder| Ok(Some(builder.remove_snapshots(&others)))).await.unwrap();
+    assert!(watermarks(&catalog.load(TABLE).await.unwrap()).is_err());
+    assert!(catalog.commit(TABLE, &promote("p3", 7)).await.is_err());
 }
 
 /// DataFusion and other users of `iceberg-rust` commit through the same versions.

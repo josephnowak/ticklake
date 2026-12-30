@@ -104,8 +104,10 @@ impl Replay {
     /// The next rows once they are due, or `None` at the end.
     pub async fn next(&mut self) -> Result<Option<RecordBatch>> {
         while self.at >= self.times.len() {
-            let Some(chunk) = self.waiting.pop_front() else { return Ok(None) };
+            let Some(chunk) = self.waiting.front().cloned() else { return Ok(None) };
             self.load(&chunk).await?;
+            // Only now: after an error the next call tries the same files again.
+            self.waiting.pop_front();
         }
         let next = self.times[self.at];
         let mut end = self.times.len().min(self.at + self.batch_rows);

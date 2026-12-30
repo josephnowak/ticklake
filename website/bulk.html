@@ -124,12 +124,12 @@
 <em>import</em> ticklake
 
 store = "s3://bucket/lake"
-table = "market.volatility"
+name = "market.volatility"
 
 <em>def</em> stage_day(path):
-    lake = ticklake.connect(store)
+    volatility = ticklake.connect(store).table(name)
     rows = ds.dataset(path, format="parquet")
-    return lake.stage(table, rows)
+    return volatility.stage(rows)
 
 paths = [
     "s3://vendor/volatility/2026-01-05/",
@@ -139,8 +139,8 @@ paths = [
 groups = list(executor.map(stage_day, paths))
 files = [f for group in groups for f in group]
 
-lake = ticklake.connect(store)
-lake.publish(table, files, id="jan-05-07-v1")</code></pre>
+volatility = ticklake.connect(store).table(name)
+volatility.publish(files, id="jan-05-07-v1")</code></pre>
           </div>
           <p>
             If a task fails, gathering the results raises an error before publication. Verify source

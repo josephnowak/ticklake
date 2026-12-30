@@ -21,6 +21,31 @@ pub(crate) struct Hello {
     pub(crate) secret: String,
     #[serde(default)]
     pub(crate) identity: Option<Identity>,
+    /// The newest version of these messages that the client knows, and the oldest one that it still speaks. 0.1.0 says nothing.
+    #[serde(default)]
+    pub(crate) version: u32,
+    #[serde(default)]
+    pub(crate) oldest: u32,
+}
+
+/// Raise `VERSION` with each change of a message that the last version does not understand, and `OLDEST` when this one stops to
+/// understand an old version.
+const VERSION: u32 = 1;
+const OLDEST: u32 = 0;
+
+impl Hello {
+    pub(crate) fn new(secret: &str, identity: Option<Identity>) -> Self {
+        Self { secret: secret.into(), identity, version: VERSION, oldest: OLDEST }
+    }
+
+    /// Why a node of this version cannot work with this client.
+    #[allow(clippy::absurd_extreme_comparisons)] // As long as `OLDEST` is 0.
+    pub(crate) fn refusal(&self) -> Option<String> {
+        if self.version < OLDEST {
+            return Some("this program is too old for the nodes of the lake: update its ticklake".into());
+        }
+        (self.oldest > VERSION).then(|| "the nodes of the lake are too old for this program: update them first".into())
+    }
 }
 
 #[derive(Serialize, Deserialize)]

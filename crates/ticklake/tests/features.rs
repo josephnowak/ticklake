@@ -143,12 +143,27 @@ async fn a_book_is_the_same_with_and_without_snapshots() {
     rows.push((1, at, late, "set", Some("B"), Some(50.0), Some(7.0)));
     feed.write(&deltas(&rows[3000..])).await.unwrap();
     rows.sort_by_key(|row| (row.1, row.2));
-    assert_ne!(plain(books(1).await), by_hand(1, &rows));
+    let is_seen = async || {
+        let lookup = Lookup::default().with("symbol", [Datum::long(1)]);
+        let books = client.books_at("market.book", &lookup, &[now]).await.unwrap();
+        books[0].side(Side::Bid).iter().any(|level| (level.price, level.size) == (50.0, 7.0))
+    };
+    assert!(!is_seen().await);
     client.rebuild_book("market.book", at).await.unwrap();
-    // Only this level is compared: the numbers of a feed go up with time, so what comes after a higher one is skipped.
-    let late = |level: &ticklake::finance::Level| (level.price, level.size) == (50.0, 7.0);
-    let seen: Vec<bool> = books(1).await.iter().map(|(bids, ..)| bids.iter().any(late)).collect();
-    assert_eq!(seen, times.iter().map(|time| *time >= at).collect::<Vec<_>>());
+    assert!(is_seen().await);
+    assert_eq!(plain(books(1).await), by_hand(1, &rows), "its number is higher than those after it");
+
+    // A row without a price stops nobody, and the snapshots know of it.
+    let bad = [(2, now - MINUTE * 11, 20_000, "set", Some("B"), None, Some(1.0))];
+    deltas_table.write(&deltas(&bad), Default::default()).await.unwrap();
+    client.rebuild_book("market.book", start).await.unwrap();
+    let of = |symbol: i64| Lookup::default().with("symbol", [Datum::long(symbol)]);
+    let unknown = async |symbol: i64| client.books_at("market.book", &of(symbol), &[now]).await.unwrap()[0].unknown;
+    assert_eq!((unknown(1).await, unknown(2).await), (0, 1));
+    let nobody = client.books_at("market.book", &of(99), &[now]).await;
+    assert!(matches!(nobody, Err(ticklake::core::Error::NotFound(_))), "{nobody:?}");
+    let before = client.books_at("market.book", &of(1), &[start - DAY]).await.unwrap();
+    assert!(before[0].is_empty(), "it has changes, but only later");
     node.node.stop().await.unwrap();
 }
 

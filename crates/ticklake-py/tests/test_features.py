@@ -414,6 +414,9 @@ def test_a_book(lake):
     assert lake.advance_book("market.book") and not lake.advance_book("market.book")
     after = lake.book("market.book", datetime.now(), where={"symbol": "A"})
     assert after.bids.tolist() == [[10, 6, 1]]
+    assert after.complete
+    with pytest.raises(ticklake.NotFound):
+        lake.book("market.book", datetime.now(), where={"symbol": "B"})
     late = {name: values[:1] for name, values in changes.items()}
     late |= {"time": [at[3] + timedelta(seconds=1)], "seq": [5], "price": [9.0], "order_id": [4]}
     lake.write("market.book_deltas", late)

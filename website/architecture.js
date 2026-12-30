@@ -17,7 +17,7 @@ const cluster = [
   },
   {
     title: "Nodes make ticks durable.",
-    copy: "Each owner writes Parquet to S3 and updates its own manifest. By default, publication happens after 30 seconds or 64 MB per table. A producer can request it sooner with flush().",
+    copy: "Each owner writes Parquet to S3 and updates its own manifest. By default, publication happens after 30 seconds or 256 MB per table. The next rows fill a new block meanwhile. A producer can request it sooner with flush().",
     result: "Ticklake can now read the published rows from storage.",
     flow: [
       nodes,

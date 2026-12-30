@@ -23,7 +23,7 @@ use std::time::Duration;
 use arrow_array::RecordBatch;
 use arrow_select::filter::filter_record_batch;
 use bytes::Bytes;
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
@@ -213,7 +213,7 @@ impl Gateway {
             Some(b"gzip") => {
                 let mut plain = Vec::new();
                 let most = self.settings.most_bytes as u64;
-                let read = GzDecoder::new(body.as_slice()).take(most + 1).read_to_end(&mut plain);
+                let read = MultiGzDecoder::new(body.as_slice()).take(most + 1).read_to_end(&mut plain);
                 read.map_err(|_| Box::new(refuse(StatusCode::BAD_REQUEST, "invalid", "the body is no gzip")))?;
                 if plain.len() as u64 > most {
                     return Err(large());

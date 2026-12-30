@@ -8,7 +8,9 @@
   const select = find("#instrument");
   const copy = find("#copy-program");
   const code = find("#example");
-  const lab = pythonLab();
+  const toggle = find("#toggle-program");
+  const installer = find("#install-command");
+  let full = false;
   const languages = document.querySelectorAll(".languages button");
   const tabs = document.querySelectorAll("[data-example]");
   const guides = { write: 5, query: 7, subscribe: 8, mirror: 8, replay: 8, backtest: 9 };
@@ -60,15 +62,18 @@
     languages.forEach(b => b.setAttribute("aria-pressed", b.dataset.lang === language));
     tabs.forEach(b => b.setAttribute("aria-pressed", b.dataset.example === mode));
     find("#language-intro").textContent = python
-      ? "Write Polars DataFrames, run lazy queries and backtest with NumPy. Explore the sample output or copy a complete local program."
-      : "Write Arrow batches and query them with Ticklake’s async Rust API. Explore the sample output or copy a complete local program.";
+      ? "Write Polars DataFrames, run lazy queries and backtest with NumPy. Every example runs in memory, with no server or account."
+      : "Write Arrow batches and query them with Ticklake’s async Rust API. Every example runs in memory, with no server or account.";
     find("#filename").textContent = python ? "Python / trades.py" : "Rust / main.rs";
     find(".requirements").textContent = example.install;
+    installer.dataset.command = python ? example.install : "cargo add ticklake" + (mode === "sql" ? " ticklake-sql" : "");
+    installer.querySelector("b").textContent = installer.dataset.command;
+    toggle.setAttribute("aria-pressed", full);
     clearTimeout(reset);
     copy.firstChild.textContent = "Copy program ";
     // Tokenize only our own short snippets. Keep the executable program as plain text.
     code.replaceChildren();
-    for (const token of example.snippet.split(/(#[^\n]*|"[^"]*"|\b(?:with|as|if|is|not|None|print|False)\b)/)) {
+    for (const token of (full ? example.program : example.snippet).split(/(#[^\n]*|"[^"]*"|\b(?:with|as|if|is|not|None|print|False)\b)/)) {
       if (!token) continue;
       const style = token.startsWith("#") ? "i" : token.startsWith('"') ? "b" : /^\w+$/.test(token) ? "em" : null;
       if (style) {
@@ -84,7 +89,6 @@
     guide.href = mode === "sql" ? "docs.html#sql" : "docs.html#guide-" + guides[mode];
     guide.textContent = mode === "sql" ? "Open SQL guide →" : python ? "Open Python guide →" : "Open Rust guide →";
     preview(symbol, values);
-    lab(language, symbol, values);
   }
   languages.forEach(button => {
     button.onclick = () => {
@@ -99,6 +103,7 @@
       render();
     };
   });
+  toggle.onclick = () => { full = !full; render(); };
   select.onchange = render;
   copy.onclick = async () => {
     try {

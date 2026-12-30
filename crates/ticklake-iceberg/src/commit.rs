@@ -9,7 +9,8 @@
 //!   added again either, which covers a retry after its snapshot expired.
 //! * **Watermarks.** A snapshot records how far each writer's data is in the table, and carries the
 //!   others forward. A watermark never goes back: that would add data again. It can go once its writer
-//!   has ended and nothing of it can come again.
+//!   has ended and nothing of it can come again. Other engines do not carry them, so those of the newest
+//!   snapshot of ours count, and it stays as long as it is needed.
 //! * **Terms.** A snapshot records the highest term it descends from. A scheduler that was deposed and
 //!   wakes up has a lower one, and is refused.
 
@@ -20,7 +21,7 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 use iceberg::spec::{
     DataFile, Datum, FormatVersion, MAIN_BRANCH, ManifestContentType, ManifestEntryRef, ManifestFile,
     ManifestListWriter, ManifestWriterBuilder, Operation, PartitionSpec, PrimitiveLiteral, Snapshot, SnapshotRef,
-    SnapshotSummaryCollector, Struct, Summary, Transform, Type,
+    SnapshotSummaryCollector, Struct, Summary, TableMetadata, Transform, Type,
 };
 use iceberg::table::Table;
 use ticklake_core::{Error, Result, require};
@@ -34,6 +35,8 @@ use crate::manifests::{Entries, PARALLEL};
 const COMMIT_ID: &str = "ticklake.commit-id";
 const WATERMARK: &str = "ticklake.watermark.";
 const TERM: &str = "ticklake.term";
+/// The property of a table that has had live rows: the sequence number of the last commit of ours, whose watermarks count.
+const LIVE: &str = "ticklake.live";
 const RESERVED: &str = "ticklake.";
 
 /// Each append leaves a small manifest. When there are this many, a commit joins them.
@@ -133,9 +136,37 @@ fn number(name: &str, text: &str) -> Result<u64> {
     text.parse().map_err(|_| Error::invalid(format!("the snapshot has {name}={text:?}")))
 }
 
+/// The newest snapshot up to this one that a commit of ours made. Only those say how far each writer is, and in which term
+/// they were made: what another engine commits after them changes neither. `None` if there is none.
+fn last_own<'a>(metadata: &'a TableMetadata, from: Option<&'a SnapshotRef>) -> Result<Option<&'a SnapshotRef>> {
+    let mut at = from;
+    while let Some(snapshot) = at {
+        if property(at, COMMIT_ID).is_some() {
+            return Ok(at);
+        }
+        let Some(parent) = snapshot.parent_snapshot_id() else { return Ok(None) };
+        at = metadata.snapshot_by_id(parent);
+        // Those between have expired. The table itself says which one it was.
+        if at.is_none()
+            && let Some(last) = metadata.properties().get(LIVE)
+        {
+            let last = number(LIVE, last)? as i64;
+            let own =
+                metadata.snapshots().find(|own| own.sequence_number() == last && last < snapshot.sequence_number());
+            return own.map(Some).ok_or_else(|| {
+                Error::invalid(
+                    "another engine has removed the snapshot that says which live rows are in the table: rows could come twice",
+                )
+            });
+        }
+    }
+    Ok(None)
+}
+
 /// Per writer, how far its data is in the table.
 pub fn watermarks(table: &Table) -> Result<BTreeMap<String, u64>> {
-    table.metadata().current_snapshot().map_or(Ok(BTreeMap::new()), watermarks_of)
+    let metadata = table.metadata();
+    last_own(metadata, metadata.current_snapshot())?.map_or(Ok(BTreeMap::new()), watermarks_of)
 }
 
 fn watermarks_of(snapshot: &SnapshotRef) -> Result<BTreeMap<String, u64>> {
@@ -155,10 +186,19 @@ pub fn foreign_commits(table: &Table) -> Result<Vec<i64>> {
         if !brings && !matches!(parent, Some(None)) {
             continue;
         }
+        if property(Some(snapshot), COMMIT_ID).is_none() {
+            found.push(snapshot.sequence_number());
+            continue;
+        }
         let own = watermarks_of(snapshot)?;
         let before = match parent {
             None => Some(BTreeMap::new()),
-            Some(parent) => parent.map(watermarks_of).transpose()?,
+            Some(None) => None,
+            // If nobody knows, it counts.
+            Some(parent) => match last_own(metadata, parent) {
+                Ok(before) => Some(before.map_or(Ok(BTreeMap::new()), watermarks_of)?),
+                Err(_) => None,
+            },
         };
         if before.is_none_or(|before| before == own) {
             found.push(snapshot.sequence_number());
@@ -170,7 +210,8 @@ pub fn foreign_commits(table: &Table) -> Result<Vec<i64>> {
 
 /// The highest term that committed to the table, or 0.
 pub fn term_of(table: &Table) -> Result<u64> {
-    property(table.metadata().current_snapshot(), TERM).map_or(Ok(0), |value| number(TERM, value))
+    let metadata = table.metadata();
+    property(last_own(metadata, metadata.current_snapshot())?, TERM).map_or(Ok(0), |value| number(TERM, value))
 }
 
 /// A manifest to write in place of others.
@@ -214,6 +255,13 @@ impl Change {
             (false, _) => Operation::Overwrite,
         }
     }
+}
+
+/// The snapshots that must stay: the newest one, and the one that says how far the writers are.
+fn needed(metadata: &TableMetadata) -> BTreeSet<i64> {
+    let current = metadata.current_snapshot();
+    let own = last_own(metadata, current).ok().flatten();
+    current.into_iter().chain(own).map(|snapshot| snapshot.snapshot_id()).collect()
 }
 
 impl Catalog {
@@ -288,13 +336,14 @@ impl Catalog {
         Ok(named)
     }
 
-    /// Forget the snapshots that are older than `keep`, except the newest. Their files become orphans.
+    /// Forget the snapshots that are older than `keep`, except the newest, and the newest one of ours. Their files become
+    /// orphans.
     pub async fn expire_snapshots(&self, name: &str, keep: std::time::Duration) -> Result<usize> {
         let before = self.now_ms() - keep.as_millis() as i64;
-        let old = |metadata: &iceberg::spec::TableMetadata| -> Vec<i64> {
-            let current = metadata.current_snapshot_id();
+        let old = |metadata: &TableMetadata| -> Vec<i64> {
+            let needed = needed(metadata);
             let old = metadata.snapshots().filter(|snapshot| snapshot.timestamp_ms() < before);
-            old.map(|snapshot| snapshot.snapshot_id()).filter(|&id| Some(id) != current).collect()
+            old.map(|snapshot| snapshot.snapshot_id()).filter(|id| !needed.contains(id)).collect()
         };
         let count = old(self.load(name).await?.metadata()).len();
         if count > 0 {
@@ -338,8 +387,9 @@ impl Catalog {
         let mut held: u64 = free[..old.len()].iter().sum();
         let before = self.now_ms() - spare.as_millis() as i64;
         let mut gone = Vec::new();
+        let needed = needed(metadata);
         for (snapshot, free) in old.iter().zip(&free) {
-            if held <= most || snapshot.timestamp_ms() > before {
+            if held <= most || snapshot.timestamp_ms() > before || needed.contains(&snapshot.snapshot_id()) {
                 break;
             }
             held -= free;
@@ -439,7 +489,11 @@ impl Catalog {
         let summary = summarize(&table, change, spec, &plan, own)?;
         let snapshot = self.write_snapshot(&table, change, spec, plan, summary).await?;
         let snapshot_id = snapshot.snapshot_id();
-        let builder = metadata.clone().into_builder(table.metadata_location().map(str::to_owned));
+        let mut builder = metadata.clone().into_builder(table.metadata_location().map(str::to_owned));
+        if !change.watermarks.is_empty() || metadata.properties().contains_key(LIVE) {
+            let last = HashMap::from([(LIVE.into(), snapshot.sequence_number().to_string())]);
+            builder = builder.set_properties(last).map_err(ours)?;
+        }
         let next = builder.set_branch_snapshot(snapshot, MAIN_BRANCH).and_then(|builder| builder.build());
         self.put_version(name, next.map_err(ours)?.metadata, version + 1).await?;
         Ok((version + 1, snapshot_id))

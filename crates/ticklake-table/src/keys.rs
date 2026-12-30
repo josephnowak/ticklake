@@ -48,8 +48,8 @@ impl<'a> Column<'a> {
             .or_else(|| column.as_string_opt::<i32>().map(Self::Text))
     }
 
-    /// Put the words of all rows into every `width`th place.
-    fn words(&self, texts: &mut Texts, to: &mut [u64], width: usize) {
+    /// Put the words of all rows into every `width`th place. `long` gives those of long texts. `None` if it does not know one.
+    fn words(&self, mut long: impl FnMut(&[u8]) -> Option<u64>, to: &mut [u64], width: usize) -> Option<()> {
         let places = to.chunks_mut(width).map(|row| &mut row[0]);
         match self {
             Self::Long(column) => places.zip(column.values()).for_each(|(word, value)| *word = *value as u64),
@@ -68,11 +68,15 @@ impl<'a> Column<'a> {
                     }
                     // Rows of one text often come together.
                     let known = code.filter(|_| data[last.clone()] == data[start..end]);
-                    *word = known.unwrap_or_else(|| texts.number(&data[start..end]));
+                    *word = match known {
+                        Some(word) => word,
+                        None => long(&data[start..end])?,
+                    };
                     (last, code) = (start..end, Some(*word));
                 }
             }
         }
+        Some(())
     }
 
     fn part(&self, row: usize) -> Component {
@@ -170,7 +174,8 @@ impl Words {
         let width = columns.len();
         let mut words = vec![0; rows * width];
         for (at, column) in columns.iter().enumerate() {
-            column.words(&mut self.texts, &mut words[at..], width);
+            let texts = &mut self.texts;
+            let _ = column.words(|text| Some(texts.number(text)), &mut words[at..], width);
         }
         // The compiler knows the width of the usual ones.
         match width {
@@ -212,6 +217,50 @@ impl Words {
             last = Some((own, id));
         }
         Ok((found, new))
+    }
+
+    /// The number of each row, if all of them were seen before.
+    fn find(&self, columns: &[Column<'_>], rows: usize) -> Option<Numbered> {
+        if rows == 0 {
+            return Some(Numbered::default());
+        }
+        let width = columns.len();
+        let mut words = vec![0; rows * width];
+        for (at, column) in columns.iter().enumerate() {
+            column.words(|text| self.texts.0.get(text).copied(), &mut words[at..], width)?;
+        }
+        match width {
+            1 => self.find_words::<1>(width, &words),
+            2 => self.find_words::<2>(width, &words),
+            3 => self.find_words::<3>(width, &words),
+            _ => self.find_words::<0>(width, &words),
+        }
+    }
+
+    fn find_words<const WIDTH: usize>(&self, width: usize, words: &[u64]) -> Option<Numbered> {
+        let width = if WIDTH == 0 { width } else { WIDTH };
+        let mut found = Numbered { ids: Vec::with_capacity(words.len() / width), distinct: Vec::new() };
+        // A bit for each series. Others may look at the same time, so it cannot be kept.
+        let mut seen = vec![0_u64; self.hashes.len().div_ceil(64)];
+        let mut last: Option<(&[u64], u32)> = None;
+        for own in words.chunks_exact(width) {
+            if let Some((words, id)) = last
+                && is_same(words, own)
+            {
+                found.ids.push(id);
+                continue;
+            }
+            let known = |&id: &u32| is_same(&self.words[id as usize * width..][..width], own);
+            let id = *self.table.find(hash(self.seed, own), known)?;
+            let (place, bit) = (id as usize / 64, 1 << (id % 64));
+            if seen[place] & bit == 0 {
+                seen[place] |= bit;
+                found.distinct.push(id);
+            }
+            found.ids.push(id);
+            last = Some((own, id));
+        }
+        Some(found)
     }
 
     #[cold]
@@ -275,6 +324,12 @@ impl KeyIndex {
     /// Whether `number` can take these rows.
     pub fn check(identity: &[&str], rows: &RecordBatch) -> Result<()> {
         identity.iter().try_for_each(|name| Column::of(rows, name).map(|_| ()))
+    }
+
+    /// The numbers of the series of all rows, if none is new. Many can ask at the same time.
+    pub fn number_known(&self, rows: &RecordBatch) -> Result<Option<Numbered>> {
+        let columns = self.identity.iter().map(|name| Column::of(rows, name)).collect::<Result<Vec<_>>>()?;
+        Ok(self.words.find(&columns, rows.num_rows()))
     }
 
     /// The numbers of the series of all rows. New ones get the next number.
@@ -389,7 +444,13 @@ mod tests {
                 ("id", Arc::new(Int64Array::from_iter_values(keys.iter().map(|key| key.1)))),
                 ("name", Arc::new(StringArray::from_iter_values(keys.iter().map(|key| &key.0)))),
             ];
-            let found = index.number(&RecordBatch::try_from_iter(columns).unwrap()).unwrap();
+            let rows = RecordBatch::try_from_iter(columns).unwrap();
+            let (before, count) = (index.number_known(&rows).unwrap(), index.len());
+            let found = index.number(&rows).unwrap();
+            assert_eq!(before.is_some(), index.len() == count, "it says when a series is new");
+            for known in before.into_iter().chain(index.number_known(&rows).unwrap()) {
+                assert_eq!((known.ids, known.distinct), (found.ids.clone(), found.distinct.clone()));
+            }
             let mut first = Vec::new();
             for (id, key) in found.ids.iter().zip(&keys) {
                 assert_eq!(known.entry(*id).or_insert_with(|| key.clone()), key);

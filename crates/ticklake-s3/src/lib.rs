@@ -5,12 +5,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::stream::{BoxStream, FuturesUnordered};
+use futures_util::{StreamExt, stream};
 use object_store::aws::{AmazonS3, AmazonS3Builder};
 use object_store::path::Path;
 use object_store::{
     BackoffConfig, ClientOptions, Error as S3Error, ObjectStore as _, ObjectStoreExt, PutMode, RetryConfig,
-    UpdateVersion,
+    UpdateVersion, UploadPart,
 };
 use ticklake_core::{Error, Result};
 use ticklake_store::{
@@ -103,6 +104,44 @@ fn meta(key: &str, size: u64, etag: Option<String>) -> Result<ObjectMeta> {
     Ok(ObjectMeta { key: key.into(), size, etag: ETag(etag.into()) })
 }
 
+impl S3Store {
+    /// Send parts as they come, some at a time.
+    async fn send(&self, key: &str, path: &Path, mut parts: BoxStream<'static, Result<Bytes>>) -> Result<ObjectMeta> {
+        let mut upload = self.inner.put_multipart(path).await.map_err(|e| write_error(key, e))?;
+        let sent = async {
+            let (mut size, mut under_way) = (0, FuturesUnordered::<UploadPart>::new());
+            loop {
+                tokio::select! {
+                    Some(done) = under_way.next(), if !under_way.is_empty() => {
+                        done.map_err(|e| write_error(key, e))?;
+                    }
+                    part = parts.next(), if under_way.len() < PARALLEL_PARTS => {
+                        let Some(part) = part else { break };
+                        let part = part?;
+                        size += part.len() as u64;
+                        under_way.push(upload.put_part(part.into()));
+                    }
+                }
+            }
+            while let Some(done) = under_way.next().await {
+                done.map_err(|e| write_error(key, e))?;
+            }
+            Ok(size)
+        };
+        let done = match sent.await {
+            Ok(size) => upload.complete().await.map(|done| (size, done)).map_err(|e| write_error(key, e)),
+            Err(error) => Err(error),
+        };
+        match done {
+            Ok((size, done)) => meta(key, size, done.e_tag),
+            Err(error) => {
+                let _ = upload.abort().await; // else the lifecycle rule of the bucket removes it
+                Err(error)
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl ObjectStore for S3Store {
     async fn get(&self, key: &str) -> Result<Object> {
@@ -159,21 +198,12 @@ impl ObjectStore for S3Store {
     async fn put_parts(&self, key: &str, parts: Vec<Bytes>) -> Result<ObjectMeta> {
         let path = self.path(key)?;
         check_parts(&parts, MIN_PART_BYTES)?;
-        let size = parts.iter().map(|part| part.len() as u64).sum();
-        let mut upload = self.inner.put_multipart(&path).await.map_err(|e| write_error(key, e))?;
-        let sent: Vec<_> = parts.into_iter().map(|part| upload.put_part(part.into())).collect();
-        let sent = stream::iter(sent).buffer_unordered(PARALLEL_PARTS).try_collect::<Vec<()>>().await;
-        let done = match sent {
-            Ok(_) => upload.complete().await,
-            Err(error) => Err(error),
-        };
-        match done {
-            Ok(done) => meta(key, size, done.e_tag),
-            Err(error) => {
-                let _ = upload.abort().await; // else the lifecycle rule of the bucket removes it
-                Err(write_error(key, error))
-            }
-        }
+        self.send(key, &path, stream::iter(parts.into_iter().map(Ok)).boxed()).await
+    }
+
+    async fn put_stream(&self, key: &str, parts: BoxStream<'static, Result<Bytes>>) -> Result<ObjectMeta> {
+        let path = self.path(key)?;
+        self.send(key, &path, parts).await
     }
 
     async fn list(&self, prefix: &str) -> Result<Vec<ObjectMeta>> {

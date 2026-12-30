@@ -1,5 +1,7 @@
 """The Python package from end to end, on a directory and with real nodes."""
 
+import gc
+import inspect
 from datetime import date, datetime, timedelta
 
 import numpy as np
@@ -324,3 +326,32 @@ def test_partitions_that_are_chosen(lake):
 def test_wrong_partitions_are_refused(lake, wrong, says):
     with pytest.raises(ticklake.InvalidRequest, match=says):
         lake.create_table("index.weights", WEIGHTS, key="security_id", time="date", partition_by=wrong())
+
+
+def test_a_table_does_what_the_lake_does_with_its_name(lake):
+    table = lake.create_table("market.trades", TRADES, key="option_id", cluster_by="underlying", time="time")
+    assert table.name == "market.trades" and table.schema == lake.schema("market.trades")
+    assert table.describe() == lake.describe("market.trades")
+    table.write(trades(0, 100))
+    before = datetime.now()
+    lake.serve("a")  # nobody keeps what it returns
+    gc.collect()
+    same = lake.table("market.trades")
+    with same.producer("feed") as feed:
+        feed.write(pa.concat_tables([pa.table(trades(first, 50)) for first in (100, 150)]))
+    assert sizes(same.read(where={"option_id": 7})) == sizes(lake.read("market.trades", where={"option_id": 7}))
+    assert sizes(same.read()) == list(range(200))
+    assert same.last(where={"option_id": [1, 2]}).num_rows == 2
+    assert sizes(same.at(before).read()) == list(range(100))
+    names = {name for name in vars(ticklake.Table) if not name.startswith("_")}
+    for name in names & set(vars(ticklake.Lake)) - {"schema"}:
+        of_lake = list(inspect.signature(getattr(ticklake.Lake, name)).parameters.values())
+        of_table = list(inspect.signature(getattr(ticklake.Table, name)).parameters.values())
+        assert of_table == [of_lake[0], *of_lake[2:]], name
+    with pytest.raises(ticklake.NotFound):
+        lake.table("market.none")
+    for node in list(lake._nodes):
+        node.stop()
+    assert not lake._nodes
+    same.drop(delete_files=True)
+    assert lake.tables() == []

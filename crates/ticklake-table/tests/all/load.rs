@@ -7,11 +7,11 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::{Int64Type, TimestampMicrosecondType};
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray};
 use futures_util::stream;
-use iceberg::spec::{NestedField, PrimitiveType, Schema, Transform, Type};
+use iceberg::spec::{Datum, NestedField, PrimitiveType, Schema, Transform, Type};
 use ticklake_core::{Clock, Error, Rng, SystemClock};
 use ticklake_iceberg::{Catalog, Change, Divide, Retry, iceberg};
 use ticklake_store::{Ids, MemoryStore, ObjectStore};
-use ticklake_table::{Compaction, Load, Lookup, SeriesTable, TableSpec};
+use ticklake_table::{Compaction, Load, Lookup, RowGroup, SeriesTable, TableSpec, sort_rows};
 
 const DAY: i64 = 86_400_000_000;
 /// Name, id, time and the number of the row.
@@ -200,4 +200,46 @@ async fn a_compaction_waits_for_enough() {
     let quiet = Compaction { quiet_since_us: Some(after), ..Compaction::default() };
     assert_eq!(table.compact(ids, quiet, None).await.unwrap(), Some(11), "no more comes");
     assert_eq!((files().await, rows(&table).await.len()), (1, 2_000));
+}
+
+/// Rows that are in their order already are the same table, without a sort.
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_in_their_order_are_written_as_they_are() {
+    let (_, catalog) = lake().await;
+    let ids = &Ids::seeded(1);
+    let all = some(&mut Rng::new(5), 20_000, false);
+    let one_day: Vec<Row> = all.iter().filter(|row| row.2 < DAY).cloned().collect();
+    let groups = |own: &[Row]| -> Vec<RowGroup> {
+        let sorted = sort_rows(&batch(own), &["name", "id", "time"]).unwrap();
+        let group = |start: usize| -> RowGroup {
+            let own = sorted.slice(start, 1_500.min(sorted.num_rows() - start));
+            let rows = own.num_rows();
+            let batches = (0..rows).step_by(400).map(move |at| Ok(own.slice(at, 400.min(rows - at))));
+            RowGroup { rows, batches: Box::new(batches) }
+        };
+        (0..sorted.num_rows()).step_by(1_500).map(group).collect()
+    };
+    for (name, is_divided, own) in [("lake.days", true, &one_day), ("lake.whole", false, &all)] {
+        let mut spec = TableSpec::new(&["id"], &["name"], Some("time"));
+        if !is_divided {
+            spec.partition.clear();
+        }
+        let usual = SeriesTable::create(&catalog, ids, &format!("{name}_usual"), &spec, schema()).await.unwrap();
+        let table = SeriesTable::create(&catalog, ids, name, &spec, schema()).await.unwrap();
+        usual.publish(&usual.prepare(&batch(own), true).await.unwrap(), false, None).await.unwrap();
+        table.publish(&table.prepare_in_order(groups(own)).await.unwrap(), false, None).await.unwrap();
+        assert_eq!(rows(&table).await.len(), own.len());
+        assert_eq!(rows(&table).await, rows(&usual).await);
+        // One key, which the bounds of files and row groups must not hide.
+        let one = || Lookup::default().with("name", [Datum::string("name 0")]).with("id", [Datum::long(7)]);
+        let of = async |table: &SeriesTable, one: Lookup| {
+            table.read(&one).await.unwrap().iter().map(RecordBatch::num_rows).sum::<usize>()
+        };
+        let wanted = own.iter().filter(|row| row.1 == 7).count();
+        assert_eq!((of(&usual, one()).await, of(&table, one()).await), (wanted, wanted));
+        if is_divided {
+            assert!(table.prepare_in_order(groups(&all)).await.is_err(), "several days");
+        }
+        assert!(table.prepare_in_order(Vec::new()).await.unwrap().is_empty());
+    }
 }

@@ -103,10 +103,11 @@
         <div>
           <div class="codebox">
             <small>Python · daily close</small>
-            <pre><code>ids = sorted(set(eligible) &amp; set(index_ids))
+            <pre><code>daily = lake.table("eq.daily")
+ids = sorted(set(eligible) &amp; set(index_ids))
 if ids:
-    for batch in lake.iter_matrix(
-        "eq.daily", days, keys=ids, fields=["close"],
+    for batch in daily.iter_matrix(
+        days, keys=ids, fields=["close"],
         batch_rows=3, overlap=2, prefetch=1,
     ):
         prices = batch["close"]

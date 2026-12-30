@@ -303,16 +303,22 @@ impl Producer {
     /// them: do not write them again. Only `Claimed` is different: rows of keys that belong to another producer are gone, and
     /// all others are sent.
     pub async fn write(&mut self, rows: &RecordBatch) -> Result<()> {
-        let rows = self.door.check(rows)?;
-        if rows.num_rows() == 0 {
+        self.write_all(std::slice::from_ref(rows)).await
+    }
+
+    /// The same for several batches. If any of them is wrong, none is taken in. After any other error all of them are here.
+    pub async fn write_all(&mut self, rows: &[RecordBatch]) -> Result<()> {
+        let mut rows = rows.iter().map(|rows| self.door.check(rows)).collect::<Result<Vec<_>>>()?;
+        rows.retain(|rows| rows.num_rows() > 0);
+        if rows.is_empty() {
             return Ok(());
         }
         let ahead = self.settings.ahead as u64;
         let counts = &self.door.counts;
         let (batches, bytes) = {
             let mut queue = self.door.queue();
-            queue.bytes += size_of(&rows);
-            queue.batches.push_back(rows);
+            queue.bytes += rows.iter().map(size_of).sum::<usize>();
+            queue.batches.extend(rows);
             (queue.batches.len() as u64, queue.bytes)
         };
         if self.task.is_some() && !counts.full.load(Relaxed) {

@@ -13,7 +13,8 @@
 //!
 //! `ADDRESS` is where a node listens, for clients on other machines. `SERVER_PID` can also be the address of a `cpu` there.
 //! A SHAPE of Ticklake with `+bars` also has a table with bars of a second, which the node keeps. `NAME` is that of a node.
-//! `AHEAD` is how many batches of a producer of Ticklake can be on their way.
+//! `MEMORY_GB` is the limit of a node, 6 if it is not set. `AHEAD` is how many batches of a producer of Ticklake can be on their way,
+//! and `BUFFER_MB` what it keeps until that is on the store, 1024 if it is not set.
 //!
 //! Without a rate each producer sends as fast as it can. With one, a single producer gives away at the end of each window
 //! the rows that came in it, and somebody waits for them on the other side.
@@ -135,6 +136,28 @@ fn times(rows: usize, last: i64, span: i64) -> Vec<i64> {
     (1..=rows as i64).map(|row| last - span + span * row / rows as i64).collect()
 }
 
+/// Other prices in cents each time that a batch is sent. The same ones again would make files of Ticklake tiny, while QuestDB
+/// does not compress its tables.
+fn fresh(seed: u64, columns: usize, rows: usize) -> Vec<Vec<f64>> {
+    let mut some = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = || {
+        some ^= some << 13;
+        some ^= some >> 7;
+        some ^= some << 17;
+        (((some >> 32) * 100_000) >> 32) as f64 / 100.0
+    };
+    (0..columns).map(|_| (0..rows).map(|_| next()).collect()).collect()
+}
+
+/// A batch of Ticklake with these values.
+fn with_values(batch: RecordBatch, values: Vec<Vec<f64>>) -> RecordBatch {
+    let mut columns = batch.columns().to_vec();
+    for (column, values) in columns[3..].iter_mut().zip(values) {
+        *column = Arc::new(Float64Array::from(values));
+    }
+    RecordBatch::try_new(batch.schema(), columns).unwrap()
+}
+
 fn with_times(batch: &RecordBatch, times: Vec<i64>) -> RecordBatch {
     let mut columns = batch.columns().to_vec();
     columns[2] = Arc::new(TimestampMicrosecondArray::from(times));
@@ -232,7 +255,8 @@ async fn ticklake(url: &str, case: Case) {
         // With a rate each batch is waited for, to know how long it took.
         let ahead = std::env::var("AHEAD").map_or(1 << 20, |ahead| ahead.parse().unwrap());
         let ahead = if case.rate > 0 { 0 } else { ahead };
-        let settings = ProducerSettings { buffer_bytes: 1 << 30, ahead, ..ProducerSettings::default() };
+        let buffer = std::env::var("BUFFER_MB").map_or(1 << 10, |size| size.parse::<usize>().unwrap()) << 20;
+        let settings = ProducerSettings { buffer_bytes: buffer, ahead, ..ProducerSettings::default() };
         let mut feed = connect(url).await.producer(&table, &format!("p{producer}"), settings).await.unwrap();
         for batch in &batches {
             feed.write(&with_times(batch, times(case.batch, now(), 1_000))).await.unwrap();
@@ -262,7 +286,8 @@ async fn ticklake(url: &str, case: Case) {
     let (begun, start) = (Instant::now(), now());
     let tasks: Vec<_> = feeds
         .into_iter()
-        .map(|(mut feed, batches)| {
+        .zip(0u64..)
+        .map(|((mut feed, batches), producer)| {
             let (case, all) = (case.clone(), all.clone());
             tokio::spawn(async move {
                 let (mut sent, mut ages, mut last) = (0, Vec::new(), now());
@@ -280,7 +305,9 @@ async fn ticklake(url: &str, case: Case) {
                         (end, span) = (at, case.window as i64 * 1_000);
                         all.iter().for_each(|seen| seen.waiting.lock().unwrap().push_back(end));
                     }
-                    feed.write(&with_times(batch, times(case.batch, end, span))).await.unwrap();
+                    let values = fresh(((producer + 1) << 40) + number as u64, shape.values, case.batch);
+                    let rows = with_values(with_times(batch, times(case.batch, end, span)), values);
+                    feed.write(&rows).await.unwrap();
                     if case.rate > 0 {
                         ages.push(now() - end);
                     }
@@ -370,12 +397,13 @@ fn questdb(connection: &str, case: Case) {
     let inputs: Vec<_> = (0..producers).map(make).collect();
     // A macro, so that the type of a sender needs no name.
     macro_rules! send {
-        ($sender:expr, $batch:expr, $times:expr) => {{
+        ($sender:expr, $batch:expr, $times:expr, $values:expr) => {{
             let (batch, times): (&Batch, Vec<i64>) = ($batch, $times);
+            let all: &[Vec<f64>] = $values;
             let mut chunk = Chunk::new(&table);
             chunk.symbol_i8("underlying", &batch.underlyings, &offsets, &bytes, None).unwrap();
             chunk.column_i64("option_id", &batch.options, None).unwrap();
-            for (name, values) in names.iter().zip(&batch.values) {
+            for (name, values) in names.iter().zip(all) {
                 chunk.column_f64(name, values, None).unwrap();
             }
             chunk.at_micros(&times).unwrap();
@@ -386,7 +414,7 @@ fn questdb(connection: &str, case: Case) {
     for batches in &inputs {
         let mut sender = db.borrow_sender().unwrap();
         for batch in batches {
-            send!(sender, batch, times(case.batch, now(), 1_000));
+            send!(sender, batch, times(case.batch, now(), 1_000), &batch.values);
             warm += case.batch;
         }
         sender.wait(AckLevel::Ok, WAIT).unwrap();
@@ -402,7 +430,7 @@ fn questdb(connection: &str, case: Case) {
     let (seen, over) = (Seen::default(), AtomicBool::new(false));
     let (begun, start) = (Instant::now(), now());
     let (mut sent, mut spans, mut ages) = (0, [Duration::ZERO; 4], Vec::new());
-    let work = |batches: &Vec<Batch>| {
+    let work = |producer: u64, batches: &Vec<Batch>| {
         let mut sender = db.borrow_sender().unwrap();
         let (mut sent, mut ages, mut last) = (0, Vec::new(), now());
         for (number, batch) in (0..).zip(batches.iter().cycle()) {
@@ -418,7 +446,8 @@ fn questdb(connection: &str, case: Case) {
                 (end, span) = (at, case.window as i64 * 1_000);
                 seen.waiting.lock().unwrap().push_back(end);
             }
-            send!(sender, batch, times(case.batch, end, span));
+            let values = fresh(((producer + 1) << 40) + number as u64, shape.values, case.batch);
+            send!(sender, batch, times(case.batch, end, span), &values);
             if case.rate > 0 {
                 sender.wait(if local { AckLevel::LocalDurable } else { AckLevel::Ok }, WAIT).unwrap();
                 ages.push(now() - end);
@@ -446,7 +475,7 @@ fn questdb(connection: &str, case: Case) {
                 }
             });
         }
-        let threads: Vec<_> = inputs.iter().map(|batches| scope.spawn(|| work(batches))).collect();
+        let threads: Vec<_> = (0..).zip(&inputs).map(|(at, batches)| scope.spawn(move || work(at, batches))).collect();
         for thread in threads {
             let done = thread.join().unwrap();
             sent += done.0;
@@ -475,7 +504,7 @@ async fn node(url: &str, flush_ms: u64, flush_mb: usize, net: &str, log: Option<
     let mut settings = Serve::new(&std::env::var("NAME").unwrap_or("a".into()));
     settings.encrypt = net == "tls";
     settings.log = log.map(Into::into);
-    settings.limits.memory_bytes = 6 << 30;
+    settings.limits.memory_bytes = std::env::var("MEMORY_GB").map_or(6, |gb| gb.parse().unwrap()) << 30;
     settings.limits.flush_every = Duration::from_millis(flush_ms);
     settings.limits.flush_bytes = flush_mb << 20;
     let address = std::env::var("ADDRESS").unwrap_or("127.0.0.1:7420".into());

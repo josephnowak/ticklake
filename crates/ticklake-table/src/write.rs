@@ -11,9 +11,9 @@ use arrow_ord::partition::partition;
 use arrow_ord::sort::{SortColumn, SortOptions, lexsort_to_indices};
 use arrow_schema::{ArrowError, DataType, SchemaRef as ArrowSchemaRef, TimeUnit};
 use arrow_select::take::{take, take_record_batch};
-use futures_util::stream;
+use futures_util::{StreamExt, TryStreamExt, stream};
 use iceberg::arrow::{PartitionValueCalculator, RecordBatchPartitionSplitter, schema_to_arrow_schema};
-use iceberg::spec::{DataFile, PartitionKey, PartitionSpecRef, Schema, SchemaRef, Struct, TableMetadata};
+use iceberg::spec::{DataFile, PartitionKey, PartitionSpecRef, Schema, SchemaRef, Struct, TableMetadata, Transform};
 use iceberg::table::Table;
 use ticklake_core::{Error, Result, SeriesKey};
 use ticklake_iceberg::{Split, iceberg, ours};
@@ -171,6 +171,162 @@ pub(crate) async fn write_as(
         split
     };
     write_divided(table, ids, &spec, divided, quick, seen).await
+}
+
+/// The rows of one row group. Its batches are made one at a time, and only when a core is free to encode them, so that few
+/// rows are in memory twice.
+pub struct RowGroup {
+    pub rows: usize,
+    pub batches: Box<dyn Iterator<Item = Result<RecordBatch>> + Send>,
+}
+
+impl std::fmt::Debug for RowGroup {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(to, "a row group of {}", self.rows)
+    }
+}
+
+/// So many files are written at once, each by all cores: the next one starts while the last parts of another are sent.
+const FILES_AT_ONCE: usize = 8;
+/// A segment becomes about so many files. Each is sent over a connection of its own, so all are on the store much sooner than one
+/// large file, and a compaction joins them soon.
+const FILES_OF_SEGMENT: usize = 4;
+/// But not files for fewer bytes of rows than this.
+const LEAST_FILE_BYTES: f64 = (16 << 20) as f64;
+
+/// Whether the rows of a series can go to files without a look at the others: its partitions depend only on its key and on
+/// the hour, files are sorted by series, and no row takes the place of another one.
+pub(crate) fn is_by_series(metadata: &TableMetadata) -> Result<bool> {
+    let spec = TableSpec::of(metadata)?;
+    let identity = spec.identity();
+    let schema = metadata.current_schema();
+    let fits = metadata.default_partition_spec().fields().iter().all(|field| {
+        let name = schema.name_by_field_id(field.source_id).unwrap_or_default();
+        let by_hour = matches!(field.transform, Transform::Year | Transform::Month | Transform::Day | Transform::Hour);
+        identity.contains(&name) || (spec.time.as_deref() == Some(name) && by_hour)
+    });
+    Ok(fits && spec.order == Order::Series && !spec.unique)
+}
+
+/// The partition of each row, as a number. Those of one partition have the same.
+pub(crate) fn partitions_of(metadata: &TableMetadata, rows: &RecordBatch) -> Result<Vec<u32>> {
+    let spec = metadata.default_partition_spec();
+    if spec.is_unpartitioned() || rows.num_rows() == 0 {
+        return Ok(vec![0; rows.num_rows()]);
+    }
+    let values = PartitionValueCalculator::try_new(spec, metadata.current_schema())
+        .and_then(|found| found.calculate(rows))
+        .map_err(ours)?;
+    let columns = values.as_struct().columns().to_vec();
+    let found = number_rows(&columns).ok_or_else(|| Error::invalid("partitions without a number"))?;
+    Ok(found.ids)
+}
+
+/// Write rows of one partition that are in the order of the table already: nothing is looked up, sorted or taken again.
+/// A file has as many row groups as fit in it, and each is sent as soon as it is encoded. They are `quick` files.
+pub(crate) async fn write_in_order(table: &Table, ids: &Ids, mut groups: Vec<RowGroup>) -> Result<Vec<DataFile>> {
+    let metadata = table.metadata();
+    let spec = TableSpec::of(metadata)?;
+    if spec.unique {
+        return Err(Error::invalid("a table with unique rows has to compare them"));
+    }
+    groups.retain(|group| group.rows > 0);
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let target = arrow_schema(metadata.current_schema())?;
+    // The first rows say how all are encoded, and where they go.
+    let (first, rest) = {
+        let RowGroup { rows, mut batches } = groups.remove(0);
+        let to = target.clone();
+        cpu(move || {
+            let first = batches.next().ok_or_else(|| Error::invalid("a row group without rows"))?;
+            Ok((conform_to(&to, &first?)?, RowGroup { rows, batches }))
+        })
+        .await?
+    };
+    let varied =
+        |at: &usize| first.column(*at).as_primitive_opt::<Float64Type>().is_some_and(|own| is_varied(own.values()));
+    let varied = (0..target.fields().len()).filter(varied).map(|at| target.field(at).name().clone()).collect();
+    let encoder = Arc::new(Encoder::new(metadata, target.clone(), &varied, true)?);
+    let partitions = metadata.default_partition_spec().clone();
+    let place = Arc::new((metadata.current_schema().clone(), partitions));
+    let key_of = |rows: &RecordBatch, place: &(SchemaRef, PartitionSpecRef)| -> Result<Option<PartitionKey>> {
+        if place.1.is_unpartitioned() || rows.num_rows() == 0 {
+            return Ok(None);
+        }
+        let mut found = divide(place.0.clone(), place.1.clone(), rows)?;
+        if found.len() > 1 {
+            return Err(Error::invalid("these rows are of several partitions"));
+        }
+        Ok(found.pop().map(|(key, _)| key))
+    };
+    let key = key_of(&first, &place)?;
+    let path = key.as_ref().map(PartitionKey::to_path);
+    let names = Names::new(metadata, key.as_ref(), ids)?;
+    let row_bytes = (size_of(&first) as f64 / first.num_rows().max(1) as f64).max(1.0);
+    let all = rest.rows + groups.iter().map(|group| group.rows).sum::<usize>();
+    let most = all.div_ceil(FILES_OF_SEGMENT).max((LEAST_FILE_BYTES / row_bytes) as usize);
+    let most = most.min((spec.split.bytes as f64 / row_bytes) as usize);
+    let first = RowGroup { rows: rest.rows, batches: Box::new(std::iter::once(Ok(first)).chain(rest.batches)) };
+    let (mut files, mut held) = (vec![Vec::new()], 0);
+    for group in std::iter::once(first).chain(groups) {
+        if held > 0 && held + group.rows > most {
+            files.push(Vec::new());
+            held = 0;
+        }
+        held += group.rows;
+        if let Some(file) = files.last_mut() {
+            file.push(group);
+        }
+    }
+    let upload = Upload::new(table);
+    let jobs = files.into_iter().enumerate().map(|(at, own)| {
+        let (encoder, upload, names) = (encoder.clone(), &upload, &names);
+        let (target, place, path) = (target.clone(), place.clone(), path.clone());
+        async move {
+            let (mut file, groups) = encoder.assemble()?;
+            let groups = Arc::new(groups);
+            let jobs = own.into_iter().enumerate().map(|(at, group)| {
+                let (encoder, groups, target) = (encoder.clone(), groups.clone(), target.clone());
+                let (place, path) = (place.clone(), path.clone());
+                cpu(move || {
+                    let mut nans = HashMap::new();
+                    let batches = group.batches.map(|rows| {
+                        let rows = conform_to(&target, &rows?)?;
+                        if rows.num_rows() > 0 && key_of(&rows, &place)?.as_ref().map(PartitionKey::to_path) != path {
+                            return Err(Error::invalid("these rows are of several partitions"));
+                        }
+                        count_nans(encoder.schema(), &rows, &mut nans);
+                        Ok(rows)
+                    });
+                    let group = groups.encode(at, batches)?;
+                    Ok((group, nans))
+                })
+            });
+            let path = names.path(at);
+            let mut to = upload.open(&path).await?;
+            let (mut nans, mut written) = (HashMap::<i32, u64>::new(), 0);
+            let mut jobs = stream::iter(jobs).buffered(cores());
+            while let Some((group, own)) = jobs.try_next().await? {
+                own.into_iter().for_each(|(column, count)| *nans.entry(column).or_default() += count);
+                file.append(group)?;
+                let part = file.take();
+                written += part.len() as u64;
+                to.write(part).await.map_err(ours)?;
+            }
+            let (one, size) = file.finish_after(written, &encoder, nans)?;
+            to.write(one.data.clone()).await.map_err(ours)?;
+            let sent = to.close().await.map_err(ours)?;
+            if sent.size != size {
+                return Err(Error::Storage(format!("{path} has {} bytes and not {size}", sent.size)));
+            }
+            let mut file = names.place(one).file;
+            file.file_path(path);
+            Ok(vec![file.build().map_err(|error| Error::invalid(error.to_string()))?])
+        }
+    });
+    upload.all(stream::iter(jobs), FILES_AT_ONCE).await
 }
 
 /// Write the files of some partitions.

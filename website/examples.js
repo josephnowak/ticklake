@@ -9,13 +9,13 @@ function pythonExample(mode, symbol, values) {
   const snippets = {
     write: `# A Polars DataFrame goes straight in
 frame = pl.from_arrow(ticks)
-lake.write(table, frame)
+trades.write(frame)
 
 # read() returns a PyArrow Table
-print(lake.read(table).num_rows)`,
+print(trades.read().num_rows)`,
     query: `# scan() returns a Polars LazyFrame
 query = (
-    lake.scan(table)
+    trades.scan()
     .filter(pl.col("symbol") == "${symbol}")
     .select(pl.col("price").mean())
 )
@@ -24,27 +24,23 @@ print(f"{query.collect().item():.2f}")`,
 ${highPriceSQL(symbol)}
 """)
 print(result["price"][0].as_py())`,
-    subscribe: `with lake.subscribe(table) as live:
+    subscribe: `with trades.subscribe() as live:
     live.next(0.1)  # subscribe before writing
-    with lake.producer(table, "feed") as feed:
+    with trades.producer("feed") as feed:
         feed.write(ticks)
         batch = live.next(timeout=10)
         if batch is not None:
             print(batch.num_rows)`,
     mirror: `# Keep three rows per symbol in memory
-with lake.mirror(
-    table, start=start, rows=3
-) as mirror:
+with trades.mirror(start=start, rows=3) as mirror:
     print(mirror.rows())
     print(mirror.last()["price"][0].as_py())`,
     replay: `# Play all ticks in time order
-for batch in lake.replay(
-    table, batch_rows=1, speed=2
-):
+for batch in trades.replay(batch_rows=1, speed=2):
     print(batch.column("price")[0].as_py())`,
     backtest: `# One NumPy column per symbol
-prices = lake.read_matrix(
-    table, calendar, keys=["${symbol}"],
+prices = trades.read_matrix(
+    calendar, keys=["${symbol}"],
     fields=["price"], by_day=False,
 )
 p = prices["price"][:, 0]
@@ -59,7 +55,6 @@ import pyarrow as pa
 import ticklake
 ${polars ? "import polars as pl\n" : ""}${mode === "backtest" ? "import numpy as np\n" : ""}
 lake = ticklake.connect("memory://sample")
-table = "market.trades"
 prices = [${values.join(", ")}]
 start = datetime(2026, 1, 5, 9, 30)
 times = [start + timedelta(seconds=i) for i in range(len(prices))]
@@ -68,9 +63,11 @@ ticks = pa.table({
     "time": times,
     "price": prices,
 })
-lake.create_table(table, ticks.schema, key="symbol", time="time")
+trades = lake.create_table(
+    "market.trades", ticks.schema, key="symbol", time="time"
+)
 `;
-  if (mode !== "write" && mode !== "subscribe") setup += "lake.write(table, ticks)\n";
+  if (mode !== "write" && mode !== "subscribe") setup += "trades.write(ticks)\n";
   if (mode === "backtest") setup += 'calendar = np.array(times, dtype="datetime64[us]")\n';
   if (mode === "subscribe" || mode === "mirror") setup += 'node = lake.serve("demo", log=False)\n';
   return { snippet: snippets[mode], program: setup + "\n" + snippets[mode] + "\n", install };

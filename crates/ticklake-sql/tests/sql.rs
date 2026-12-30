@@ -93,6 +93,7 @@ async fn statements_see_live_and_stored_rows() {
         ("option_id = 1 OR price = 2", wanted(&|n| n % 30 == 1 || n == 2)),
         ("option_id <> 1", wanted(&|n| n % 30 != 1)),
         ("option_id = 1.5", 0),
+        ("option_id = '7'", wanted(&|n| n % 30 == 7)),
         ("option_id > 28 AND price < 100", wanted(&|n| n % 30 > 28 && n < 100)),
         ("time >= '2026-01-01T00:10:00' AND time < '2026-01-01T00:40:00'", 1800),
         ("time BETWEEN '2026-01-01T00:00:10' AND '2026-01-01T00:00:20'", 11),

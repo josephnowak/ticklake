@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
+use futures_util::stream::BoxStream;
 use sha2::{Digest, Sha256};
 use ticklake_core::Result;
 
@@ -344,6 +345,10 @@ impl ObjectStore for CachedStore {
 
     async fn put_parts(&self, key: &str, parts: Vec<Bytes>) -> Result<ObjectMeta> {
         self.inner.put_parts(key, parts).await
+    }
+
+    async fn put_stream(&self, key: &str, parts: BoxStream<'static, Result<Bytes>>) -> Result<ObjectMeta> {
+        self.inner.put_stream(key, parts).await
     }
 
     async fn list(&self, prefix: &str) -> Result<Vec<ObjectMeta>> {

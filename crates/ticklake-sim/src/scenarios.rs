@@ -4,8 +4,9 @@
 #![cfg(test)]
 #![allow(clippy::unwrap_used)]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -14,11 +15,13 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use ticklake_control::{Members, TableMap};
 use ticklake_core::{Error, Result, SeriesKey};
-use ticklake_iceberg::iceberg::spec::Datum;
+use ticklake_iceberg::iceberg::spec::{
+    Datum, MAIN_BRANCH, Operation, Snapshot, Summary, TableMetadata, TableMetadataBuilder,
+};
 use ticklake_iceberg::{Catalog, Retry, watermarks};
 use ticklake_node::{
-    Client, Maintenance, Manifest, Node, NodeConfig, Overflow, ProducerSettings, Request, Shared, Start, Subscription,
-    ask,
+    Client, Maintenance, Manifest, Node, NodeConfig, Overflow, ProducerSettings, ReplaySettings, Request, Shared,
+    Start, Subscription, ask,
 };
 use ticklake_store::{Condition, Ids, MemoryStore, Object, ObjectMeta, ObjectStore, SharedStore};
 use ticklake_table::{Age, Claim, Data, Lookup, Piece, Selection, SeriesTable, TableSpec};
@@ -103,7 +106,7 @@ impl Small {
 
     /// A machine whose requests are counted, and whose reads of some data files take long.
     fn counted(&self, name: &str, slow: Option<(&'static str, Duration)>) -> (Shared, Counting) {
-        let store = Counting { inner: self.memory.clone(), seen: Arc::default(), slow };
+        let store = Counting { inner: self.memory.clone(), seen: Arc::default(), slow, is_down: Arc::default() };
         let own = self.machine(name);
         let shared = Arc::new(store.clone());
         let catalog = Catalog::new(shared.clone(), "sim://lake", own.clock.clone(), own.ids.clone(), Retry::default());
@@ -132,6 +135,8 @@ struct Counting {
     inner: MemoryStore,
     seen: Arc<Mutex<Vec<(String, u64)>>>,
     slow: Option<(&'static str, Duration)>,
+    /// Data files cannot be read.
+    is_down: Arc<AtomicBool>,
 }
 
 impl Counting {
@@ -159,6 +164,9 @@ impl ObjectStore for Counting {
     }
     async fn get_range(&self, key: &str, range: Range<u64>) -> Result<Bytes> {
         self.note(key, range.end - range.start).await;
+        if self.is_down.load(Relaxed) && key.ends_with(".parquet") {
+            return Err(Error::Storage("down".into()));
+        }
         self.inner.get_range(key, range).await
     }
     async fn head(&self, key: &str) -> Result<ObjectMeta> {
@@ -813,4 +821,102 @@ fn a_subscriber_that_was_away_for_too_long_is_told() {
             assert_eq!(all(&mut late).await.unwrap(), (80..160).collect::<Vec<_>>());
         });
     }
+}
+
+/// One call can bring several batches. An error says that they are kept, and that is true of all of them.
+#[test]
+fn a_write_that_fails_keeps_all_of_its_batches() {
+    Small::run(async |world| {
+        let (client, table) = world.client().await;
+        let work = world.start("a").await;
+        let settings = ProducerSettings { patience: Duration::from_secs(2), ..ProducerSettings::default() };
+        let mut feed = client.producer(TABLE, "feed", settings).await.unwrap();
+        feed.write(&rows(0..40)).await.unwrap();
+        world.crash("a", &work);
+        let failed = feed.write_all(&[rows(40..80), rows(80..120), rows(120..160)]).await;
+        assert!(matches!(failed, Err(Error::Unavailable(_))), "{failed:?}");
+        world.start("a").await;
+        for _ in 0..30 {
+            if feed.flush().await.is_ok() {
+                break;
+            }
+        }
+        client.promote(TABLE).await.unwrap();
+        assert_eq!(sorted(&table.read(&Lookup::default()).await.unwrap()), (0..160).collect::<Vec<_>>());
+        // If one of them is wrong, none is taken.
+        let wrong = rows(170..180).project(&[0, 1, 2]).unwrap();
+        assert!(matches!(feed.write_all(&[rows(160..170), wrong]).await, Err(Error::InvalidRequest(_))));
+        assert_eq!(feed.buffered(), 0);
+    });
+}
+
+/// Another engine appends to a table with live rows. Its snapshot does not say how far the nodes are, and no row may come twice
+/// or be missing for that.
+#[test]
+fn a_commit_of_another_engine_doubles_no_live_rows() {
+    Small::run(async |world| {
+        let (client, table) = world.client().await;
+        let mut config = NodeConfig::new("a", "a");
+        config.maintenance.promote_every = Duration::from_secs(5);
+        world.start_with(config).await;
+        let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
+        let mut wanted = Vec::new();
+        for round in 0..3 {
+            let first = round * 1000;
+            feed.write(&rows(first..first + 200)).await.unwrap();
+            feed.flush().await.unwrap();
+            client.promote(TABLE).await.unwrap();
+            table.write(&rows(first + 500..first + 540), Default::default()).await.unwrap();
+            // A snapshot as others make it: with these files, and with nothing that only we know. Their library would take the time
+            // of the machine.
+            let theirs = |metadata: &TableMetadata, builder: TableMetadataBuilder| {
+                let last = metadata.current_snapshot().unwrap();
+                let snapshot = Snapshot::builder()
+                    .with_snapshot_id(last.snapshot_id() / 2 + 1)
+                    .with_parent_snapshot_id(Some(last.snapshot_id()))
+                    .with_sequence_number(metadata.next_sequence_number())
+                    .with_timestamp_ms(last.timestamp_ms() + 1)
+                    .with_manifest_list(last.manifest_list())
+                    .with_summary(Summary { operation: Operation::Append, additional_properties: HashMap::new() })
+                    .with_schema_id(metadata.current_schema_id())
+                    .build();
+                builder.set_branch_snapshot(snapshot, MAIN_BRANCH).map(Some)
+            };
+            table.catalog().alter(TABLE, theirs).await.unwrap();
+            wanted.extend((first..first + 200).chain(first + 500..first + 540));
+            assert_eq!(sorted(&client.read(TABLE, &Lookup::default()).await.unwrap()), wanted, "live, {round}");
+            client.promote(TABLE).await.unwrap();
+            sleep(Duration::from_secs(30)).await;
+            assert_eq!(sorted(&table.read(&Lookup::default()).await.unwrap()), wanted, "stored, {round}");
+        }
+    });
+}
+
+/// A replay goes on after an error with the files that it could not read.
+#[test]
+fn a_replay_can_try_again() {
+    Small::run(async |world| {
+        let (_, table) = world.client().await;
+        let day = |day: i64| {
+            let own = rows(day * 40..day * 40 + 40);
+            let times = (0..40).map(|n| day * 86_400_000_000 + n);
+            let mut columns = own.columns().to_vec();
+            columns[2] = Arc::new(TimestampMicrosecondArray::from_iter_values(times));
+            RecordBatch::try_new(own.schema(), columns).unwrap()
+        };
+        for at in 0..3 {
+            table.write(&day(at), Default::default()).await.unwrap();
+        }
+        let (machine, store) = world.counted("reader", None);
+        let client = Client::new(machine);
+        let mut replay = client.replay(TABLE, &Lookup::default(), &ReplaySettings::default()).await.unwrap();
+        let mut found = numbers(&[replay.next().await.unwrap().unwrap()]);
+        store.is_down.store(true, Relaxed);
+        assert!(replay.next().await.is_err());
+        store.is_down.store(false, Relaxed);
+        while let Some(rows) = replay.next().await.unwrap() {
+            found.extend(numbers(&[rows]));
+        }
+        assert_eq!(found, (0..120).collect::<Vec<_>>());
+    });
 }

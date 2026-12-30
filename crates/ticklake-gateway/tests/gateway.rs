@@ -64,7 +64,10 @@ async fn lines_become_rows() {
     let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     packed.write_all(b"trades,symbol=7 price=5 9").unwrap();
     let gzip = format!("{key}Content-Encoding: gzip\r\n");
-    assert_eq!(http(at, "POST", "/write?precision=s", &gzip, &packed.finish().unwrap()).await.0, 204);
+    // Some clients pack in parts, and all of them count.
+    let mut second = flate2::write::GzEncoder::new(packed.finish().unwrap(), flate2::Compression::fast());
+    second.write_all(b"\ntrades,symbol=17 price=6 9").unwrap();
+    assert_eq!(http(at, "POST", "/write?precision=s", &gzip, &second.finish().unwrap()).await.0, 204);
 
     for (line, status, why) in [
         ("trades,symbol=7 price=1.255", 400, "exactly"),
@@ -98,8 +101,9 @@ async fn lines_become_rows() {
         }
     }
     found.sort_unstable();
-    assert_eq!(found, [(7, 1_000_000, 10_125, Some(96)), (7, 9_000_000, 500, None), (8, 2_000_000, 300, None)]);
-    assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 3, "a refused body writes nothing");
+    let packed = [(7, 9_000_000, 500, None), (8, 2_000_000, 300, None), (17, 9_000_000, 600, None)];
+    assert_eq!((found[0], &found[1..]), ((7, 1_000_000, 10_125, Some(96)), &packed[..]));
+    assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 4, "a refused body writes nothing");
 
     assert_eq!(http(at, "GET", "/metrics", "", b"").await.0, 401);
     let (status, page) = http(at, "GET", "/metrics", key, b"").await;

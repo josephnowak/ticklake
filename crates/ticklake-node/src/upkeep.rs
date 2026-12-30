@@ -51,6 +51,7 @@ impl Default for Maintenance {
 /// Add every segment to the table that it does not have. Returns how many.
 pub async fn promote(shared: &Shared, name: &str, term: u64) -> Result<usize> {
     let mut count = 0;
+    let mut before = None;
     loop {
         // The manifests first: what they name cannot be missing from a table that is loaded after them.
         let unique = TableSpec::of(shared.catalog.load(name).await?.metadata())?.unique;
@@ -76,6 +77,9 @@ pub async fn promote(shared: &Shared, name: &str, term: u64) -> Result<usize> {
         // A commit takes files of one partition spec: of each writer, as many segments as have it.
         let spec = |segment: &Segment| segment.files.first().map(|file| file.spec_id);
         let Some(spec_id) = waiting.first().and_then(|(_, segments)| spec(segments[0])) else { break };
+        if before.as_ref() == Some(&held) {
+            return Err(Error::CommitConflict(format!("a commit to {name} did not say how far its writers are")));
+        }
         let mut change = Change { spec_id: Some(spec_id), term: Some(term), ..Change::default() };
         for (writer, segments) in &waiting {
             for segment in segments.iter().take_while(|segment| spec(segment) == Some(spec_id)) {
@@ -92,6 +96,7 @@ pub async fn promote(shared: &Shared, name: &str, term: u64) -> Result<usize> {
             Err(error) if watermarks(&shared.catalog.load(name).await?)? == held => return Err(error),
             Err(_) => {}
         }
+        before = Some(held);
     }
     Ok(count)
 }
