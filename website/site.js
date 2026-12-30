@@ -64,27 +64,13 @@ function flow(source, columns, target, connected = true) {
 
 const lessons = [
   {
-    title: "Share a live feed",
+    title: "Watch a cluster recover",
     description:
-      "One node doubles as the scheduler. It assigns ranges of series to nodes and records ownership in S3. Add a node to see one possible placement after rebalancing.",
+      "Each symbol has one owner. Change the cluster size or interrupt a batch of six ticks. Watch a surviving producer send only the missing rows.",
     page: "cluster.html",
     link: "Explore cluster architecture",
-    initial: 2,
+    initial: 3,
     buttons: ["Remove node", "Add node"],
-    draw(count) {
-      const symbols = ["AAPL", "MSFT", "NVDA", "TSLA", "META", "AMZN"];
-      const nodes = Array.from({ length: count }, (_, i) => {
-        const keys = symbols.slice((i * 6) / count, ((i + 1) * 6) / count);
-        const tags = keys.map((key) => `<b data-key="${key}">${key}</b>`).join("");
-        return `<div>Node 0${i + 1}<span>${tags}</span></div>`;
-      });
-      return {
-        html: flow("Producer · 6 series", nodes, "S3 · Iceberg tables"),
-        status:
-          "Node 01 schedules · " + count + " active node" + (count === 1 ? "" : "s") + " · 1 shared bucket",
-        disabled: [count === 1, count === 3],
-      };
-    },
   },
   {
     title: "Publish a new field in one commit",
@@ -166,7 +152,7 @@ const lessons = [
 ];
 
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const stacked = matchMedia("(min-width: 881px) and (min-height: 640px)");
+
 
 // Keep the same symbols visually attached to their old positions while ownership changes.
 function layout(model) {
@@ -176,21 +162,9 @@ function layout(model) {
 
 function walkthrough() {
   const model = find("#model");
-  const chapters = find(".chapters");
   const states = lessons.map((lesson) => lesson.initial);
-  const names = ["Live cluster", "Bulk ingestion", "Backtesting"];
   let active;
-  const buttons = lessons.map((lesson, i) => {
-    const chapter = document.createElement("div");
-    chapter.className = "chapter";
-    chapter.innerHTML = `<button aria-pressed="false">${names[i]}</button>
-      <div><h3>${lesson.title}</h3><p>${lesson.description}</p>
-      <a class="link" href="${lesson.page}">${lesson.link} →</a></div>`;
-    chapters.append(chapter);
-    const button = chapter.querySelector("button");
-    button.onclick = () => select(i);
-    return button;
-  });
+  const cluster = clusterDemo(() => render(true), reducedMotion);
   const actions = [-1, 1].map((delta) => {
     const button = document.createElement("button");
     button.onclick = () => {
@@ -201,21 +175,28 @@ function walkthrough() {
     find("#actions").append(button);
     return button;
   });
-  function select(index) {
-    if (active === index) return;
+  switcher("#explore", (index) => {
     active = index;
-    buttons.forEach((b, i) => b.setAttribute("aria-pressed", i === index));
-    find("#lesson").textContent = names[index] + " / Interactive example";
+    const lesson = lessons[index];
+    find("#lesson").textContent = lesson.title;
+    find("#description").textContent = lesson.description;
+    find("#guide").href = lesson.page;
+    find("#guide").textContent = lesson.link + " →";
+    find("#fault-demo").hidden = find("#timing").hidden = index !== 0;
+    cluster.reset();
     render(false);
-  }
+  });
   function render(moving) {
     const lesson = lessons[active];
-    const { html, status, labels, disabled } = lesson.draw(states[active]);
+    const state = states[active];
+    const { html, status, labels, disabled, phase } = active === 0 ? cluster.draw(state) : lesson.draw(state);
+    find("#phase").textContent = phase || "Interactive example";
     const old = moving && !reducedMotion.matches ? layout(model) : null;
     model.innerHTML = html;
     model.dataset.mode = ["live", "bulk", "matrix"][active];
     model.dataset.step = states[active];
     find("#status").textContent = status;
+    if (active === 0) cluster.showRetries(model);
     actions.forEach((button, i) => {
       button.disabled = disabled[i];
       button.textContent = (labels || lesson.buttons)[i];
@@ -232,18 +213,6 @@ function walkthrough() {
       }
     }
   }
-  select(0);
-
-  // Only a chapter crossing the reading line changes the example. Manual choices stick in between.
-  let previous;
-  function follow() {
-    if (!stacked.matches || reducedMotion.matches || find("#actions :focus-visible")) return;
-    const index = Math.max(0, buttons.findLastIndex((b) => b.getBoundingClientRect().top < innerHeight * 0.53));
-    if (index !== previous) select(index);
-    previous = index;
-  }
-  window.addEventListener("scroll", follow, { passive: true });
-  follow();
 }
 walkthrough();
 
@@ -378,5 +347,5 @@ const entrances = new IntersectionObserver((entries) => {
     }
   }
 });
-document.querySelectorAll(".stats, .terminal, .columns, .diagram, #report, #fault-demo, .snippet")
+document.querySelectorAll(".stats, .terminal, .columns, .diagram, #report, .snippet")
   .forEach((el) => entrances.observe(el));

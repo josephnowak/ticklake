@@ -8,80 +8,66 @@
   const select = find("#instrument");
   const copy = find("#copy-program");
   const code = find("#example");
-  let program, reset;
+  const lab = pythonLab();
+  const languages = document.querySelectorAll(".languages button");
+  const tabs = document.querySelectorAll("[data-example]");
+  const guides = { write: 5, query: 7, subscribe: 8, mirror: 8, replay: 8, backtest: 9 };
+  let language = "python", mode = "write", program, reset;
+  try {
+    if (localStorage.getItem("ticklake-language") === "rust") language = "rust";
+  } catch {}
 
-  function render(index) {
+  function preview(symbol, values) {
+    const change = values.at(-1) / values[0] - 1;
+    const mean = values.reduce((sum, p) => sum + p, 0) / values.length;
+    const [result, label, description] = {
+      write: [values.length, "rows published", "One commit makes the whole batch visible."],
+      query: [mean.toFixed(2), "mean price", "Filter by symbol and average the matching prices."],
+      subscribe: [values.length, "new ticks", "Consume every new batch as it arrives."],
+      mirror: [values.at(-1).toFixed(2), "latest price", "Keep the last three ticks in local memory."],
+      replay: ["2×", "replay speed", "Read stored ticks in time order at twice the original speed."],
+      backtest: [(100 * change).toFixed(2) + "%", "buy and hold", "Buy the first tick and sell the last."],
+    }[mode];
+    find("#sample-result").innerHTML = `<strong>${result}</strong> ${label}<p>${description}</p>`;
+    const view = find("#sample-view");
+    const time = i => "09:30:" + String(i).padStart(2, "0");
+    if (mode === "query" || mode === "backtest") {
+      const low = Math.min(...values);
+      const range = Math.max(...values) - low;
+      const y = value => 84 - 76 * (value - low) / range;
+      const points = values.map((value, i) => [5 + i * 350 / (values.length - 1), y(value)]);
+      view.innerHTML = `<svg id="spark" viewBox="0 0 360 92" preserveAspectRatio="none" aria-hidden="true">
+        ${mode === "query" ? `<path class="mean" d="M0 ${y(mean)}H360"/>` : ""}
+        <polyline pathLength="1" points="${points.join(" ")}"/>
+        ${points.map(([x, h], i) => `<circle cx="${x}" cy="${h}" r="3"><title>${values[i].toFixed(2)}</title></circle>`).join("")}
+      </svg><div class="scale"><span>${time(0)} · ${values[0].toFixed(2)}</span>
+        <span>${time(10)} · ${values.at(-1).toFixed(2)}</span></div>`;
+      return;
+    }
+    const rows = values.map((price, i) => `<div class="sample-row"><span>${time(i)}</span>
+      <span>${symbol}</span><b>${price.toFixed(2)}</b></div>`);
+    view.innerHTML = `<small>${mode === "mirror" ? "Local window" : mode === "replay" ? "Stored ticks" : "Incoming batch"}</small>
+      <div class="tape"><div class="${mode}">${(mode === "mirror" ? rows.slice(-3) : rows).join("")}</div></div>`;
+  }
+
+  function render() {
     const symbol = select.value;
     const values = prices[symbol];
-    const change = values.at(-1) / values[0] - 1;
-    const setup = `from datetime import datetime, timedelta
-
-import pyarrow as pa
-import ticklake
-
-lake = ticklake.connect("memory://sample")
-table = "market.trades"
-prices = [${values.join(", ")}]
-start = datetime(2026, 1, 5, 9, 30)
-ticks = pa.table({
-    "symbol": ["${symbol}"] * len(prices),
-    "time": [start + timedelta(seconds=i) for i in range(len(prices))],
-    "price": prices,
-})
-lake.create_table(table, ticks.schema, key="symbol", time="time")
-`;
-    const examples = [
-      {
-        guide: "guide-5",
-        label: "rows published",
-        result: values.length,
-        code: `# Write all ticks in one commit
-lake.write(table, ticks)
-
-rows = lake.read(table)
-print(rows.num_rows)`,
-      },
-      {
-        guide: "guide-7",
-        label: "last price",
-        result: values.at(-1).toFixed(2),
-        code: `lake.write(table, ticks)
-rows = lake.read(
-    table, where={"symbol": "${symbol}"}
-)
-ordered = rows.sort_by("time")
-print(ordered["price"][-1].as_py())`,
-      },
-      {
-        guide: "guide-8",
-        label: "rows in the live batch",
-        result: values.length,
-        code: `node = lake.serve("demo", log=False)
-with lake.subscribe(table) as live:
-    live.next(0.1)
-    with lake.producer(table, "feed") as feed:
-        feed.write(ticks)
-        batch = live.next(timeout=10)
-        if batch is not None:
-            print(batch.num_rows)`,
-      },
-      {
-        guide: "quickstart",
-        label: "buy and hold return",
-        result: (change > 0 ? "+" : "") + (100 * change).toFixed(2) + "%",
-        code: `lake.write(table, ticks)
-rows = lake.read(table).sort_by("time")
-p = rows["price"].to_numpy()
-
-# Buy the first tick, sell the last
-print(f"{p[-1] / p[0] - 1:+.2%}")`,
-      },
-    ];
-    const example = examples[index];
-    program = setup + "\n" + example.code + "\n";
+    const python = language === "python";
+    const example = (python ? pythonExample : rustExample)(mode, symbol, values);
+    program = example.program;
+    languages.forEach(b => b.setAttribute("aria-pressed", b.dataset.lang === language));
+    tabs.forEach(b => b.setAttribute("aria-pressed", b.dataset.example === mode));
+    find("#language-intro").textContent = python
+      ? "Write Polars DataFrames, run lazy queries and backtest with NumPy. Explore the sample output or copy a complete local program."
+      : "Write Arrow batches and query them with Ticklake’s async Rust API. Explore the sample output or copy a complete local program.";
+    find("#filename").textContent = python ? "Python / trades.py" : "Rust / main.rs";
+    find(".requirements").textContent = example.install;
+    clearTimeout(reset);
+    copy.firstChild.textContent = "Copy program ";
     // Tokenize only our own short snippets. Keep the executable program as plain text.
     code.replaceChildren();
-    for (const token of example.code.split(/(#[^\n]*|"[^"]*"|\b(?:with|as|if|is|not|None|print|False)\b)/)) {
+    for (const token of example.snippet.split(/(#[^\n]*|"[^"]*"|\b(?:with|as|if|is|not|None|print|False)\b)/)) {
       if (!token) continue;
       const style = token.startsWith("#") ? "i" : token.startsWith('"') ? "b" : /^\w+$/.test(token) ? "em" : null;
       if (style) {
@@ -93,17 +79,26 @@ print(f"{p[-1] / p[0] - 1:+.2%}")`,
       }
     }
     code.parentElement.scrollTop = code.parentElement.scrollLeft = 0;
-    find("#example-guide").href = "docs.html#" + example.guide;
-    find("#sample-result").innerHTML = `<strong>${example.result}</strong> ${example.label}
-      <small>${symbol} · ${values.length} sample prices</small>`;
-    const low = Math.min(...values);
-    const range = Math.max(...values) - low;
-    const points = values.map((value, i) => [5 + i * 350 / (values.length - 1), 84 - 76 * (value - low) / range]);
-    find("#spark").innerHTML = `<polyline pathLength="1" points="${points.join(" ")}"/>` +
-      points.map(([x, y], i) => `<circle cx="${x}" cy="${y}" r="3"><title>${values[i].toFixed(2)}</title></circle>`).join("");
-    select.onchange = () => render(index);
+    const guide = find("#example-guide");
+    guide.href = "docs.html#guide-" + guides[mode];
+    guide.textContent = python ? "Open Python guide →" : "Open Rust guide →";
+    preview(symbol, values);
+    lab(language, symbol, values);
   }
-
+  languages.forEach(button => {
+    button.onclick = () => {
+      language = button.dataset.lang;
+      try { localStorage.setItem("ticklake-language", language); } catch {}
+      render();
+    };
+  });
+  tabs.forEach(button => {
+    button.onclick = () => {
+      mode = button.dataset.example;
+      render();
+    };
+  });
+  select.onchange = render;
   copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(program);
@@ -117,5 +112,5 @@ print(f"{p[-1] / p[0] - 1:+.2%}")`,
     clearTimeout(reset);
     reset = setTimeout(() => { copy.firstChild.textContent = "Copy program "; }, 2000);
   };
-  switcher("#playground", render);
+  render();
 })();

@@ -6,7 +6,7 @@
 <div class="dropdown">
 <button aria-expanded="false" aria-controls="topics">Product <span>⌄</span></button>
 <div id="topics" hidden>
-<a href="index.html#playground">Python playground</a>
+<a href="index.html#playground">Explore Ticklake</a>
 <a href="index.html#explore">Interactive overview</a>
 <a href="index.html#workloads">Use cases</a>
 <a href="cluster.html">Cluster architecture</a>
@@ -82,7 +82,8 @@
   const top = document.querySelector(".back-top");
   if (top) {
     const syncTop = () => {
-      top.hidden = scrollY < 500;
+      const hidden = scrollY < 500;
+      if (top.hidden !== hidden) top.hidden = hidden;
     };
     window.addEventListener("scroll", syncTop, { passive: true });
     syncTop();

@@ -1,6 +1,6 @@
 // The chart, scrubber and price tag share a seeded, eight-second market sample.
 (() => {
-  const canvas = document.querySelector(".visual canvas");
+  const canvas = document.querySelector("#trace");
   const ctx = canvas.getContext("2d");
   const cursor = document.querySelector(".cursor");
   const price = cursor.firstElementChild;
@@ -10,11 +10,6 @@
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const mobile = matchMedia("(max-width: 880px)");
   const clamp = (x) => Math.min(1, Math.max(0, x));
-  const peak = (x) => Math.exp(-x * x);
-  const ridge = (x) =>
-    0.57 - 0.13 * x - 0.29 * peak((x - 0.745) / 0.136) -
-    0.132 * peak((x - 0.38) / 0.09) + 0.06 * Math.sin(13 * x) -
-    0.15 * peak((x - 1.04) / 0.09);
   let seed = 193;
   function random() {
     seed = (seed * 16807) % 2147483647;
@@ -22,9 +17,9 @@
   }
   const last = Number(tick.max);
   const samples = Array.from({ length: last + 1 }, (_, i) =>
-    ridge(0.235 + 0.68 * i / last) - 0.023 * Math.sin(i * 0.62) + 0.053 * (random() - 0.5)
+    waveSurface.ridge(0.235 + 0.68 * i / last) - 0.023 * Math.sin(i * 0.62) + 0.053 * (random() - 0.5)
   );
-  let width, height, start, span, rows, spacing;
+  let width, height, start, span;
   let progress = Number(tick.value);
   let phase = 0;
   let entrance = reduced.matches ? 1 : 0;
@@ -36,53 +31,63 @@
   let influence = 0;
   const xAt = (i) => start + span * i / last;
 
-  // Cache the surface projection and the phase of each point until the layout changes.
+  // Keep the heavier layer off the UI thread. Only the most recent pending frame matters.
+  let layer = document.querySelector("#surface");
+  let worker, busy = false, pending, newSize;
+  let lastPaint = -Infinity;
+  function paint(state) {
+    if (!worker) {
+      waveSurface.paint(state);
+    } else if (busy) {
+      pending = state;
+    } else {
+      busy = true;
+      worker.postMessage({ ...state, size: newSize });
+      newSize = null;
+    }
+  }
+
+  function fallback() {
+    worker?.terminate();
+    worker = null;
+    const replacement = layer.cloneNode();
+    layer.replaceWith(replacement);
+    layer = replacement;
+    resize();
+  }
+  if (location.protocol !== "file:" && layer.transferControlToOffscreen && window.Worker) {
+    try {
+      worker = new Worker("surface.js");
+      worker.onerror = fallback;
+      worker.onmessage = () => {
+        busy = false;
+        if (pending) paint(pending);
+        pending = null;
+      };
+      const target = layer.transferControlToOffscreen();
+      worker.postMessage({ canvas: target }, [target]);
+    } catch {
+      fallback();
+    }
+  }
+
   function resize() {
     width = canvas.clientWidth;
     height = canvas.clientHeight;
+    if (!width || !height) return;
     const scale = Math.min(2, devicePixelRatio);
     canvas.width = width * scale;
     canvas.height = height * scale;
     ctx.setTransform(scale * width, 0, 0, scale * height, 0, 0);
     start = mobile.matches ? 0.09 : 0.3;
     span = 0.92 - start;
-    spacing = Math.max(3.6, width / 175);
-    const depth = mobile.matches ? 44 : 76;
-    rows = Array.from({ length: depth }, (_, j) => {
-      const z = j / depth;
-      const swell = Math.sin(z * Math.PI);
-      const points = [];
-      for (let i = -18; i < width / spacing + 22; i++) {
-        const x = (i + z * 15 * Math.sin(z * 4 + i * 0.017) - 4) * spacing / width;
-        const y = (ridge(x + 0.16 * z) + 0.07) * (1 - z) +
-          (0.765 + 0.055 * Math.sin(x * 13 + 1)) * z;
-        points.push({ x, y, a: x * 11 - z * 6 + 1, b: x * 6 + z * 8 });
-      }
-      return { points, swell, z };
-    });
+    const size = { width, height, scale, mobile: mobile.matches };
+    if (worker) newSize = size;
+    else waveSurface.resize(layer, size);
     draw();
   }
 
-  function surface(head, reveal) {
-    for (const { points, z, swell } of rows) {
-      ctx.fillStyle = z < 0.2 ? "#afffe1" : z < 0.5 ? "#65ffc0" : "#27dc95";
-      ctx.globalAlpha = (0.28 + 0.69 * swell) * clamp((1 - z) * 4);
-      const size = spacing * (0.27 + 0.28 * z);
-      for (const { x, y, a, b } of points) {
-        const dx = x - head + z * 0.11;
-        const wake = Math.max(0, 1 - Math.abs(dx) * 10);
-        const ripple = pointer && influence
-          ? influence * Math.max(0, 1 - Math.hypot(x - pointer.x, y - pointer.y) * 4)
-          : 0;
-        const h = y + swell * (0.108 * Math.sin(a - phase) + 0.082 * Math.sin(b + phase * 0.7)) +
-          0.02 * Math.sin(b - phase) - 0.065 * ripple - wake * wake * 0.04 +
-          (1 - reveal) * (0.28 + 0.15 * Math.sin(a + b));
-        ctx.fillRect(x + 0.009 * Math.sin(b + phase), h, size / width, size / height);
-      }
-    }
-  }
-
-  function draw() {
+  function draw(now) {
     if (!width || !height) return;
     ctx.clearRect(0, 0, 1, 1);
     const reveal = 1 - (1 - entrance) ** 3;
@@ -90,7 +95,12 @@
     const i = Math.floor(index);
     const head = xAt(index);
     const y = samples[i] + (samples[Math.min(i + 1, last)] - samples[i]) * (index - i);
-    surface(head, reveal);
+    // Keep the price trace fluid while limiting particle redraws on high refresh displays.
+    const interval = worker && !mobile.matches ? 1000 / 30 : 1000 / 20;
+    if (now === undefined || now - lastPaint >= interval - 1) {
+      lastPaint = now ?? -Infinity;
+      paint({ head, reveal, phase, pointer, influence });
+    }
     // Crossfade the finished line into the faint guide before restarting the sample.
     const opacity = 1 - clamp((progress - last - 4) / 8);
     cursor.style.opacity = opacity;
@@ -141,13 +151,14 @@
     else progress = (progress + dt * 20) % (last + 12);
     phase += dt * 0.55;
     influence += ((pointer ? 1 : 0) - influence) * Math.min(1, dt * 7);
-    draw();
+    draw(now);
     frame = requestAnimationFrame(advance);
   }
+  let scrollTimer;
   function sync() {
     cancelAnimationFrame(frame);
     previous = null;
-    if (playing && visible && !document.hidden) frame = requestAnimationFrame(advance);
+    if (playing && visible && !document.hidden && !scrollTimer) frame = requestAnimationFrame(advance);
     play.setAttribute("aria-label", (playing ? "Pause" : "Play") + " sample ticks");
     play.querySelector("path").setAttribute("d", playing ? "M5 4h5v16H5zM14 4h5v16h-5z" : "M7 4v16l13-8z");
   }
@@ -179,6 +190,18 @@
   reduced.onchange = () => {
     if (reduced.matches) seek(Number(tick.value));
   };
+  window.addEventListener("scroll", () => {
+    if (!playing || !visible) return;
+    if (!scrollTimer) {
+      cancelAnimationFrame(frame);
+      pending = null;
+    }
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => {
+      scrollTimer = null;
+      sync();
+    }, 140);
+  }, { passive: true });
   document.addEventListener("visibilitychange", sync);
   new IntersectionObserver(([entry]) => {
     visible = entry.isIntersecting;
