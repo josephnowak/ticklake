@@ -206,3 +206,51 @@ Reads get slower with the number of batches here, too, but less than above: part
 * Subscribers, the log and bars, which work on batches as they came.
 * With 16 groups a reader can see half of a batch. A node must not allow that, and what it costs is not known.
 * Joins run on the thread of the producer. In the background they would delay it less, and cost the same.
+
+## All of memory to S3 while rows come
+
+2026-12-30, `saves`, m8i.4xlarge (16 vCPU, 65 GB), S3 Express in the same region. Four producers decode batches, number their keys
+and append them. Every some seconds, or at 4 GiB of rows, everything in memory is set aside and written to S3 as LZ4 Parquet, while
+more rows come. A producer waits if there are twice 4 GiB. A reader asks for one key every 10 ms. 5,000 keys; each row has its own
+prices in cents and sizes, 12.5 bytes on S3. In every case the rows and bytes on S3 were compared with what was accepted.
+It is a model of the memory of a node: there is no network, log or subscriber in it.
+
+The rows by key are in the order of the file already, so `prepare_in_order` writes them without a lookup, a sort or another copy.
+The others are put together and sorted by `prepare`, much of it on one core; that could be divided, but not left out.
+
+Every 30 s or 4 GiB, as fast as it goes, mean of 2 runs. Million rows per second; "pause" is the longest that a batch took.
+
+| Batches of 1,000 | Accepted | During a save | Between | A save | Pause, ms | One key, ms | Memory, GB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `keys/row/16` | **19.4** | **15.6** | **23.0** | 39 | **27** | **0.06** | 10.9 |
+| `keys/row` | 18.0 | 15.1 | 20.6 | 38 | 28 | 0.47 | 10.9 |
+| `keys/column` | 13.5 | 10.4 | 15.1 | **40** | 35 | 1.2 | **10.2** |
+| `batches+sort` | 9.5 | 9.5 | 9.4 | 10.4 | 270 | 0.34 | 17.8 |
+| `batches` | 9.2 | 9.1 | 10.4 | 8.7 | 5,650 | 36 | 14.3 |
+| `batches+join` | 8.8 | 8.6 | 10.6 | 8.5 | 3,420 | 1.0 | 17.9 |
+| `one` | 8.4 | 7.9 | 20.9 | 7.5 | 7,360 | 3.5 | 14.3 |
+
+With batches of 100: `keys/row/16` 9.0, `keys/row` 7.6, `one` 6.5, `keys/column` 6.3, `batches+join` 4.9, `batches` 4.7,
+`batches+sort` 3.8. At one million rows per second none of them is slower during a save.
+
+Other cases, batches of 1,000, every 10 s or 4 GiB, mean of 2 runs. They ran inside Dask workers, where all layouts were slower than
+above, so compare only within this table. Accepted / a save, million rows per second:
+
+| | 5,000 keys | 1% of the rows late | 100,000 keys, 500 clusters |
+|---|---:|---:|---:|
+| `keys/row/16` | **16.6 / 30.8** | **16.4 / 29.0** | **9.6 / 26.1** |
+| `keys/row` | 13.7 / 32.1 | 13.5 / 30.1 | 9.4 / 26.1 |
+| `keys/column` | 11.2 / 31.8 | 11.0 / 29.0 | 6.9 / 26.6 |
+| `batches` | 9.3 / 7.7 | 7.0 / 5.4 | 6.2 / 5.4 |
+| `one` | 9.3 / 7.0 | 7.0 / 5.1 | 5.9 / 4.7 |
+| `batches+join` | 8.4 / 7.8 | 7.0 / 5.6 | 5.5 / 5.6 |
+| `batches+sort` | 5.5 / 9.2 | 5.4 / 9.1 | 3.0 / 7.1 |
+
+* A late row makes only its own key be sorted at the save.
+* To keep the keys in their order, instead of sorting their names for each part of a file, changed nothing that can be told from
+  noise with 5,000 keys: 16.6 against 16.5, and saves of 30.8 against 30.1. It was not compared with more keys.
+* `prepare_in_order` takes the rows of one partition. Around midnight, a table by day needs the rows of each key cut there.
+* Not measured: columns of text, new keys while rows come, and a node with all that it does.
+
+A first run was thrown away. Its producers sent the same 1.6 million rows again and again, so files had 3 bytes per row, and
+saves looked twice as fast.

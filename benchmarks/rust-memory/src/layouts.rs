@@ -2,6 +2,8 @@
 //!
 //! A row is a key and five values of 64 bits: the time, and four numbers. All give the same rows for the same question.
 
+use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use arrow_array::cast::AsArray;
@@ -15,8 +17,34 @@ pub const WIDTH: usize = 5;
 pub const NAMES: [&str; 6] = ["symbol", "time", "bid", "ask", "bid_size", "ask_size"];
 type Lanes = [Vec<u64>; WIDTH];
 
+/// The column by which keys are clustered, if there is one. It is the last, so that the others keep their places.
+pub const CLUSTER: &str = "underlying";
+
 /// The names of the keys, by their numbers.
-pub type Keys = Arc<Vec<String>>;
+pub struct Names {
+    names: Vec<String>,
+    /// Of each key, or nothing if the table has no clusters.
+    clusters: Vec<String>,
+    /// The keys by cluster and name. It changes only when a key is new, and all saves use it as it is.
+    order: Vec<u32>,
+}
+
+pub type Keys = Arc<Names>;
+
+impl Names {
+    pub fn new(names: Vec<String>, clusters: Vec<String>) -> Self {
+        let mut order: Vec<u32> = (0..names.len() as u32).collect();
+        order.sort_unstable_by_key(|&id| (clusters.get(id as usize), &names[id as usize]));
+        Self { names, clusters, order }
+    }
+}
+
+impl std::ops::Deref for Names {
+    type Target = [String];
+    fn deref(&self) -> &[String] {
+        &self.names
+    }
+}
 
 #[derive(Clone)]
 pub struct Input {
@@ -40,7 +68,8 @@ fn with_room(rows: usize) -> Lanes {
 
 /// Rows as whoever asked gets them.
 fn table(keys: &Keys, ids: impl Iterator<Item = u32>, lanes: Lanes) -> RecordBatch {
-    let names: ArrayRef = Arc::new(StringArray::from_iter_values(ids.map(|id| keys[id as usize].as_str())));
+    let ids: Vec<u32> = ids.collect();
+    let names: ArrayRef = Arc::new(StringArray::from_iter_values(ids.iter().map(|&id| keys[id as usize].as_str())));
     let mut columns = vec![(NAMES[0], names)];
     for (at, lane) in lanes.into_iter().enumerate() {
         let (rows, buffer) = (lane.len(), Buffer::from_vec(lane));
@@ -50,6 +79,10 @@ fn table(keys: &Keys, ids: impl Iterator<Item = u32>, lanes: Lanes) -> RecordBat
             Arc::new(Float64Array::new(ScalarBuffer::new(buffer, 0, rows), None))
         };
         columns.push((NAMES[at + 1], column));
+    }
+    if !keys.clusters.is_empty() {
+        let clusters = ids.iter().map(|&id| keys.clusters[id as usize].as_str());
+        columns.push((CLUSTER, Arc::new(StringArray::from_iter_values(clusters))));
     }
     RecordBatch::try_from_iter(columns).unwrap()
 }
@@ -73,9 +106,7 @@ fn by_key(ids: &[u32], keys: usize) -> (Vec<(u32, u32)>, Vec<u32>) {
 
 /// The numbers of all keys, in the order of their names.
 fn in_order(keys: &Keys) -> Vec<u32> {
-    let mut order: Vec<u32> = (0..keys.len() as u32).collect();
-    order.sort_unstable_by_key(|&id| &keys[id as usize]);
-    order
+    keys.order.clone()
 }
 
 /// All rows by key and time, as a file has them. `time` and `gather` find a row by its number.
@@ -120,6 +151,18 @@ pub trait Layout: Send + Sync {
     fn last(&self, ids: &[u32]) -> RecordBatch;
     /// Everything by key and time, ready to be written to a file.
     fn publish(&self) -> RecordBatch;
+    /// Some keys that are side by side, in the order of a file, if they are kept so: one of `parts` of about the same size.
+    fn group(&self, _part: usize, _parts: usize) -> Option<RecordBatch> {
+        None
+    }
+    /// Whether `group` has them.
+    fn is_in_order(&self) -> bool {
+        false
+    }
+    /// Everything in any order, for a writer of files that sorts by itself. As cheap as it goes.
+    fn rows(&self) -> RecordBatch {
+        self.publish()
+    }
 }
 
 /// The newest row of each key: its time, and where it is.
@@ -339,6 +382,11 @@ impl Layout for Batches {
         let gather = |rows: &[u32], at: usize, to: &mut Vec<u64>| to.extend(rows.iter().map(|&r| from[at][r as usize]));
         sorted(&self.keys, &ids, |row| from[0][row as usize] as i64, gather)
     }
+
+    fn rows(&self) -> RecordBatch {
+        let chunks = self.chunks();
+        concat_batches(chunks[0].rows.schema_ref(), chunks.iter().map(|chunk| &chunk.rows)).unwrap()
+    }
 }
 
 // One table to which every batch is copied, in blocks that never move, with the row before of the same key.
@@ -443,6 +491,14 @@ impl Layout for One {
             |rows: &[u32], at: usize, to: &mut Vec<u64>| to.extend(rows.iter().map(|&row| state.value(row, at)));
         sorted(&self.keys, &ids, |row| state.value(row, 0) as i64, gather)
     }
+
+    fn rows(&self) -> RecordBatch {
+        let state = self.state.read().unwrap();
+        let lane = |at: usize| state.blocks.iter().flat_map(|block| block.lanes[at].iter().copied()).collect();
+        // An array of texts wants to know how many come.
+        let ids: Vec<u32> = state.blocks.iter().flat_map(|block| block.ids.iter().copied()).collect();
+        table(&self.keys, ids.into_iter(), std::array::from_fn(lane))
+    }
 }
 
 // The rows of each key by themselves.
@@ -510,30 +566,44 @@ pub struct PerKey<O> {
     /// A key is in the one that the rest of its number says. The numbers are those of the first row of each key, so the keys
     /// of a producer are in all of them.
     groups: Vec<RwLock<Vec<OfKey<O>>>>,
+    /// Which keys of the order go to each part, for a number of parts. Nothing is added once somebody asked.
+    plans: Mutex<HashMap<usize, Arc<Vec<Range<usize>>>>>,
 }
 
 impl<O: Own> PerKey<O> {
     pub fn new(keys: &Keys, groups: usize) -> Self {
         let own = keys.len().div_ceil(groups);
         let group = |_| RwLock::new((0..own).map(|_| OfKey::default()).collect());
-        Self { keys: keys.clone(), groups: (0..groups).map(group).collect() }
+        Self { keys: keys.clone(), groups: (0..groups).map(group).collect(), plans: Mutex::default() }
     }
 
     /// The rows of some keys that are side by side, in the order of a file: one of `parts` that have about as many rows.
     pub fn part(&self, part: usize, parts: usize) -> RecordBatch {
-        let sorted = in_order(&self.keys);
-        let sizes: Vec<usize> = sorted.iter().map(|&id| self.with(id, |own| own.rows.len())).collect();
-        let whole: usize = sizes.iter().sum();
-        let mut before = 0;
-        let own = sorted.into_iter().zip(sizes).filter(|(_, size)| {
-            let at = before * parts / whole.max(1);
-            before += size;
-            at == part
-        });
-        let own: Vec<u32> = own.map(|(id, _)| id).collect();
-        // Nothing came late in this benchmark.
-        own.iter().for_each(|&id| self.with(id, |own| assert!(!own.is_late)));
-        self.of_keys(&own)
+        let plan = self.plans.lock().unwrap().entry(parts).or_insert_with(|| Arc::new(self.plan(parts))).clone();
+        let own = &self.keys.order[plan[part].clone()];
+        let rows = own.iter().map(|&id| self.with(id, |own| own.rows.len())).sum();
+        let (mut found, mut names) = (with_room(rows), Vec::with_capacity(rows));
+        for &id in own {
+            self.with(id, |own| own.copy(&mut found));
+            names.resize(found[0].len(), id);
+        }
+        table(&self.keys, names.into_iter(), found)
+    }
+
+    fn plan(&self, parts: usize) -> Vec<Range<usize>> {
+        let sizes: Vec<usize> = self.keys.order.iter().map(|&id| self.with(id, |own| own.rows.len())).collect();
+        let whole = sizes.iter().sum::<usize>().max(1);
+        let (mut plan, mut start, mut before) = (Vec::with_capacity(parts), 0, 0);
+        for part in 1..=parts {
+            let mut end = start;
+            while end < sizes.len() && (part == parts || before * parts < whole * part) {
+                before += sizes[end];
+                end += 1;
+            }
+            plan.push(start..end);
+            start = end;
+        }
+        plan
     }
 
     fn with<R>(&self, id: u32, act: impl FnOnce(&OfKey<O>) -> R) -> R {
@@ -543,6 +613,18 @@ impl<O: Own> PerKey<O> {
 }
 
 impl<O: Own> OfKey<O> {
+    /// The rows in the order of time. They came so, but for a key of which some were late.
+    fn copy(&self, to: &mut Lanes) {
+        if !self.is_late {
+            return self.rows.copy(to);
+        }
+        let mut order: Vec<u32> = (0..self.rows.len() as u32).collect();
+        order.sort_by_key(|&row| self.rows.time(row as usize));
+        for row in order {
+            to.iter_mut().zip(self.rows.row(row as usize)).for_each(|(lane, value)| lane.push(value));
+        }
+    }
+
     fn add(&mut self, row: [u64; WIDTH]) {
         let time = row[0] as i64;
         let at = self.rows.len();
@@ -599,6 +681,14 @@ impl<O: Own> Layout for PerKey<O> {
         table(&self.keys, std::iter::repeat_n(id, rows), found)
     }
 
+    fn group(&self, part: usize, parts: usize) -> Option<RecordBatch> {
+        Some(self.part(part, parts))
+    }
+
+    fn is_in_order(&self) -> bool {
+        true
+    }
+
     fn of_keys(&self, ids: &[u32]) -> RecordBatch {
         let (mut found, mut names) = (with_room(0), Vec::new());
         for &id in ids {
@@ -626,15 +716,7 @@ impl<O: Own> Layout for PerKey<O> {
         let (mut found, mut names) = (with_room(rows), Vec::with_capacity(rows));
         for id in in_order(&self.keys) {
             let own = own(id);
-            if own.is_late {
-                let mut order: Vec<usize> = (0..own.rows.len()).collect();
-                order.sort_by_key(|&row| own.rows.time(row));
-                for row in order {
-                    found.iter_mut().zip(own.rows.row(row)).for_each(|(lane, value)| lane.push(value));
-                }
-            } else {
-                own.rows.copy(&mut found);
-            }
+            own.copy(&mut found);
             names.resize(found[0].len(), id);
         }
         table(&self.keys, names.into_iter(), found)
@@ -655,5 +737,43 @@ pub fn layout(name: &str, keys: &Keys) -> Arc<dyn Layout> {
         "keys/row" => Arc::new(PerKey::<ByRow>::new(keys, 1)),
         "keys/row/16" => Arc::new(PerKey::<ByRow>::new(keys, 16)),
         _ => panic!("no layout {name}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::known;
+    use crate::live::Frames;
+
+    /// A file has the same rows in the same order, whatever they were kept in.
+    #[test]
+    fn parts_are_in_the_order_of_a_sort() {
+        // SAFETY: this is the only test, and it has no other thread yet.
+        unsafe {
+            std::env::set_var("KEYS", "600");
+            std::env::set_var("CLUSTERS", "17");
+            std::env::set_var("LATE", "20");
+        }
+        let (mut index, keys) = known(*crate::live::KEYS);
+        let frames = Frames::new(1, 100);
+        let made = ["batches", "one", "keys/row", "keys/row/16", "keys/column"].map(|name| layout(name, &keys));
+        for at in 0..700 {
+            let rows = frames.get(at);
+            let ids = Arc::new(index.number(&rows).unwrap().ids);
+            made.iter().for_each(|layout| layout.append(Input { rows: rows.clone(), ids: ids.clone() }));
+        }
+        let wanted = made[0].publish();
+        assert_eq!((wanted.num_rows(), wanted.num_columns()), (70_000, 7));
+        for layout in &made[1..] {
+            assert_eq!(layout.publish(), wanted);
+            assert_eq!(layout.rows().num_rows(), 70_000);
+        }
+        for parts in [1, 7, 82, 700] {
+            for layout in made.iter().filter(|layout| layout.is_in_order()) {
+                let all: Vec<_> = (0..parts).map(|part| layout.group(part, parts).unwrap()).collect();
+                assert_eq!(concat_batches(&wanted.schema(), &all).unwrap(), wanted);
+            }
+        }
     }
 }

@@ -4,13 +4,17 @@
 //!     rust-memory space [KEYS BATCH]     bytes, as the allocator counts them
 //!     rust-memory threads                several producers at once, with and without a reader
 //!     rust-memory node                   the node of ticklake as it is, over TCP
+//!     rust-memory live s3://bucket/testing/ticklake-RUN      all at once: producers, a reader, and segments that go to S3
+//!     rust-memory saves URL LAYOUT BATCH SECONDS LIMIT_MB PACED     all rows go to S3 every some seconds, or at a size
 //!     rust-memory durable s3://bucket/testing/ticklake-RUN   from memory to files on S3, which it deletes at the end
 //!
 //! Every line of the output is JSON. All layouts must give the same rows, or it stops.
 
 mod durable;
 mod layouts;
+mod live;
 mod node;
+mod saves;
 
 use std::alloc::{GlobalAlloc, Layout as Shape, System};
 use std::hint::black_box;
@@ -21,7 +25,7 @@ use std::time::Instant;
 use arrow_array::cast::AsArray;
 use arrow_array::types::Float64Type;
 use arrow_array::{ArrayRef, Float64Array, RecordBatch, StringArray, TimestampMicrosecondArray};
-use layouts::{Input, Keys, LAYOUTS, NAMES, layout};
+use layouts::{CLUSTER, Input, Keys, LAYOUTS, NAMES, Names, layout};
 use ticklake::core::Rng;
 use ticklake::node::{decode_batches, encode_batches};
 use ticklake::table::{KeyIndex, TableSpec};
@@ -75,19 +79,28 @@ pub fn name(key: usize) -> String {
     format!("SYM{key:06}")
 }
 
+/// What a key belongs to, in an order that is not that of the names.
+fn cluster(key: usize) -> String {
+    format!("U{:04}", key.wrapping_mul(7_919) % *live::CLUSTERS)
+}
+
 /// Quotes, a microsecond apart. Some keys have many more than others: the first percent of them has a tenth of all rows.
 pub fn quotes(rng: &mut Rng, keys: usize, rows: usize, first: i64, of: impl Fn(usize) -> usize) -> RecordBatch {
     let mut unit = || (rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
     let picks: Vec<usize> = (0..rows).map(|_| of((unit().powi(2) * keys as f64) as usize)).collect();
     let mut number = || -> ArrayRef { Arc::new(Float64Array::from_iter_values((0..rows).map(|_| unit()))) };
-    let columns: [(&str, ArrayRef); 6] = [
-        (NAMES[0], Arc::new(StringArray::from_iter_values(picks.into_iter().map(name)))),
+    let mut columns: Vec<(&str, ArrayRef)> = vec![
+        (NAMES[0], Arc::new(StringArray::from_iter_values(picks.iter().map(|&key| name(key))))),
         (NAMES[1], Arc::new(TimestampMicrosecondArray::from_iter_values(first..first + rows as i64))),
         (NAMES[2], number()),
         (NAMES[3], number()),
         (NAMES[4], number()),
         (NAMES[5], number()),
     ];
+    if *live::CLUSTERS > 0 {
+        let clusters = picks.iter().map(|&key| cluster(key));
+        columns.push((CLUSTER, Arc::new(StringArray::from_iter_values(clusters))));
+    }
     // As a node gets them: in the memory of the frame that came in, which has no room to spare.
     let frame = encode_batches(&[RecordBatch::try_from_iter(columns).unwrap()]).unwrap();
     decode_batches(bytes::Bytes::copy_from_slice(&frame)).unwrap().remove(0)
@@ -95,15 +108,22 @@ pub fn quotes(rng: &mut Rng, keys: usize, rows: usize, first: i64, of: impl Fn(u
 
 /// All keys, numbered in an order that has nothing to do with their names.
 fn known(keys: usize) -> (KeyIndex, Keys) {
-    let spec = TableSpec::new(&["symbol"], &[], Some("time"));
-    let mut index = KeyIndex::new(&["symbol"], spec.placement().unwrap());
+    let clustered: &[&str] = if *live::CLUSTERS > 0 { &[CLUSTER] } else { &[] };
+    let spec = TableSpec::new(&["symbol"], clustered, Some("time"));
+    let mut index = KeyIndex::new(&spec.identity(), spec.placement().unwrap());
     let mut order: Vec<usize> = (0..keys).collect();
     let rng = &mut Rng::new(3);
     (1..keys).rev().for_each(|at| order.swap(at, rng.below(at as u64 + 1) as usize));
+    let clusters: Vec<String> =
+        if clustered.is_empty() { Vec::new() } else { order.iter().map(|&key| cluster(key)).collect() };
     let names: Vec<String> = order.into_iter().map(name).collect();
     let column: ArrayRef = Arc::new(StringArray::from_iter_values(&names));
-    index.number(&RecordBatch::try_from_iter([("symbol", column)]).unwrap()).unwrap();
-    (index, Arc::new(names))
+    let mut columns = vec![("symbol", column)];
+    if !clusters.is_empty() {
+        columns.push((CLUSTER, Arc::new(StringArray::from_iter_values(&clusters))));
+    }
+    index.number(&RecordBatch::try_from_iter(columns).unwrap()).unwrap();
+    (index, Arc::new(Names::new(names, clusters)))
 }
 
 pub fn quantile(times: &mut [f64], part: f64) -> f64 {
@@ -366,6 +386,32 @@ fn main() {
         Some("threads") => threads(),
         Some("node") => node::run(),
         Some("durable") => durable::run(&std::env::args().nth(2).unwrap()),
-        _ => eprintln!("alone, space, threads, node or durable"),
+        Some("live") => {
+            let args: Vec<String> = std::env::args().collect();
+            live::all(&args[2], false);
+            live::all(&args[2], true);
+        }
+        Some("one-live") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            let run =
+                live::run(&args[0], &args[1], args[2].parse().unwrap(), args[3].parse().unwrap(), args[4] == "true");
+            tokio::runtime::Runtime::new().unwrap().block_on(run);
+        }
+        Some("saves") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            let case = saves::Case {
+                way: args[1].clone(),
+                batch: args[2].parse().unwrap(),
+                every: args[3].parse().unwrap(),
+                limit_mb: args[4].parse().unwrap(),
+                is_paced: args[5] == "true",
+            };
+            tokio::runtime::Runtime::new().unwrap().block_on(saves::run(&args[0], case));
+        }
+        Some("wipe") => {
+            let url = std::env::args().nth(2).unwrap();
+            tokio::runtime::Runtime::new().unwrap().block_on(durable::wipe(&url));
+        }
+        _ => eprintln!("alone, space, threads, node, durable, live, saves or wipe"),
     }
 }

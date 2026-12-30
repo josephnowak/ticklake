@@ -13,7 +13,7 @@
 //!
 //! `ADDRESS` is where a node listens, for clients on other machines. `SERVER_PID` can also be the address of a `cpu` there.
 //! A SHAPE of Ticklake with `+bars` also has a table with bars of a second, which the node keeps. `NAME` is that of a node.
-//! `AHEAD` is how many batches of a producer of Ticklake can be on their way.
+//! `MEMORY_GB` is the limit of a node, 6 if it is not set. `AHEAD` is how many batches of a producer of Ticklake can be on their way.
 //!
 //! Without a rate each producer sends as fast as it can. With one, a single producer gives away at the end of each window
 //! the rows that came in it, and somebody waits for them on the other side.
@@ -475,7 +475,7 @@ async fn node(url: &str, flush_ms: u64, flush_mb: usize, net: &str, log: Option<
     let mut settings = Serve::new(&std::env::var("NAME").unwrap_or("a".into()));
     settings.encrypt = net == "tls";
     settings.log = log.map(Into::into);
-    settings.limits.memory_bytes = 6 << 30;
+    settings.limits.memory_bytes = std::env::var("MEMORY_GB").map_or(6, |gb| gb.parse().unwrap()) << 30;
     settings.limits.flush_every = Duration::from_millis(flush_ms);
     settings.limits.flush_bytes = flush_mb << 20;
     let address = std::env::var("ADDRESS").unwrap_or("127.0.0.1:7420".into());

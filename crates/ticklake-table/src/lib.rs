@@ -37,4 +37,4 @@ pub use series::{
 };
 pub use spec::{Order, TableSpec};
 pub use tail::{Age, Data, FileRef, Piece, Selection, Tail};
-pub use write::{arrow_schema, conform, conform_to, last_of, named, size_of, sort_rows, stamp, write};
+pub use write::{RowGroup, arrow_schema, conform, conform_to, last_of, named, size_of, sort_rows, stamp, write};

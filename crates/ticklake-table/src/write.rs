@@ -173,6 +173,84 @@ pub(crate) async fn write_as(
     write_divided(table, ids, &spec, divided, quick, seen).await
 }
 
+/// Makes the rows of one row group. It is called when a core is free, so that few of them are in memory at once.
+pub type RowGroup = Box<dyn FnOnce() -> Result<RecordBatch> + Send>;
+
+/// Write rows of one partition that are in the order of the table already: nothing is looked up, sorted or taken again.
+/// Each group is a row group, and a file has as many as fit in it. They are `quick` files.
+pub(crate) async fn write_in_order(table: &Table, ids: &Ids, mut groups: Vec<RowGroup>) -> Result<Vec<DataFile>> {
+    let metadata = table.metadata();
+    let spec = TableSpec::of(metadata)?;
+    if spec.unique {
+        return Err(Error::invalid("a table with unique rows has to compare them"));
+    }
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let target = arrow_schema(metadata.current_schema())?;
+    // The first one says how they are encoded, and where they go.
+    let first = groups.remove(0);
+    let to = target.clone();
+    let first = cpu(move || conform_to(&to, &first()?)).await?;
+    let varied =
+        |at: &usize| first.column(*at).as_primitive_opt::<Float64Type>().is_some_and(|own| is_varied(own.values()));
+    let varied = (0..target.fields().len()).filter(varied).map(|at| target.field(at).name().clone()).collect();
+    let encoder = Arc::new(Encoder::new(metadata, target.clone(), &varied, true)?);
+    let partitions = metadata.default_partition_spec().clone();
+    let place = Arc::new((metadata.current_schema().clone(), partitions));
+    let key_of = |rows: &RecordBatch, place: &(SchemaRef, PartitionSpecRef)| -> Result<Option<PartitionKey>> {
+        if place.1.is_unpartitioned() || rows.num_rows() == 0 {
+            return Ok(None);
+        }
+        let mut found = divide(place.0.clone(), place.1.clone(), rows)?;
+        if found.len() > 1 {
+            return Err(Error::invalid("these rows are of several partitions"));
+        }
+        Ok(found.pop().map(|(key, _)| key))
+    };
+    let key = key_of(&first, &place)?;
+    let path = key.as_ref().map(PartitionKey::to_path);
+    let names = Names::new(metadata, key.as_ref(), ids)?;
+    let each = (spec.split.bytes / (size_of(&first) as u64).max(1)).max(1) as usize;
+    let mut all: Vec<RowGroup> = vec![Box::new(move || Ok(first))];
+    all.append(&mut groups);
+    let mut files = Vec::new();
+    while !all.is_empty() {
+        let rest = all.split_off(each.min(all.len()));
+        files.push(std::mem::replace(&mut all, rest));
+    }
+    let upload = Upload::new(table);
+    let jobs = files.into_iter().enumerate().map(|(at, own)| {
+        let (encoder, upload, names) = (encoder.clone(), &upload, &names);
+        let (target, place, path) = (target.clone(), place.clone(), path.clone());
+        async move {
+            let (mut file, groups) = encoder.assemble()?;
+            let groups = Arc::new(groups);
+            let jobs = own.into_iter().enumerate().map(|(at, make)| {
+                let (encoder, groups, target) = (encoder.clone(), groups.clone(), target.clone());
+                let (place, path) = (place.clone(), path.clone());
+                cpu(move || {
+                    let rows = conform_to(&target, &make()?)?;
+                    if rows.num_rows() > 0 && key_of(&rows, &place)?.as_ref().map(PartitionKey::to_path) != path {
+                        return Err(Error::invalid("these rows are of several partitions"));
+                    }
+                    let mut nans = HashMap::new();
+                    count_nans(encoder.schema(), &rows, &mut nans);
+                    Ok((groups.encode(at, std::iter::once(Ok(rows)))?, nans))
+                })
+            });
+            let mut nans = HashMap::<i32, u64>::new();
+            for done in futures_util::future::try_join_all(jobs).await? {
+                file.append(done.0)?;
+                done.1.into_iter().for_each(|(column, count)| *nans.entry(column).or_default() += count);
+            }
+            let one = cpu(move || file.finish(&encoder, nans)).await?;
+            Ok(vec![upload.store(names.path(at), names.place(one)).await?])
+        }
+    });
+    upload.all(stream::iter(jobs), cores()).await
+}
+
 /// Write the files of some partitions.
 pub(crate) async fn write_divided(
     table: &Table,

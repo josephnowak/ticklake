@@ -14,7 +14,8 @@ use ticklake::table::{KeyIndex, SeriesTable, TableSpec};
 use ticklake::{open_store, share};
 use ticklake_store::{Condition, SharedStore};
 
-use crate::layouts::{ByRow, Input, Keys, Layout, NAMES, PerKey};
+use crate::layouts::{ByRow, CLUSTER, Input, Keys, Layout, NAMES, PerKey};
+use crate::live::CLUSTERS;
 use crate::{START, known, quantile, quotes};
 
 const KEYS: usize = 5_000;
@@ -27,20 +28,27 @@ struct Segment {
     keys: Arc<PerKey<ByRow>>,
 }
 
-struct Place {
-    store: SharedStore,
-    table: Arc<SeriesTable>,
+pub struct Place {
+    pub store: SharedStore,
+    pub table: Arc<SeriesTable>,
 }
 
-async fn place(url: &str) -> Place {
+pub async fn place(url: &str) -> Place {
     let store = open_store(url).await.unwrap();
     let client = Client::new(share(store.clone(), url, None));
     let kinds = [PrimitiveType::String, PrimitiveType::Timestamp].into_iter().chain(vec![PrimitiveType::Double; 4]);
     let fields = NAMES.iter().zip(kinds).enumerate();
     let fields =
         fields.map(|(at, (name, kind))| Arc::new(NestedField::required(at as i32 + 1, *name, Type::Primitive(kind))));
+    let mut fields: Vec<_> = fields.collect();
+    let mut clusters = Vec::new();
+    if *CLUSTERS > 0 {
+        let kind = Type::Primitive(PrimitiveType::String);
+        fields.push(Arc::new(NestedField::required(fields.len() as i32 + 1, CLUSTER, kind)));
+        clusters.push(CLUSTER);
+    }
     let schema = Schema::builder().with_fields(fields).build().unwrap();
-    let spec = TableSpec::new(&["symbol"], &[], Some("time"));
+    let spec = TableSpec::new(&["symbol"], &clusters, Some("time"));
     Place { table: client.create_table("market.quotes", &spec, schema).await.unwrap(), store }
 }
 
@@ -176,10 +184,18 @@ pub async fn run(url: &str) {
             quantile(&mut speeds, 0.5)
         );
     }
-    let mut left = s3.store.list("").await.unwrap();
-    let count = left.len();
-    while let Some(object) = left.pop() {
-        s3.store.delete(&object.key).await.unwrap();
+    wipe(url).await;
+}
+
+/// Delete what a run has written.
+pub async fn wipe(url: &str) {
+    assert!(url.contains("/testing/ticklake-"), "only runs of this benchmark are deleted");
+    let store = open_store(url).await.unwrap();
+    let found = store.list("").await.unwrap();
+    let gone = found.iter().map(|object| store.delete(&object.key));
+    stream::iter(gone).buffer_unordered(64).try_collect::<Vec<_>>().await.unwrap();
+    let left = store.list("").await.unwrap().len();
+    if left > 0 {
+        println!("# {left} objects are left");
     }
-    println!("# deleted {count}, left {}", s3.store.list("").await.unwrap().len());
 }
