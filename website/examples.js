@@ -153,7 +153,7 @@ ${helper}
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let lake = Lake::open("memory://sample").await?;
-    let data = vec![${values.join(", ")}];
+    let data = vec![${values.map((p) => Number(p).toFixed(2)).join(", ")}];
     let times: Vec<i64> = (0..data.len()).map(|i| 1767605400000000 + i as i64 * 1_000_000).collect();
     let columns: [(&str, ArrayRef); 3] = [
         ("symbol", Arc::new(StringArray::from(vec!["${symbol}"; data.len()]))),
