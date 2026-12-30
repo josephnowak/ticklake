@@ -67,7 +67,6 @@ It chooses correctness over availability: while it is not clear who owns a key, 
 | Direct S3 reads on your CPU or GPU | The goal is to let you choose which hardware on your own machine handles a read, whether you run SQL locally or use the Ticklake package. Ticklake would fetch only the data you need directly from S3, then decompress and decode it on your chosen device. For AI training or numerical calculations, you could read compressed data into GPU memory and use it there without copying expanded batches from the CPU. We’ll evaluate Vortex for this once Apache Iceberg supports it natively. |
 | Semi-dense files | Evaluated for financial matrices and deferred. The prototype accelerated sparse reads, but the benefits across a full backtest dataset did not justify maintaining a custom layout. |
 | PostgreSQL wire protocol | Planned. The goal is to let PostgreSQL clients query Ticklake through familiar drivers. Today, use [DataFusion or Arrow Flight SQL](sql.md). |
-| InfluxDB protocol compatibility | Expand compatibility with existing InfluxDB clients. The [HTTP gateway](gateway.md) already accepts line-protocol writes at `/write` and `/api/v2/write`. |
 
 ### Why semi-dense files help financial workloads
 
