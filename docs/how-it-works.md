@@ -64,6 +64,7 @@ It chooses correctness over availability: while it is not clear who owns a key, 
 |---|---|
 | Node-to-node replication | Deferred to keep v1 simple. Today the producer keeps a copy of each batch until the owning node publishes it to S3. We plan to keep an additional copy on another node so it can recover unpublished batches if both the producer and the owner fail. S3 publication would still mark the batch as durable. |
 | Vortex data files | We plan to wait for native Apache Iceberg support for Vortex so we can use a standard table layout and avoid a Ticklake-specific format. |
+| Heterogeneous hardware for S3 reads | Explore letting each worker choose a CPU or GPU path to fetch compressed data directly from S3 and decompress it locally. For AI training and numerical calculations, the goal is to decompress batches in GPU memory and use them there, avoiding a copy of the expanded data from CPU to GPU. Vortex is one candidate to evaluate once Apache Iceberg supports it natively. |
 | Semi-dense files | Evaluated for financial matrices and deferred. The prototype accelerated sparse reads, but the benefits across a full backtest dataset did not justify maintaining a custom layout. |
 | PostgreSQL wire protocol | Planned. The goal is to let PostgreSQL clients query Ticklake through familiar drivers. Today, use [DataFusion or Arrow Flight SQL](sql.md). |
 | InfluxDB protocol compatibility | Expand compatibility with existing InfluxDB clients. The [HTTP gateway](gateway.md) already accepts line-protocol writes at `/write` and `/api/v2/write`. |
@@ -118,7 +119,7 @@ A separate [experimental index study](../benchmarks/rust-indexes/RESULTS.md) tes
 | Detecting gaps in a feed | none, except in order books (`unknown`) |
 | Thousands of mirrors or subscribers with different keys | about 2,000 on a node with 2 cores, at 100,000 rows/s in batches of 10 ms. With more it takes fewer rows from producers ([measured](../benchmarks/rust-mirrors/RESULTS.md)). Those that want the same keys share the work, and more nodes divide it |
 | Row ids of Iceberg v3 in compactions | not kept. Nothing here uses them |
-| GPU | nothing |
+| GPU acceleration | Ticklake currently decompresses data on the CPU. Applications handle transfers to GPU memory. |
 | Measured on S3 Standard, with more than three nodes | not yet |
 | Bars on more than one core | a node folds bars with one core, about 13 M rows/s. Bursts of several producers wait for it |
 
