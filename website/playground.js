@@ -23,6 +23,7 @@
     const [result, label, description] = {
       write: [values.length, "rows published", "One commit makes the whole batch visible."],
       query: [mean.toFixed(2), "mean price", "Filter by symbol and average the matching prices."],
+      sql: [Math.max(...values).toFixed(2), "highest price", "DataFusion finds the highest trade price for " + symbol + "."],
       subscribe: [values.length, "new ticks", "Consume every new batch as it arrives."],
       mirror: [values.at(-1).toFixed(2), "latest price", "Keep the last three ticks in local memory."],
       replay: ["2×", "replay speed", "Read stored ticks in time order at twice the original speed."],
@@ -31,7 +32,7 @@
     find("#sample-result").innerHTML = `<strong>${result}</strong> ${label}<p>${description}</p>`;
     const view = find("#sample-view");
     const time = i => "09:30:" + String(i).padStart(2, "0");
-    if (mode === "query" || mode === "backtest") {
+    if (["query", "sql", "backtest"].includes(mode)) {
       const low = Math.min(...values);
       const range = Math.max(...values) - low;
       const y = value => 84 - 76 * (value - low) / range;
@@ -80,8 +81,8 @@
     }
     code.parentElement.scrollTop = code.parentElement.scrollLeft = 0;
     const guide = find("#example-guide");
-    guide.href = "docs.html#guide-" + guides[mode];
-    guide.textContent = python ? "Open Python guide →" : "Open Rust guide →";
+    guide.href = mode === "sql" ? "docs.html#sql" : "docs.html#guide-" + guides[mode];
+    guide.textContent = mode === "sql" ? "Open SQL guide →" : python ? "Open Python guide →" : "Open Rust guide →";
     preview(symbol, values);
     lab(language, symbol, values);
   }

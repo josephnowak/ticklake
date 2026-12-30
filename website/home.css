@@ -305,6 +305,8 @@ button.reading-bar:hover .track span { background: #b7ffda; }
   .switch { margin: 20px 0; }
   .switch button { padding: 10px 8px; }
   #playground .switch { display: grid; grid-template-columns: repeat(3, 1fr); }
+  #playground .switch button:last-child { grid-column: 1 / -1; }
+  .intro .eyebrow { font-size: clamp(9px, 2.6vw, 12px); gap: 7px; }
   #playground .switch button { justify-content: center; padding-inline: 5px; }
   .toolbar small { font-size: 10px; }
   #copy-program, #instrument { font-size: 11px; }

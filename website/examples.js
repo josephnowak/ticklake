@@ -1,3 +1,9 @@
+function highPriceSQL(symbol) {
+  return `SELECT MAX(price) AS price
+FROM market.trades
+WHERE symbol = '${symbol}'`;
+}
+
 // Each snippet has a complete, independent local program behind the copy button.
 function pythonExample(mode, symbol, values) {
   const snippets = {
@@ -14,6 +20,10 @@ query = (
     .select(pl.col("price").mean())
 )
 print(f"{query.collect().item():.2f}")`,
+    sql: `result = lake.sql("""
+${highPriceSQL(symbol)}
+""")
+print(result["price"][0].as_py())`,
     subscribe: `with lake.subscribe(table) as live:
     live.next(0.1)  # subscribe before writing
     with lake.producer(table, "feed") as feed:
@@ -82,6 +92,11 @@ println!("{count}");`,
 let p = prices(&rows);
 let mean = p.iter().sum::<f64>() / p.len() as f64;
 println!("{mean:.2}");`,
+    sql: `let sql = ticklake_sql::Sql::new(lake);
+let (_, rows) = sql.query("
+${highPriceSQL(symbol)}
+").await?;
+println!("{}", prices(&rows)[0]);`,
     subscribe: `let mut live = table.scan()
     .subscribe(Default::default()).await?;
 live.next(Duration::from_millis(100)).await?;
@@ -110,20 +125,21 @@ let mut replay = lake.client().replay(
 while let Some(batch) = replay.next().await? {
     println!("{:?}", prices(&[batch]));
 }`,
-    backtest: `// Replay yields rows in time order
-let mut replay = lake.client().replay(
-    table.name(), &Default::default(),
-    &Default::default(),
-).await?;
-let mut p = Vec::new();
-while let Some(batch) = replay.next().await? {
-    p.extend(prices(&[batch]));
-}
+    backtest: `use ticklake::{BatchSize, Calendar, MatrixScan};
+
+let size = times.len();
+let mut scan = MatrixScan::new(Calendar::Times(times));
+scan.size = BatchSize::Rows(size);
+scan.fields = Some(vec!["price".into()]);
+
+let mut batches = table.scan_matrix(scan).await?;
+let batch = batches.next().await?.ok_or("no ticks")?;
+let p = batch.field("price").ok_or("no prices")?;
 let change = p[p.len()-1] / p[0] - 1.0;
 println!("{:+.2}%", change * 100.0);`,
   };
   const live = mode === "subscribe" || mode === "mirror";
-  const helper = mode !== "write" && mode !== "subscribe" ? `
+  const helper = ["query", "mirror", "replay", "sql"].includes(mode) ? `
 fn prices(rows: &[RecordBatch]) -> Vec<f64> {
     rows.iter().flat_map(|batch| {
         let prices = batch.column_by_name("price").unwrap();
@@ -133,7 +149,7 @@ fn prices(rows: &[RecordBatch]) -> Vec<f64> {
 ` : "";
   const program = `// Cargo.toml dependencies
 // ticklake = "0.1"
-// tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+${mode === "sql" ? '// ticklake-sql = "0.1"\n' : ""}// tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 use std::sync::Arc;
 ${mode === "subscribe" ? "use std::time::Duration;\n" : ""}use ticklake::arrow_array::{ArrayRef, Float64Array, RecordBatch, StringArray, TimestampMicrosecondArray};
 use ticklake::{Lake, TableSpec};
@@ -145,7 +161,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let times: Vec<i64> = (0..data.len()).map(|i| 1767605400000000 + i as i64 * 1_000_000).collect();
     let columns: [(&str, ArrayRef); 3] = [
         ("symbol", Arc::new(StringArray::from(vec!["${symbol}"; data.len()]))),
-        ("time", Arc::new(TimestampMicrosecondArray::from(times))),
+        ("time", Arc::new(TimestampMicrosecondArray::from(${mode === "backtest" ? "times.clone()" : "times"}))),
         ("price", Arc::new(Float64Array::from(data))),
     ];
     let ticks = RecordBatch::try_from_iter(columns)?;
@@ -156,5 +172,5 @@ ${mode !== "write" && mode !== "subscribe" ? "    table.write(&ticks).await?;\n"
 ${live ? "    node.stop().await?;\n" : ""}    Ok(())
 }
 `;
-  return { snippet: snippets[mode], program, install: 'Cargo · ticklake + tokio' };
+  return { snippet: snippets[mode], program, install: "Cargo · ticklake + tokio" + (mode === "sql" ? " + ticklake-sql" : "") };
 }
