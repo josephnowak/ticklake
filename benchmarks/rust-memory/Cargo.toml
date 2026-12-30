@@ -1,0 +1,23 @@
+[package]
+name = "rust-memory"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not a part of the workspace: nothing else needs these structures.
+[workspace]
+
+[dependencies]
+arrow-array = "58.4"
+arrow-buffer = "58.4"
+arrow-schema = "58.4"
+arrow-select = "58.4"
+bytes = "1"
+libc = "0.2"
+ticklake = { path = "../../crates/ticklake" }
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+codegen-units = 16
+lto = false
+debug = false

@@ -1,0 +1,173 @@
+# How a node keeps the rows that are not published yet
+
+2026-12-30. `rust-memory` in this folder, all in Rust, on m8i.4xlarge (16 vCPU, Xeon 6975P-C) in us-east-2, one machine for each part.
+Nothing here reads from disk or S3: the question is only what the memory of a node should look like.
+
+## What comes out
+
+* **A structure for each key, with whole rows in it (`keys/row`), costs the least in total and is by far the fastest to read.** With 5,000 keys and
+  batches of 100, a row costs 22 ns to add and 14 ns to publish, and 3 and 65 ns in a list of batches, which is what a node has
+  today. One key takes 5 µs instead of 5 ms.
+* **The list of batches is only best at adding**, and needs 437 bytes per row with batches of 10, instead of 57. The real node counts 54
+  of them and grows by 339, so its limit of memory does not hold with tiny batches.
+* **Joining or sorting batches in the background is not worth it.** With batches of 100 or less it costs more than `keys/row`
+  when rows are added. With larger ones joining costs less (11 instead of 19 ns), but publishing takes that back three times, and reads are slower.
+* **One structure with a chain of rows for each key (`one`) needs the least memory** and adds fast, but reads and publishes slower than
+  `keys/row`. With 100 keys its chains are long, and a key takes 1.4 ms.
+* **More locks do not help before the lookup of keys is faster.** With 16 of them, 8 producers add 42 M rows/s of mixed keys instead of 28. But as soon as all look up
+  their keys in one shared index, every layout ends at 8 to 17 M rows/s with 8 producers of mixed keys.
+* **New keys are expensive one at a time**: 53 to 71 ms for each batch with one, on the disk of this machine, because each is a commit to the
+  list of series.
+
+## The ways to do it
+
+| Name | |
+|---|---|
+| `batches` | a list of the batches as they came, each with an index of its keys once somebody asks. A node does this today |
+| `batches+join` | 64 batches become one, 64 of those become one again |
+| `batches+sort` | the same, sorted by key |
+| `one` | blocks of 65,536 rows, and for each key a chain through its rows |
+| `keys/column`, `keys/row` | blocks for each key that grow, by column or with whole rows |
+| `keys/row/16` | the same in 16 groups of keys, each with its own lock |
+
+A row is a key, a time and four numbers of 64 bits. Some keys have many more rows than others. All ways must give the same rows,
+or the program stops.
+
+## One thread
+
+2 M rows, fewer with batches of 1 and 10. Times are the mean of two runs on two machines, with the ways in opposite order. With 5,000 and more keys the two
+runs differ by less than 1.5 times in 98 % of the times to add, publish and read a key, and by 2 times at most: small differences mean nothing. "End of it" is only its newest rows.
+
+**5,000 keys, batches of 100**
+
+| Layout | Append, ns/row | Publish, ns/row | One key, µs | Busiest key, µs | One key, end of it, µs | 100 keys, µs | Last of 100 keys, µs | Bytes/row | Peak at publish |
+|---|---|---|---|---|---|---|---|---|---|
+| `batches` | 3.3 | 64.8 | 5,160 | 5,972 | 5,101 | 6,995 | 2,887 | 95.0 | 229 |
+| `batches+join` | 26.6 | 56.5 | 50.8 | 638 | 31.5 | 1,567 | 19.0 | 62.4 | 195 |
+| `batches+sort` | 43.6 | 47.0 | 37.0 | 331 | 28.1 | 997 | 19.9 | 59.5 | 192 |
+| `one` | 9.0 | 49.2 | 59.6 | 1,637 | 19.3 | 3,088 | 2.7 | 48.8 | 126 |
+| `keys/column` | 40.6 | 13.7 | 5.1 | 151 | 1.6 | 401 | 3.7 | 57.3 | 122 |
+| `keys/row` | 21.8 | 13.9 | 4.6 | 154 | 1.5 | 398 | 3.4 | 56.8 | 122 |
+| `keys/row/16` | 42.0 | 19.1 | 4.6 | 149 | 1.6 | 401 | 3.3 | 56.8 | 122 |
+
+**5,000 keys, batches of 10**
+
+| Layout | Append, ns/row | Publish, ns/row | One key, µs | Busiest key, µs | One key, end of it, µs | 100 keys, µs | Last of 100 keys, µs | Bytes/row | Peak at publish |
+|---|---|---|---|---|---|---|---|---|---|
+| `batches` | 21.5 | 106 | 9,004 | 9,348 | 8,925 | 9,571 | 7,146 | 437 | 588 |
+| `batches+join` | 98.1 | 42.3 | 21.5 | 154 | 13.3 | 420 | 12.7 | 64.9 | 196 |
+| `batches+sort` | 131 | 34.6 | 15.3 | 73.7 | 9.6 | 317 | 13.3 | 63.1 | 194 |
+| `one` | 30.7 | 31.3 | 11.0 | 400 | 4.6 | 564 | 2.6 | 50.6 | 128 |
+| `keys/column` | 70.8 | 9.3 | 3.2 | 26.8 | 1.2 | 54.4 | 3.6 | 59.2 | 124 |
+| `keys/row` | 45.6 | 10.0 | 3.1 | 34.9 | 1.1 | 57.9 | 3.3 | 57.4 | 122 |
+| `keys/row/16` | 86.9 | 10.7 | 3.1 | 34.8 | 1.2 | 57.9 | 3.3 | 57.4 | 122 |
+
+**5,000 keys, batches of 1,000**
+
+| Layout | Append, ns/row | Publish, ns/row | One key, µs | Busiest key, µs | One key, end of it, µs | 100 keys, µs | Last of 100 keys, µs | Bytes/row | Peak at publish |
+|---|---|---|---|---|---|---|---|---|---|
+| `batches` | 1.2 | 53.8 | 1,071 | 2,088 | 1,022 | 2,913 | 284 | 60.6 | 191 |
+| `batches+join` | 11.0 | 56.5 | 52.4 | 635 | 29.3 | 1,576 | 12.0 | 62.1 | 192 |
+| `batches+sort` | 20.7 | 47.0 | 30.2 | 316 | 19.8 | 1,077 | 12.2 | 65.5 | 195 |
+| `one` | 6.4 | 53.8 | 43.5 | 1,634 | 17.0 | 3,089 | 2.7 | 48.8 | 126 |
+| `keys/column` | 37.7 | 18.6 | 4.2 | 149 | 1.5 | 390 | 3.5 | 57.5 | 122 |
+| `keys/row` | 18.8 | 19.2 | 3.9 | 149 | 1.5 | 414 | 3.2 | 57.0 | 122 |
+| `keys/row/16` | 27.9 | 18.7 | 4.1 | 150 | 1.6 | 421 | 3.3 | 57.0 | 122 |
+
+**100,000 keys, batches of 100**
+
+| Layout | Append, ns/row | Publish, ns/row | One key, µs | Busiest key, µs | One key, end of it, µs | 100 keys, µs | Last of 100 keys, µs | Bytes/row | Peak at publish |
+|---|---|---|---|---|---|---|---|---|---|
+| `batches` | 4.2 | 76.6 | 5,086 | 5,319 | 5,078 | 5,577 | 2,899 | 96.1 | 231 |
+| `batches+join` | 45.0 | 70.8 | 35.3 | 189 | 29.9 | 489 | 19.9 | 66.4 | 200 |
+| `batches+sort` | 72.4 | 60.6 | 32.0 | 80.0 | 26.7 | 440 | 23.2 | 63.5 | 197 |
+| `one` | 12.2 | 62.6 | 5.3 | 455 | 2.5 | 68.1 | 2.9 | 50.2 | 128 |
+| `keys/column` | 86.4 | 25.4 | 2.1 | 25.8 | 1.0 | 15.1 | 3.9 | 67.1 | 132 |
+| `keys/row` | 40.9 | 26.3 | 2.1 | 30.8 | 1.0 | 15.6 | 3.5 | 58.6 | 123 |
+| `keys/row/16` | 69.3 | 32.3 | 2.1 | 32.0 | 1.0 | 15.6 | 3.5 | 58.6 | 123 |
+
+## Several producers
+
+Millions of rows per second, 5,000 keys, batches of 100, median of three. The columns are the number of producers.
+
+**Rows of many keys in each batch**
+
+| Layout | 1 | 2 | 4 | 8 |
+|---|---|---|---|---|
+| `batches` | 172 | 83.3 | 69.9 | 74.0 |
+| `batches+sort` | 16.9 | 13.5 | 14.2 | 13.1 |
+| `one` | 90.1 | 28.5 | 32.0 | 40.5 |
+| `keys/row` | 28.6 | 17.0 | 21.9 | 27.5 |
+| `keys/row/16` | 17.4 | 20.2 | 38.9 | 41.9 |
+
+**The same, while somebody reads one key each millisecond (p50 / p99 of the read in µs)**
+
+| Layout | 1 | 2 | 4 | 8 | read p50/p99, 1 | 8 |
+|---|---|---|---|---|---|---|
+| `batches` | 134 | 70.4 | 56.9 | 59.5 | 1,309 / 3,281 | 5,729 / 31,976 |
+| `batches+sort` | 13.9 | 12.8 | 14.2 | 13.4 | 195 / 22,739 | 501 / 22,405 |
+| `one` | 86.8 | 20.6 | 32.5 | 30.5 | 20.2 / 338 | 159 / 1,050 |
+| `keys/row` | 28.8 | 17.3 | 21.5 | 24.4 | 11.7 / 80.9 | 35.3 / 302 |
+| `keys/row/16` | 16.6 | 19.8 | 38.6 | 38.5 | 3.7 / 15.7 | 11.1 / 53.9 |
+
+**The same without a reader, but each producer first looks up the numbers of its keys in one shared index, as a node does**
+
+| Layout | 1 | 2 | 4 | 8 |
+|---|---|---|---|---|
+| `batches` | 32.4 | 22.0 | 15.8 | 17.4 |
+| `batches+sort` | 9.8 | 7.9 | 7.5 | 7.6 |
+| `one` | 28.9 | 15.5 | 11.6 | 14.3 |
+| `keys/row` | 14.5 | 13.4 | 11.5 | 11.6 |
+| `keys/row/16` | 11.2 | 14.4 | 10.4 | 10.4 |
+
+**Each batch has the rows of one key**
+
+| Layout | 1 | 2 | 4 | 8 |
+|---|---|---|---|---|
+| `batches` | 192 | 112 | 92.0 | 72.5 |
+| `batches+sort` | 22.6 | 18.6 | 14.8 | 13.3 |
+| `one` | 100 | 62.5 | 58.6 | 59.0 |
+| `keys/row` | 61.9 | 45.8 | 41.7 | 41.6 |
+| `keys/row/16` | 63.5 | 103 | 153 | 195 |
+
+**One key in each batch, with the reader**
+
+| Layout | 1 | 2 | 4 | 8 | read p50/p99, 1 | 8 |
+|---|---|---|---|---|---|---|
+| `batches` | 129 | 82.5 | 71.5 | 62.3 | 1,234 / 3,009 | 5,022 / 27,088 |
+| `batches+sort` | 17.2 | 17.6 | 14.8 | 14.2 | 92.9 / 24,795 | 490 / 18,681 |
+| `one` | 93.9 | 59.7 | 58.6 | 51.8 | 15.1 / 142 | 40.3 / 159 |
+| `keys/row` | 57.9 | 44.5 | 41.5 | 36.9 | 4.9 / 44.0 | 16.1 / 125 |
+| `keys/row/16` | 58.0 | 94.3 | 142 | 189 | 4.0 / 14.9 | 16.9 / 42.9 |
+
+**One key in each batch, with the lookup**
+
+| Layout | 1 | 2 | 4 | 8 |
+|---|---|---|---|---|
+| `batches` | 67.8 | 39.8 | 39.5 | 39.5 |
+| `batches+sort` | 15.1 | 12.6 | 11.3 | 10.7 |
+| `one` | 49.6 | 52.1 | 30.2 | 29.9 |
+| `keys/row` | 39.7 | 53.8 | 28.1 | 27.0 |
+| `keys/row/16` | 40.6 | 61.6 | 29.5 | 30.9 |
+
+## The node of today
+
+One node and a client over TCP, 5,000 keys, 500,000 rows, none of them published. Times in ms unless they say µs. `resident_per_row` is how much the process grew:
+with larger batches it takes memory that was free before, so only the first line says something.
+
+| batch | batches | write_us | new_key_ms_first | new_key_ms_last | node_bytes_per_row | resident_per_row | recent_ms | recent_last_ms | read_ms | last_ms | flush_ms |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 10.0 | 50,000 | 110 | 53.5 | 70.6 | 54.0 | 339 | 12.3 | 9.0 | 12.5 | 12.2 | 238 |
+| 100 | 5,000 | 129 | 53.5 | 70.3 | 53.7 | 42.7 | 2.6 | 1.3 | 4.2 | 3.7 | 156 |
+| 1,000 | 500 | 359 | 53.2 | 71.0 | 53.6 | 29.1 | 1.5 | 0.5 | 2.5 | 2.3 | 155 |
+| 10,000 | 50.0 | 1,337 | 53.3 | 70.5 | 53.6 | 0.0 | 1.1 | 0.4 | 2.1 | 2.0 | 105 |
+
+
+Reads get slower with the number of batches here, too, but less than above: part of each time is the call itself, and there are fewer rows.
+
+## What was not measured
+
+* Text and other values without a fixed width. They make every way that copies rows slower to add to, and not `batches`.
+* Subscribers, the log and bars, which work on batches as they came.
+* With 16 groups a reader can see half of a batch. A node must not allow that, and what it costs is not known.
+* Joins run on the thread of the producer. In the background they would delay it less, and cost the same.

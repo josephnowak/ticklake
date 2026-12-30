@@ -16,6 +16,7 @@ the machines, unless a report says otherwise. Raw outputs and data are not kept.
 | Memory and time of queries | [rust-scan](rust-scan/RESULTS.md) |
 | TCP, ZeroMQ and QUIC between machines | [rust-transport](rust-transport/RESULTS.md) |
 | Live rows in one process, and memory of a node | [rust-ingest](rust-ingest/RESULTS.md) |
+| Ways to keep unpublished rows in memory | [rust-memory](rust-memory/RESULTS.md) |
 | How long it compiles | [rust-build](rust-build/RESULTS.md) |
 
 ## S3 and Parquet
