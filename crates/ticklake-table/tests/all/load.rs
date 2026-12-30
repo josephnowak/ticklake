@@ -213,7 +213,9 @@ async fn rows_in_their_order_are_written_as_they_are() {
         let sorted = sort_rows(&batch(own), &["name", "id", "time"]).unwrap();
         let group = |start: usize| -> RowGroup {
             let own = sorted.slice(start, 1_500.min(sorted.num_rows() - start));
-            Box::new(move || Ok(own))
+            let rows = own.num_rows();
+            let batches = (0..rows).step_by(400).map(move |at| Ok(own.slice(at, 400.min(rows - at))));
+            RowGroup { rows, batches: Box::new(batches) }
         };
         (0..sorted.num_rows()).step_by(1_500).map(group).collect()
     };

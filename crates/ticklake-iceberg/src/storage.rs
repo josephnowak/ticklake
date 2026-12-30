@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
-use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
+use futures_util::{StreamExt, stream};
 use iceberg::io::{
     FileIO, FileIOBuilder, FileMetadata, FileRead, FileWrite, InputFile, OutputFile, Storage, StorageConfig,
     StorageFactory,
@@ -14,7 +14,9 @@ use iceberg::io::{
 use iceberg::{Error as IcebergError, ErrorKind, Result as IcebergResult};
 use serde::{Deserialize, Serialize};
 use ticklake_core::{Error, Result};
-use ticklake_store::{Condition, SharedStore, publish};
+use ticklake_store::{Condition, ObjectMeta, SharedStore, publish};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 use crate::convert::theirs;
 
@@ -97,7 +99,7 @@ impl Storage for StoreStorage {
 
     async fn writer(&self, path: &str) -> IcebergResult<Box<dyn FileWrite>> {
         let (store, key) = self.at(path)?;
-        Ok(Box::new(Writer { store: store.clone(), key, data: BytesMut::new(), closed: false }))
+        Ok(Box::new(Writer { store: store.clone(), key, data: BytesMut::new(), size: 0, upload: None, closed: false }))
     }
 
     async fn delete(&self, path: &str) -> IcebergResult<()> {
@@ -150,18 +152,70 @@ impl FileRead for Reader {
     }
 }
 
-/// Holds a file until it is complete, because an object appears whole.
+/// How many parts of a file wait to be sent. Whoever makes more waits, too.
+const PARTS_WAITING: usize = 2;
+
+/// Sends a large file in parts while it is written. The object appears whole, or not at all.
 struct Writer {
     store: SharedStore,
     key: String,
+    /// What is too small for a part.
     data: BytesMut,
+    size: u64,
+    upload: Option<Sending>,
     closed: bool,
+}
+
+/// An upload that takes more parts. Without `None`, its end, it is given up.
+struct Sending {
+    parts: mpsc::Sender<Option<Bytes>>,
+    done: JoinHandle<Result<ObjectMeta>>,
+}
+
+impl Sending {
+    fn start(store: SharedStore, key: String) -> Self {
+        let (parts, from) = mpsc::channel(PARTS_WAITING);
+        let parts_of = stream::unfold(Some(from), |from| async {
+            let mut from: mpsc::Receiver<Option<Bytes>> = from?;
+            match from.recv().await {
+                Some(Some(part)) => Some((Ok(part), Some(from))),
+                Some(None) => None,
+                None => Some((Err(Error::Storage("the file was given up".into())), None)),
+            }
+        });
+        let done = tokio::spawn(async move { store.put_stream(&key, parts_of.boxed()).await });
+        Self { parts, done }
+    }
+
+    async fn finish(self) -> Result<ObjectMeta> {
+        // If it cannot take the end, it has failed, and says why.
+        let _ = self.parts.send(None).await;
+        self.done.await.map_err(|error| Error::Storage(format!("an upload stopped: {error}")))?
+    }
 }
 
 #[async_trait]
 impl FileWrite for Writer {
     async fn write(&mut self, data: Bytes) -> IcebergResult<()> {
-        self.data.extend_from_slice(&data);
+        self.size += data.len() as u64;
+        // A piece that is large enough goes as it is, without a copy.
+        let part = if self.data.is_empty() && data.len() >= PART_BYTES {
+            data
+        } else {
+            self.data.extend_from_slice(&data);
+            if self.data.len() < PART_BYTES {
+                return Ok(());
+            }
+            std::mem::take(&mut self.data).freeze()
+        };
+        let upload = self.upload.get_or_insert_with(|| Sending::start(self.store.clone(), self.key.clone()));
+        if upload.parts.send(Some(part)).await.is_err()
+            && let Some(upload) = self.upload.take()
+        {
+            self.closed = true;
+            upload.finish().await.map_err(theirs)?;
+            return Err(theirs(Error::Storage(format!("the upload of {} ended early", self.key))));
+        }
         Ok(())
     }
 
@@ -170,13 +224,52 @@ impl FileWrite for Writer {
             return Err(theirs(Error::invalid(format!("{} is closed", self.key))));
         }
         let data = std::mem::take(&mut self.data).freeze();
-        let size = data.len() as u64;
-        let done = if data.len() <= PART_BYTES {
-            self.store.put(&self.key, data, Condition::Always).await
-        } else {
-            self.store.put_parts(&self.key, parts_of(data)).await
+        let done = match self.upload.take() {
+            None => self.store.put(&self.key, data, Condition::Always).await,
+            Some(upload) => {
+                if !data.is_empty() {
+                    let _ = upload.parts.send(Some(data)).await; // the end says why it failed
+                }
+                upload.finish().await
+            }
         };
         done.map_err(theirs)?;
-        Ok(FileMetadata { size })
+        Ok(FileMetadata { size: self.size })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ticklake_store::MemoryStore;
+
+    use super::*;
+
+    /// Pieces of any size are one object, and a file that nobody closes leaves nothing.
+    #[tokio::test]
+    async fn a_file_is_sent_while_it_is_written() {
+        let store: SharedStore = Arc::new(MemoryStore::default());
+        let io = StoreStorage::file_io(store.clone(), "memory://lake".into());
+        let piece = |size: usize, fill: usize| Bytes::from_iter((0..size).map(|at| (at * 7 + fill) as u8));
+        for (number, sizes) in [vec![], vec![10], vec![PART_BYTES], vec![3 << 20; 9], vec![20 << 20, 5, 9 << 20, 100]]
+            .into_iter()
+            .enumerate()
+        {
+            let mut file = io.new_output(format!("memory://lake/{number}")).unwrap().writer().await.unwrap();
+            let mut whole = Vec::new();
+            for (fill, size) in sizes.into_iter().enumerate() {
+                let piece = piece(size, fill);
+                whole.extend_from_slice(&piece);
+                file.write(piece).await.unwrap();
+            }
+            assert_eq!(file.close().await.unwrap().size, whole.len() as u64);
+            assert!(file.close().await.is_err(), "it is closed");
+            assert!(store.get(&number.to_string()).await.unwrap().data == whole, "file {number}");
+        }
+        let mut file = io.new_output("memory://lake/lost").unwrap().writer().await.unwrap();
+        file.write(piece(20 << 20, 0)).await.unwrap();
+        drop(file);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(matches!(store.head("lost").await, Err(Error::NotFound(_))));
+        assert!(store.uploads().unwrap().list_uploads("").await.unwrap().is_empty());
     }
 }

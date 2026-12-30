@@ -21,6 +21,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use futures_util::TryStreamExt;
+use futures_util::stream::BoxStream;
 use md5::{Digest, Md5};
 use ticklake_core::{Error, Result, Rng};
 
@@ -91,6 +93,11 @@ pub trait ObjectStore: Send + Sync + Debug {
     async fn head(&self, key: &str) -> Result<ObjectMeta>;
     async fn put(&self, key: &str, data: Bytes, condition: Condition) -> Result<ObjectMeta>;
     async fn put_parts(&self, key: &str, parts: Vec<Bytes>) -> Result<ObjectMeta>;
+    /// `put_parts` with parts that are still being made. A store that can sends each one when it comes, so that few are in
+    /// memory. After an error among them there is no object.
+    async fn put_stream(&self, key: &str, parts: BoxStream<'static, Result<Bytes>>) -> Result<ObjectMeta> {
+        self.put_parts(key, parts.try_collect().await?).await
+    }
     async fn list(&self, prefix: &str) -> Result<Vec<ObjectMeta>>;
     async fn delete(&self, key: &str) -> Result<()>;
 

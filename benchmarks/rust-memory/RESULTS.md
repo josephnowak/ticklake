@@ -274,3 +274,19 @@ per second, mean of 2 runs:
 * Twelve producers are hardly faster than four with any number of locks, so something else limits them. All of them number their
   keys under one lock before that, which is the first suspect; it was not measured by itself.
 * The slowest percent of the reads of a key takes 0.7 to 160 ms with one lock, and mostly less than 10 ms with 16 or more.
+
+## How much more memory a save takes
+
+2026-12-30, `once`, 8 vCPU (Xeon 8375C), S3 Express in the same region. One save of 80 million rows, 5,000 keys, with nothing else going
+on: 3.5 GB of rows in memory, 1.0 GB on S3. "More" is what the allocator counted beyond those rows, at most.
+
+| | More, MB | Seconds | CPU, s |
+|---|---:|---:|---:|
+| `batches`, put together and sorted, as a node does (1 run) | 6,056 | 13.3 | 36 |
+| `keys/row/each`, whole row groups in Arrow, whole files in memory (3 runs) | 1,061 to 1,101 | 3.6 to 4.0 | 19 to 20 |
+| **`keys/row/each`, 64K rows at a time, row groups sent as they are ready** (2 runs) | **216 to 230** | 3.9 to 4.5 | 15 to 17 |
+
+* A row group is encoded from pieces of 64K rows, each made when the one before is encoded. When a group is ready it is a part of a
+  multipart upload, and its memory is free once S3 has it. Two files are written at a time. The last part has the footer.
+* It is about a tenth slower than before. Whether more than two files at a time would change that was not measured.
+* The sections above were measured before this change.

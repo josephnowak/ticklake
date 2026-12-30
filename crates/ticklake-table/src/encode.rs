@@ -12,6 +12,7 @@ use arrow_array::types::{Float32Type, Float64Type};
 use arrow_schema::{DataType, SchemaRef as ArrowSchemaRef};
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt, TryStreamExt};
+use iceberg::io::FileWrite;
 use iceberg::spec::{
     DataContentType, DataFile, DataFileBuilder, DataFileFormat, Datum, PrimitiveType, SchemaRef, TableMetadata, Type,
 };
@@ -212,6 +213,26 @@ impl Assembly {
         to.close().map(|_| ()).map_err(parquet_error)
     }
 
+    /// What was put together since the last call. The file goes on after it.
+    pub(crate) fn take(&mut self) -> Bytes {
+        Bytes::from(std::mem::take(self.0.inner_mut()))
+    }
+
+    /// The rest of the file, and what it is in all. `written` is how long the parts before were.
+    pub(crate) fn finish_after(
+        mut self,
+        written: u64,
+        encoder: &Encoder,
+        nans: HashMap<i32, u64>,
+    ) -> Result<(Encoded, u64)> {
+        let metadata = self.0.finish().map_err(parquet_error)?;
+        let data = self.take();
+        let size = written + data.len() as u64;
+        let mut file = describe(&encoder.schema, &metadata);
+        file.file_size_in_bytes(size).nan_value_counts(nans);
+        Ok((Encoded { data, file }, size))
+    }
+
     /// `nans` has how many there are in each column.
     pub(crate) fn finish(mut self, encoder: &Encoder, nans: HashMap<i32, u64>) -> Result<Encoded> {
         let metadata = self.0.finish().map_err(parquet_error)?;
@@ -341,6 +362,12 @@ impl<'a> Upload<'a> {
         output.write(encoded.data).await.map_err(ours)?;
         let mut file = encoded.file;
         file.file_path(path).build().map_err(|error| Error::invalid(error.to_string()))
+    }
+
+    /// Where a file goes whose parts come one after another. Until it is closed nobody sees it.
+    pub(crate) async fn open(&self, path: &str) -> Result<Box<dyn FileWrite>> {
+        self.started.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_owned());
+        self.table.file_io().new_output(path).map_err(ours)?.writer().await.map_err(ours)
     }
 
     /// Run the jobs that call `store`, some at a time.

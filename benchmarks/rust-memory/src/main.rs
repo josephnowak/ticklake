@@ -6,6 +6,7 @@
 //!     rust-memory node                   the node of ticklake as it is, over TCP
 //!     rust-memory live s3://bucket/testing/ticklake-RUN      all at once: producers, a reader, and segments that go to S3
 //!     rust-memory saves URL LAYOUT BATCH SECONDS LIMIT_MB PACED     all rows go to S3 every some seconds, or at a size
+//!     rust-memory once URL LAYOUT MILLIONS   one save of so many rows: how much more memory it takes than the rows
 //!     rust-memory durable s3://bucket/testing/ticklake-RUN   from memory to files on S3, which it deletes at the end
 //!
 //! Every line of the output is JSON. All layouts must give the same rows, or it stops.
@@ -408,10 +409,15 @@ fn main() {
             };
             tokio::runtime::Runtime::new().unwrap().block_on(saves::run(&args[0], case));
         }
+        Some("once") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            let millions = args[2].parse().unwrap();
+            tokio::runtime::Runtime::new().unwrap().block_on(saves::once(&args[0], &args[1], millions));
+        }
         Some("wipe") => {
             let url = std::env::args().nth(2).unwrap();
             tokio::runtime::Runtime::new().unwrap().block_on(durable::wipe(&url));
         }
-        _ => eprintln!("alone, space, threads, node, durable, live, saves or wipe"),
+        _ => eprintln!("alone, space, threads, node, durable, live, saves, once or wipe"),
     }
 }

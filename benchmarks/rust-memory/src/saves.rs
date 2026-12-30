@@ -58,6 +58,49 @@ pub async fn run(url: &str, case: Case) {
     wipe(url).await;
 }
 
+/// One save with nothing else going on: how much more memory it takes than the rows themselves, as the allocator counts.
+pub async fn once(url: &str, way: &str, millions: usize) {
+    const BATCH: usize = 1_000;
+    let place = place(url).await;
+    let rows = millions * 1_000_000;
+    let (index, names) = known(*KEYS);
+    let index = Mutex::new(index);
+    let full = Arc::new(Part { rows: AtomicUsize::new(rows), layout: layout(way, &names) });
+    // One producer for each core, only to be done sooner.
+    std::thread::scope(|scope| {
+        for at in 0..*PRODUCERS {
+            let (index, full) = (&index, &full);
+            scope.spawn(move || {
+                let frames = Frames::new(at, BATCH);
+                for number in 0..rows / BATCH / *PRODUCERS {
+                    let rows = frames.get(number);
+                    let ids = Arc::new(index.lock().unwrap().number(&rows).unwrap().ids);
+                    full.layout.append(Input { rows, ids });
+                }
+            });
+        }
+    });
+    let held = used().1;
+    crate::HELD.store(0, Relaxed);
+    crate::MOST.store(0, Relaxed);
+    crate::COUNT.store(true, Relaxed);
+    let (begun, cpu) = (Instant::now(), used().0);
+    let files = save(&place, full.clone(), rows).await;
+    let (took, cpu) = (begun.elapsed().as_secs_f64(), used().0 - cpu);
+    crate::COUNT.store(false, Relaxed);
+    let found = place.store.list("market/quotes/data/").await.unwrap();
+    let stored: u64 = found.iter().map(|object| object.size).sum();
+    println!(
+        "{{\"mode\": \"once\", \"way\": \"{way}\", \"rows_m\": {millions}, \"held_mb\": {held:.0}, \"extra_mb\": {:.0}, \
+         \"save_s\": {took:.2}, \"m_rows_s\": {:.1}, \"cpu_s\": {cpu:.1}, \"files\": {}, \"stored_mb\": {:.0}}}",
+        crate::MOST.load(Relaxed) as f64 / 1e6,
+        millions as f64 / took,
+        files.len(),
+        stored as f64 / 1e6
+    );
+    wipe(url).await;
+}
+
 #[allow(clippy::too_many_lines)]
 fn work(
     runtime: &tokio::runtime::Handle,
@@ -174,9 +217,12 @@ async fn save(place: &crate::durable::Place, full: Arc<Part>, rows: usize) -> Ve
         // As many row groups as a node makes of a segment, each made when a core is free for it.
         let cores = std::thread::available_parallelism().unwrap().get();
         let parts = rows.div_ceil(64 << 10).min(cores).max(rows.div_ceil(1 << 20));
-        let group = |part: usize| -> RowGroup {
+        // Each of them in pieces of about 64K rows, one at a time.
+        let pieces = rows.div_ceil(parts * (64 << 10));
+        let group = |part: usize| {
             let full = full.clone();
-            Box::new(move || Ok(full.layout.group(part, parts).unwrap()))
+            let piece = move |at: usize| Ok(full.layout.group(part * pieces + at, parts * pieces).unwrap());
+            RowGroup { rows: rows / parts, batches: Box::new((0..pieces).map(piece)) }
         };
         place.table.prepare_in_order((0..parts).map(group).collect()).await.unwrap()
     } else {
