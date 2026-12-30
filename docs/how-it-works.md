@@ -334,7 +334,7 @@ the time: their segments are put together in memory before they are written.
 publishes what its log has. If somebody took over meanwhile (after about 6 s), the log is thrown away, because the producers have
 sent those rows elsewhere. That also holds for a disk that comes back months later, when the manifest of that life is long
 deleted. It limits what a node can take to what its disk can write: 3.2 M rows/s
-[on one disk](../benchmarks/rust-questdb/RESULTS.md). What follows a damaged record is not used: a
+[on one disk](../benchmarks/rust-questdb/HISTORY.md). What follows a damaged record is not used: a
 producer is told how far the node got, and would never send what is missing in between. An incomplete last write is normal after a
 crash, because nobody was told of it. If more can be damaged, the log is kept as `damaged-…`, and the node says so.
 
@@ -749,7 +749,7 @@ Details, and what was not measured:
 | Last row of a key, from the memory of a node, p50 (one machine) | 0.16 ms | 1.2 ms |
 | A key over an hour, from files, p50 (one machine) | **5.5 ms** | 2.5 ms |
 
-Live rows, since the rows of a series are by themselves in memory: measured on 2026-12-30 on machines with 16 vCPU, with new values in each
+Live rows were measured on 2026-12-30 on machines with 16 vCPU, with new values in each
 batch, segments of 256 MB as is the default, 8 GB for the node, and four producers:
 
 | | Ticklake | QuestDB 10.4 |
@@ -761,6 +761,4 @@ batch, segments of 256 MB as is the default, 8 GB for the node, and four produce
 | A burst of 4 s, accepted | 20 M rows/s | **46** |
 | A burst of 4 s, readable | **20 M rows/s** | 12 |
 | From a producer to a reader, 1 M rows/s, p50 | 3.0 ms | 2.7 ms |
-
-The list of batches that a node had before took 30 M rows/s in such a burst, and showed rows after 1.9 ms. It took 10.5 for 40 s.
 

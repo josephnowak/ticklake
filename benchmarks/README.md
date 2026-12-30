@@ -7,7 +7,7 @@ the machines, unless a report says otherwise. Raw outputs and data are not kept.
 
 | What | Folder |
 |---|---|
-| Live rows, bulk writes and reads next to QuestDB, bars, and a cluster whose nodes die | [rust-questdb](rust-questdb/RESULTS.md) |
+| Live rows, bulk writes and reads next to QuestDB, and a cluster whose nodes die | [rust-questdb](rust-questdb/RESULTS.md), [versions before](rust-questdb/HISTORY.md) |
 | Bulk writes from a Dask cluster: 1 to 16 machines | [rust-dask](rust-dask/RESULTS.md) |
 | Matrices: write and scan | [rust-matrix](rust-matrix/RESULTS.md) |
 | 100 indexes of 34,000 securities in one table, and Parquet next to Vortex | [rust-indexes](rust-indexes/RESULTS.md) |

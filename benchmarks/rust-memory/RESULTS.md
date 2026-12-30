@@ -5,7 +5,7 @@ This is about the memory of a node, so
 nothing here reads from disk or S3. What it costs to write a segment to S3 has a section of its own, from another machine.
 
 **Since this was measured a node keeps its rows like `keys/row/each`.** "Today" below is the list of batches that it had before. The node itself,
-before and after, is in [rust-questdb](../rust-questdb/RESULTS.md).
+before and after, is in [rust-questdb](../rust-questdb/HISTORY.md).
 
 ## What comes out
 

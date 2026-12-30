@@ -7,7 +7,7 @@
 <div class="sheet" tabindex="0"><table aria-describedby="parallel-units">WORKER_TABLE</table></div>
 <p>Rates are in millions of rows per second. Timing included data generation, staging and publication in the same zone as the bucket. Each configuration ran once. Source-file decoding and S3 Standard were outside this test.</p>
 <a class="link" href="#parallel-ingestion">Read the parallel ingestion report and inspect the code →</a>
-<h2>Ticklake vs QuestDB 10.4</h2><p>The live tests ran on 30 December 2026 between two m6idn.4xlarge machines (16 vCPU), with S3 Express for Ticklake and local NVMe for QuestDB. The bulk load used two m6idn.2xlarge machines. The last two rows used one m6i.2xlarge with local storage.</p>
+<h2>Ticklake vs QuestDB 10.4</h2><p>The live tests ran on 30 December 2026 between two m6idn.4xlarge machines (16 vCPU), with S3 Express for Ticklake and local NVMe for QuestDB. The bulk load used two m6idn.2xlarge machines. The last two rows were measured on 26 December on one m6i.2xlarge with local storage, before the node changed how it keeps rows.</p>
 <div class="units" id="comparison-units">Higher is better for millions of rows per second (M rows/s). Lower is better for median latency (p50) in milliseconds.</div>
 <div class="sheet"><table aria-describedby="comparison-units"><thead><tr><th>Workload</th><th>Ticklake</th><th>QuestDB</th></tr></thead><tbody>
 <tr><td>300M ordered ticks · bulk</td><td>12.8M rows/s</td><td>6.1M rows/s</td></tr>
