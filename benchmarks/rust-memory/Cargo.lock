@@ -2779,8 +2779,10 @@ dependencies = [
  "arrow-schema",
  "arrow-select",
  "bytes",
+ "futures-util",
  "libc",
  "ticklake",
+ "ticklake-store",
  "tokio",
 ]
 
@@ -4299,4 +4301,3 @@ dependencies = [
  "cc",
  "pkg-config",
 ]
-Æ+t

@@ -1,7 +1,8 @@
 # How a node keeps the rows that are not published yet
 
 2026-12-30. `rust-memory` in this folder, all in Rust, on m8i.4xlarge (16 vCPU, Xeon 6975P-C) in us-east-2, one machine for each part.
-Nothing here reads from disk or S3: the question is only what the memory of a node should look like.
+This is about the memory of a node, so
+nothing here reads from disk or S3. What it costs to write a segment to S3 has a section of its own, from another machine.
 
 ## What comes out
 
@@ -16,6 +17,8 @@ Nothing here reads from disk or S3: the question is only what the memory of a no
   `keys/row`. With 100 keys its chains are long, and a key takes 1.4 ms.
 * **More locks do not help before the lookup of keys is faster.** With 16 of them, 8 producers add 42 M rows/s of mixed keys instead of 28. But as soon as all look up
   their keys in one shared index, every layout ends at 8 to 17 M rows/s with 8 producers of mixed keys.
+* **Until all is on S3, segments that overlap matter most, and rows by key come second.** One segment after the other, as a node does today, makes
+  4.1 M rows/s durable. Four at once make 7.7, and 9.4 with rows by key.
 * **New keys are expensive one at a time**: 53 to 71 ms for each batch with one, on the disk of this machine, because each is a commit to the
   list of series.
 
@@ -150,6 +153,37 @@ Millions of rows per second, 5,000 keys, batches of 100, median of three. The co
 | `keys/row` | 39.7 | 53.8 | 28.1 | 27.0 |
 | `keys/row/16` | 40.6 | 61.6 | 29.5 | 30.9 |
 
+## Until it is durable on S3
+
+`rust-memory durable`, 2026-12-30, on another machine: 8 vCPU (Xeon 8375C), with S3 Express in the same region. 5,000 keys, batches of 1,000, about 34 bytes
+per row in Parquet with LZ4. A time is from the rows in memory until the files and a small manifest are stored. "At once" is into how many files the keys
+are divided, each gathered, encoded and uploaded by itself. "Gather" is the longest of them.
+
+Median of seven, in ms:
+
+| | 1.2 M rows: gather | until durable | 5 M rows: gather | until durable |
+|---|---|---|---|---|
+| batches, one file (a node today) | 27 | 288 | 113 | 911 |
+| rows by key, 1 file | 50 | 274 | 222 | 851 |
+| rows by key, 2 at once | 24 | 244 | 123 | 613 |
+| rows by key, 4 at once | 14 | 221 | 69 | 525 |
+| rows by key, 8 at once | 11 | 189 | 39 | 509 |
+
+With a store in memory the first line took 240 ms for 1.2 M rows, so most of it is computing and not the upload.
+
+12 segments of 1.2 M rows, median of three, in millions of rows per second until all are durable:
+
+| Segments at once | 1 | 2 | 4 |
+|---|---|---|---|
+| batches, one file each (a node today: 1) | 4.1 | 6.2 | 7.7 |
+| rows by key, one file each | 4.3 | | 9.3 |
+| rows by key, 8 files each | 6.1 | 8.1 | 9.4 |
+
+* The rows were in memory before. A node takes in rows at the same time, on the same cores, so it will reach less.
+* The files still look up and sort their keys again, although rows by key need neither: 10 ms of a segment of 1.2 M rows for the lookup.
+* More files are more requests, and more to join later. With several segments at once they gain little, so one file for each segment is enough.
+* The numbers are random and compress badly. Real prices make smaller files.
+
 ## The node of today
 
 One node and a client over TCP, 5,000 keys, 500,000 rows, none of them published. Times in ms unless they say µs. `resident_per_row` is how much the process grew:
@@ -167,6 +201,7 @@ Reads get slower with the number of batches here, too, but less than above: part
 
 ## What was not measured
 
+* S3 Standard, and reads of segments in several files.
 * Text and other values without a fixed width. They make every way that copies rows slower to add to, and not `batches`.
 * Subscribers, the log and bars, which work on batches as they came.
 * With 16 groups a reader can see half of a batch. A node must not allow that, and what it costs is not known.

@@ -13,8 +13,10 @@ arrow-buffer = "58.4"
 arrow-schema = "58.4"
 arrow-select = "58.4"
 bytes = "1"
+futures-util = "0.3"
 libc = "0.2"
 ticklake = { path = "../../crates/ticklake" }
+ticklake-store = { path = "../../crates/ticklake-store" }
 tokio = { version = "1", features = ["full"] }
 
 [profile.release]

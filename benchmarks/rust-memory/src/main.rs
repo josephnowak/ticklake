@@ -4,9 +4,11 @@
 //!     rust-memory space [KEYS BATCH]     bytes, as the allocator counts them
 //!     rust-memory threads                several producers at once, with and without a reader
 //!     rust-memory node                   the node of ticklake as it is, over TCP
+//!     rust-memory durable s3://bucket/testing/ticklake-RUN   from memory to files on S3, which it deletes at the end
 //!
 //! Every line of the output is JSON. All layouts must give the same rows, or it stops.
 
+mod durable;
 mod layouts;
 mod node;
 
@@ -363,6 +365,7 @@ fn main() {
         Some("space") => space(),
         Some("threads") => threads(),
         Some("node") => node::run(),
-        _ => eprintln!("alone, space, threads or node"),
+        Some("durable") => durable::run(&std::env::args().nth(2).unwrap()),
+        _ => eprintln!("alone, space, threads, node or durable"),
     }
 }

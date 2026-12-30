@@ -227,9 +227,14 @@ Use `leases` or `commits` in place of `cluster` to isolate those protocols. See 
 
 def of_lake(item, tree):
     """`read = _of_table(Lake.read)`, as the method that it makes."""
-    if not (isinstance(item, ast.Assign) and ast.unparse(item.value).startswith("_of_table(")):
+    if not (
+        isinstance(item, ast.Assign)
+        and ast.unparse(item.value).startswith("_of_table(")
+    ):
         return item
-    lake = next(c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "Lake")
+    lake = next(
+        c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "Lake"
+    )
     name = item.value.args[0].attr
     method = copy.deepcopy(next(f for f in lake.body if getattr(f, "name", "") == name))
     del method.args.args[1]

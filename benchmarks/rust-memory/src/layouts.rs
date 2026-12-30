@@ -519,6 +519,23 @@ impl<O: Own> PerKey<O> {
         Self { keys: keys.clone(), groups: (0..groups).map(group).collect() }
     }
 
+    /// The rows of some keys that are side by side, in the order of a file: one of `parts` that have about as many rows.
+    pub fn part(&self, part: usize, parts: usize) -> RecordBatch {
+        let sorted = in_order(&self.keys);
+        let sizes: Vec<usize> = sorted.iter().map(|&id| self.with(id, |own| own.rows.len())).collect();
+        let whole: usize = sizes.iter().sum();
+        let mut before = 0;
+        let own = sorted.into_iter().zip(sizes).filter(|(_, size)| {
+            let at = before * parts / whole.max(1);
+            before += size;
+            at == part
+        });
+        let own: Vec<u32> = own.map(|(id, _)| id).collect();
+        // Nothing came late in this benchmark.
+        own.iter().for_each(|&id| self.with(id, |own| assert!(!own.is_late)));
+        self.of_keys(&own)
+    }
+
     fn with<R>(&self, id: u32, act: impl FnOnce(&OfKey<O>) -> R) -> R {
         let (at, groups) = (id as usize, self.groups.len());
         act(&self.groups[at % groups].read().unwrap()[at / groups])
