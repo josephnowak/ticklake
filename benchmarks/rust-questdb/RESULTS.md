@@ -305,3 +305,33 @@ producer of a million rows per second and windows of 10 ms.
 
 Not measured: producers and servers on machines of their own, several nodes, S3 Standard, a faster disk for QuestDB, and
 QuestDB with its table on object storage, which is in its Enterprise version only.
+
+## Forty seconds, with other values in each batch
+
+2026-12-30, `network.py`, two m6idn.4xlarge (16 vCPU) in us-east-2a, `ticks`, 5,000 keys, no TLS. The node has no log and publishes
+to S3 Express every 30 s, or at 64 MB (its default) or 4 GiB. QuestDB 10.4.0 is `nosync` (its default) on the NVMe disk of the
+machine. **Each batch now has new random prices.** Before this date the programs sent the same values again and again, which
+makes the files of Ticklake too small; QuestDB does not compress its tables. The tables above were measured that way.
+
+Four producers as fast as they can, million rows per second, both runs:
+
+| | Batch | Accepted | All readable | All on S3 | CPU of the server, s per million rows |
+|---|---:|---:|---:|---:|---:|
+| Ticklake, 64 MB | 100 | 8.5, 9.0 | 8.5, 9.0 | 6.9, 6.9 | 0.42 |
+| | 1,000 | 8.3, 8.5 | 8.3, 8.5 | 6.7, 6.8 | 0.43 |
+| Ticklake, 4 GiB | 100 | 8.3, 8.3 | 8.3, 8.3 | 7.3, 7.3 | 0.51 |
+| | 1,000 | 8.3, 9.0 | 8.3, 9.0 | 7.2, 7.1 | 0.51 |
+| QuestDB | 100 | 12.7, 12.4 | 9.1, 9.0 | - | 0.26 |
+| | 1,000 | 12.7, 12.8 | 9.1, 9.1 | - | 0.28 |
+
+One producer, a million rows per second in batches of 10 ms, for 20 s:
+
+| | Seen, p50 | Seen, p99 | CPU of the server, s per million rows |
+|---|---:|---:|---:|
+| Ticklake, 64 MB | 1.9 ms | 211 to 215 ms | 0.48 |
+| Ticklake, 4 GiB | 2.3 to 2.5 ms | 184 to 206 ms | 0.54 |
+| QuestDB | 2.7 to 2.8 ms | 200 to 212 ms | 8.5 |
+
+* "All readable" and "all on S3" count until the last row is there, so they include the wait after the producers have stopped.
+* The two do not promise the same. `nosync` leaves the disk to the operating system. Without its log a node has accepted rows in
+  memory only, and the producer keeps its copy until they are on S3.
