@@ -1,6 +1,7 @@
 //! One table on one node: the rows that it accepts, in memory and then in segments.
 
 mod audience;
+mod block;
 mod boards;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
