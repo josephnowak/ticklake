@@ -32,7 +32,7 @@
 #tick::-webkit-slider-thumb { width: 13px; height: 13px; }
 .stats .wrap { padding-block: 34px; }
 .stats strong { display: inline-block; font-variant-numeric: tabular-nums; }
-#playground p, #explore > .wrap > p, #benchmarks > p { max-width: 700px; }
+#playground p, #explore > .wrap > p, #workloads > p, #benchmarks > p { max-width: 700px; }
 .switch { margin: 28px 0 24px; }
 h2 { margin-bottom: 20px; }
 #workloads { padding-bottom: 0; }

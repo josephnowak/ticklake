@@ -222,10 +222,14 @@
       </section>
       <section class="wrap block" id="workloads">
         <div class="eyebrow">Use cases</div>
-        <h2>Built for finance.<br />Useful beyond it.</h2>
+        <h2>From market ticks to sensor readings.</h2>
+        <p>
+          Ticklake uses the same time-series table design for trades, equipment telemetry and energy demand.
+          Each row has a timestamp. A stock symbol, device ID or meter number identifies the series.
+        </p>
         <div class="columns">
           <article>
-            <span>01 / Research
+            <span>01 / Quantitative research
               <svg viewBox="0 0 64 48" aria-hidden="true">
                 <path class="accent" d="M3 30 32 17l29 13-29 14z" />
                 <path d="M3 22 32 9l29 13-29 14z" />
@@ -240,7 +244,7 @@
             <a class="link" href="backtesting.html">Explore matrix scans →</a>
           </article>
           <article>
-            <span>02 / Risk
+            <span>02 / Portfolio risk
               <svg viewBox="0 0 64 48" aria-hidden="true">
                 <path class="accent" d="m3 29 29-13 29 13-29 14z" />
                 <path d="M12 25 25 7l7 6 6-10 14 22-20 10z" />
@@ -254,7 +258,7 @@
             <a class="link" href="bulk.html#risk">Explore portfolio risk →</a>
           </article>
           <article>
-            <span>03 / Time series
+            <span>03 / Telemetry
               <svg viewBox="0 0 64 48" aria-hidden="true">
                 <path fill="none" stroke-dasharray="3 3" d="M12 34 32 10l20 24z" />
                 <g transform="translate(2 25)">
@@ -270,10 +274,10 @@
                   <path d="m0 5 10 5 10-5-10-5zM10 10v10" />
                 </g></svg
             ></span>
-            <h3>Follow a live system</h3>
+            <h3>Monitor equipment</h3>
             <p>
-              Stream sensor readings or energy demand. Keep reference data in keyed tables without timestamps.
-              For transaction-heavy applications, consider a relational database.
+              Stream temperature and vibration readings from each machine. Compare live readings with
+              past readings to spot unusual spikes during a shift.
             </p>
             <a class="link" href="docs.html#guide-4">Explore tables →</a>
           </article>
