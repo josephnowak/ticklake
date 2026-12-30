@@ -7,15 +7,19 @@
 <div class="sheet" tabindex="0"><table aria-describedby="parallel-units">WORKER_TABLE</table></div>
 <p>Rates are in millions of rows per second. Timing included data generation, staging and publication in the same zone as the bucket. Each configuration ran once. Source-file decoding and S3 Standard were outside this test.</p>
 <a class="link" href="#parallel-ingestion">Read the parallel ingestion report and inspect the code →</a>
-<h2>Ticklake vs QuestDB 10.4</h2><p>The first three rows used two m6idn.2xlarge machines, S3 Express for Ticklake and local NVMe for QuestDB. The last two used one m6i.2xlarge with local storage.</p>
+<h2>Ticklake vs QuestDB 10.4</h2><p>The live tests ran on 30 December 2026 between two m6idn.4xlarge machines (16 vCPU), with S3 Express for Ticklake and local NVMe for QuestDB. The bulk load used two m6idn.2xlarge machines. The last two rows used one m6i.2xlarge with local storage.</p>
 <div class="units" id="comparison-units">Higher is better for millions of rows per second (M rows/s). Lower is better for median latency (p50) in milliseconds.</div>
 <div class="sheet"><table aria-describedby="comparison-units"><thead><tr><th>Workload</th><th>Ticklake</th><th>QuestDB</th></tr></thead><tbody>
 <tr><td>300M ordered ticks · bulk</td><td>12.8M rows/s</td><td>6.1M rows/s</td></tr>
-<tr><td>4 producers · readable · 4 s burst</td><td>25.0M rows/s</td><td>5.8M rows/s</td></tr>
-<tr><td>4 producers · readable · 30 s</td><td>8.1M rows/s</td><td>4.6M rows/s</td></tr>
+<tr><td>Live for 40 s · accepted</td><td>17.9M rows/s</td><td>11.9M rows/s</td></tr>
+<tr><td>Live for 40 s · readable</td><td>17.9M rows/s</td><td>8.9M rows/s</td></tr>
+<tr><td>Live for 40 s · on disk before it is accepted</td><td>11.2M rows/s</td><td>5.4M rows/s</td></tr>
+<tr><td>Live burst of 4 s · accepted</td><td>20.1M rows/s</td><td>46.3M rows/s</td></tr>
+<tr><td>Live burst of 4 s · readable</td><td>20.1M rows/s</td><td>12.2M rows/s</td></tr>
+<tr><td>Producer to subscriber · 1M rows/s · p50</td><td>3.0 ms</td><td>2.7 ms</td></tr>
 <tr><td>Last row for one key · recent · p50</td><td>0.16 ms</td><td>1.2 ms</td></tr>
 <tr><td>One key over an hour · table · p50</td><td>5.5 ms</td><td>2.5 ms</td></tr></tbody></table></div>
-<p>Live batches contained 50,000 rows. Readable throughput differs from durable throughput. The burst used fresh nodes. The ordered bulk test included data generation and different network paths.</p>
+<p>Readable means that a query can see the row. Live throughput is the average of two runs with four producers, in batches of 1,000 rows for 40 s and 50,000 in the burst. Ticklake saved 13.9M rows/s to S3 during the 40 s test. Its node could use 8 GB of memory. The latency test used one producer. <a href="#rust-questdb-2">What these numbers mean →</a> The ordered bulk test included data generation and different network paths.</p>
 <div class="jump"><a href="#rust-questdb">All QuestDB scenarios →</a><a href="#matrixwrite">Icechunk layout study →</a></div>
 
 <h2 id="indexes">34,000 securities in one read</h2>

@@ -6,16 +6,10 @@
 <div class="dropdown">
 <button aria-expanded="false" aria-controls="topics">Product <span>⌄</span></button>
 <div id="topics" hidden>
-<a href="index.html#playground">Explore Ticklake</a>
-<a href="index.html#explore">Interactive overview</a>
-<a href="index.html#workloads">Use cases</a>
-<a href="cluster.html">Cluster architecture</a>
-<a href="cluster.html#recovery">Producer recovery</a>
+<a href="index.html#start">Code examples</a>
+<a href="index.html#compare">How it compares</a>
 <a href="backtesting.html">Parallel backtesting</a>
-<a href="backtesting.html#portfolio">Portfolio selection</a>
-<a href="bulk.html">New field ingestion</a>
-<a href="bulk.html#risk">Portfolio &amp; index risk</a>
-<a href="cluster.html#testing">Simulation testing</a>
+<a href="bulk.html">Bulk ingestion</a>
 <a href="why.html">Why Ticklake</a>
 </div></div>
 <a href="cluster.html">Architecture</a>

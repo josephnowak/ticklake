@@ -24,7 +24,6 @@ import pyarrow as pa
 import ticklake
 
 lake = ticklake.connect("memory://first-window")
-table = "market.daily"
 schema = pa.schema(
     [
         ("instrument", pa.int64()),
@@ -32,8 +31,10 @@ schema = pa.schema(
         ("close", pa.float64()),
     ]
 )
-lake.create_table(table, schema, key="instrument", time="day")
+daily = lake.create_table("market.daily", schema, key="instrument", time="day")
 ```
+
+`create_table` returns the table. `lake.table("market.daily")` opens it later.
 
 ## Publish two batches together
 
@@ -46,22 +47,21 @@ days = [date(2026, 1, d) for d in (5, 6, 7)]
 files = []
 for instrument, prices in [(10, [100.0, 102.0, 101.0]), (20, [50.0, 49.0, 52.0])]:
     files.extend(
-        lake.stage(
-            table,
+        daily.stage(
             {
                 "instrument": [instrument] * 3,
                 "day": days,
                 "close": prices,
-            },
+            }
         )
     )
 
-assert lake.read(table).num_rows == 0
-lake.publish(table, files, id="first-three-days")
-assert lake.read(table).num_rows == 6
+assert daily.read().num_rows == 0
+daily.publish(files, id="first-three-days")
+assert daily.read().num_rows == 6
 ```
 
-For a single batch, [`lake.write`](guide-python.md#5-bulk-writes) combines both steps.
+For a single batch, [`daily.write`](guide-python.md#5-bulk-writes) combines both steps.
 
 ## Inspect the matrix
 
@@ -70,7 +70,7 @@ Choose the order of the columns explicitly. The first column below is instrument
 ```python
 calendar = np.array(days, dtype="datetime64[D]")
 instruments = [10, 20]
-prices = lake.read_matrix(table, calendar, keys=instruments, fields=["close"])
+prices = daily.read_matrix(calendar, keys=instruments, fields=["close"])
 np.testing.assert_array_equal(prices["close"], [[100, 50], [102, 49], [101, 52]])
 ```
 
@@ -86,8 +86,8 @@ Read two new dates per batch. With `overlap=1` the next batch includes the previ
 
 ```python
 changes = []
-for batch in lake.iter_matrix(
-    table, calendar, keys=instruments, fields=["close"], batch_rows=2, overlap=1
+for batch in daily.iter_matrix(
+    calendar, keys=instruments, fields=["close"], batch_rows=2, overlap=1
 ):
     changes.extend(np.diff(batch["close"], axis=0).tolist())
 

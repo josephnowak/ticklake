@@ -1,9 +1,87 @@
 # Live rows and history into Ticklake and into QuestDB
 
-The last part is the one to go by, and then the first two: two machines, both without waiting for answers. What follows them was measured before,
-on one machine, when a producer of Ticklake still waited for each batch.
+The first part is the one to go by. The second is of 2026-12-26, before a node kept the rows of each key by themselves. Both use two
+machines and do not wait for answers. What follows them was measured before that, on one machine, when a producer of Ticklake still waited for
+each batch.
 
-## Between two machines
+## Four producers for 40 seconds, and bursts
+
+2026-12-30, `network.py`, m6idn.4xlarge (16 vCPU, 64 GB) in us-east-2a, `ticks`, 5,000 keys, no TLS. Two pairs of machines, one run on
+each, and the versions in another order on the second. Ticklake writes to S3 Express, and its node may use 8 GB. QuestDB 10.4.0 is on the
+NVMe disk of the machine. **Each batch has new random prices.** Before this date the programs sent the same values again and again, which
+makes the files of Ticklake too small; QuestDB does not compress its tables. The tables further down were measured that way.
+
+Three versions of the node: "batches" keeps the batches that came, and sorts them for a segment. "By key" keeps the rows of each key by
+themselves. "Now" is by key, too, with a segment in about four files, all cores for it, and segments of 256 MB in place of 64.
+
+Four producers as fast as they can, million rows per second, both runs. No log in Ticklake, `nosync` in QuestDB, the defaults of a node otherwise:
+
+| | Accepted | All readable | All on S3 | CPU of the server, s per million rows |
+|---|---:|---:|---:|---:|
+| **4 s, batches of 50,000** | | | | |
+| Batches, 64 MB | 30.8, 29.7 | 30.8, 29.7 | 6.7, 6.7 | 0.43 |
+| By key, 64 MB | 23.7, 24.5 | 23.7, 24.5 | 4.6, 4.5 | 0.38 |
+| Now | 19.5, 20.6 | **19.5, 20.6** | 10.3, 10.7 | 0.47 |
+| QuestDB | **47.2, 45.4** | 12.3, 12.1 | - | 0.41 |
+| **40 s, batches of 50,000** | | | | |
+| Now | **18.5, 16.9** | **18.5, 16.9** | 13.0, 13.2 | 0.41 |
+| QuestDB | 12.8, 12.6 | 9.1, 9.0 | - | 0.29 |
+| **40 s, batches of 1,000** | | | | |
+| Batches, 64 MB | 10.2, 10.8 | 10.2, 10.8 | 6.5, 6.8 | 0.44 |
+| Batches, 256 MB | 10.8, 10.7 | 10.8, 10.7 | 6.9, 7.0 | 0.48 |
+| By key, 64 MB | 10.7, 9.9 | 10.7, 9.9 | 4.9, 5.0 | 0.31 |
+| By key, 256 MB | 18.0, 18.5 | 18.0, 18.5 | 13.3, 13.6 | 0.40 |
+| Now | **18.0, 17.8** | **18.0, 17.8** | 13.7, 14.1 | 0.39 |
+| QuestDB | 12.2, 11.6 | 8.9, 9.0 | - | 0.25 |
+| **30 s, 12 producers, batches of 1,000** | | | | |
+| Batches, 64 MB | 9.2, 11.8 | 9.2, 11.8 | 6.5, 6.6 | 0.42 |
+| Now | **18.5, 19.0** | **18.5, 19.0** | 13.9, 14.0 | 0.40 |
+| QuestDB | 16.4, 16.6 | 8.3, 7.8 | - | 0.37 |
+
+What is accepted is on a disk: the log of Ticklake, `adaptive` in QuestDB. 4 producers, batches of 1,000, 40 s:
+
+| | Accepted | All readable | On S3, or on the disk of QuestDB |
+|---|---:|---:|---:|
+| Batches, 64 MB | 10.3, 11.4 | 10.3, 11.4 | 6.5, 6.5 |
+| **Now** | **10.8, 11.5** | **10.8, 11.5** | **10.3, 10.6** |
+| QuestDB | 5.3, 5.6 | 4.9, 5.6 | 5.3, 5.6 |
+
+One producer, a million rows per second in batches of 10 ms, for 15 s, without a log:
+
+| | Seen, p50 | Seen, p99 | CPU of the server, s per million rows |
+|---|---:|---:|---:|
+| Batches, 64 MB | **2.0, 1.8 ms** | 214, 213 ms | 0.48 |
+| Now | 3.0, 2.9 ms | 216, 230 ms | **0.43** |
+| QuestDB | 2.8, 2.7 ms | 183, 152 ms | 8.7 |
+
+* **QuestDB takes a burst twice as fast, but not for long.** It adds columns to a log in the memory of the operating system, and sorts
+  them into the table later. After 4 s of 46 M rows/s the last row could be read after 18 s. For 40 s it takes 12.7.
+* **By key is slower than batches in a burst**, 20 in place of 30 M rows/s, and rows are seen 1 ms later. Each row is put in its place before
+  it is accepted. It pays when more comes than fits in memory: then what counts is how fast rows get to S3.
+* **"Accepted" over 40 s follows from "on S3"** once the 8 GB of the node are full. Producers wait then.
+* "All readable" and "all on S3" count until the last row is there, so they include the wait after the producers have stopped.
+* The two do not promise the same. `nosync` leaves the disk to the operating system. Without its log a node has accepted rows in
+  memory only, and the producer keeps its copy until they are on S3. That copy was at most 3 GB here (`BUFFER_MB`). With 1 GB, as in an earlier
+  run of this day, producers waited for S3, and all numbers of Ticklake were about 8.5.
+
+**What made the difference** (4 producers, batches of 1,000, 40 s, 256 MB; both runs):
+
+| | Accepted | On S3 |
+|---|---:|---:|
+| A file of up to 128 MB in one request, two files at once | 12.9, 13.0 | 8.0, 8.0 |
+| The same in parts, 8 at once | 16.6, 18.2 | 13.8, 14.1 |
+| **Files for 64 MB of rows, each in one request, 8 at once** | 16.8, 18.2 | 12.9, 13.1 |
+| Files for 32 MB of rows | 16.7, 17.0 | 13.0, 13.4 |
+| Files for 128 MB of rows | 15.2, 14.3 | 11.0, 11.4 |
+| Segments of 64 MB, files for 64 MB of rows | 10.1, 11.7 | 6.6, 6.8 |
+| Segments of 64 MB, files for 16 MB of rows | 13.0, 14.0 | 9.1, 9.4 |
+
+* One request is one connection, and that is slower than what the machine encodes. So a segment is about four files.
+* Without room for the rows of a series from the start, 11.0 and 11.3 were accepted in place of 12.9 and 13.0 (with files of up to 128 MB).
+* Sorting the rows of a batch by key in the node made no difference. When the producers sent them sorted, a burst was 12% faster
+  (26.9 and 27.8 in place of 24.0 and 24.7); what the sorting costs them is not in that.
+
+## Between two machines, before 2026-12-30
 
 2026-12-26, `network.py`. Two m6idn.2xlarge (8 vCPU) in us-east-2a: one has the server, the other the producers and receivers.
 Ticklake has its tables on S3 Express, QuestDB 10.4.0 on the local NVMe disk (360 MB/s). QuestDB runs as it does by default,
@@ -11,6 +89,19 @@ Ticklake has its tables on S3 Express, QuestDB 10.4.0 on the local NVMe disk (36
 QuestDB sends from a buffer. Million rows per second, bursts of 4 s, the median of 3 runs. "Before" is the same day, before
 small writes were made cheap, and with `ahead` at 128 batches. Now it is not limited by a number, but by 32 MB, as QuestDB is by
 bytes. How much of the difference with batches of 100 comes from that was not measured.
+
+**"Readable" is not "saved".** A readable row can be queried, but may still be only in the memory of the node and its producer.
+With four producers, in million rows per second:
+
+| | Ticklake |
+|---|---:|
+| Queryable from memory, not yet saved to S3 (4 s burst) | 25.0 |
+| Queryable, some rows still only in memory (30 s) | 8.1 |
+| Saved to S3 (30 s) | 5.9 |
+
+In a burst, rows arrive faster than files are written, and the rest waits in memory. When that is full, producers slow down. The node
+had 6 GB of memory (the default is 1 GB), no log on disk (now on by default) and published every second (the default is 30 s or
+256 MB). The defaults were not measured in this part.
 
 | Producers, rows per batch | Ticklake accepted and readable | Before | QuestDB accepted | QuestDB readable |
 |---|---:|---:|---:|---:|
@@ -305,80 +396,3 @@ producer of a million rows per second and windows of 10 ms.
 
 Not measured: producers and servers on machines of their own, several nodes, S3 Standard, a faster disk for QuestDB, and
 QuestDB with its table on object storage, which is in its Enterprise version only.
-
-## Forty seconds, with other values in each batch
-
-2026-12-30, `network.py`, m6idn.4xlarge (16 vCPU, 64 GB) in us-east-2a, `ticks`, 5,000 keys, no TLS. Two pairs of machines, one run on
-each, and the versions in another order on the second. Ticklake writes to S3 Express, and its node may use 8 GB. QuestDB 10.4.0 is on the
-NVMe disk of the machine. **Each batch has new random prices.** Before this date the programs sent the same values again and again, which
-makes the files of Ticklake too small; QuestDB does not compress its tables. The tables above were measured that way.
-
-Three versions of the node: "batches" keeps the batches that came, and sorts them for a segment. "By key" keeps the rows of each key by
-themselves. "Now" is by key, too, with a segment in about four files, all cores for it, and segments of 256 MB in place of 64.
-
-Four producers as fast as they can, million rows per second, both runs. No log in Ticklake, `nosync` in QuestDB, the defaults of a node otherwise:
-
-| | Accepted | All readable | All on S3 | CPU of the server, s per million rows |
-|---|---:|---:|---:|---:|
-| **4 s, batches of 50,000** | | | | |
-| Batches, 64 MB | 30.8, 29.7 | 30.8, 29.7 | 6.7, 6.7 | 0.43 |
-| By key, 64 MB | 23.7, 24.5 | 23.7, 24.5 | 4.6, 4.5 | 0.38 |
-| Now | 19.5, 20.6 | **19.5, 20.6** | 10.3, 10.7 | 0.47 |
-| QuestDB | **47.2, 45.4** | 12.3, 12.1 | - | 0.41 |
-| **40 s, batches of 50,000** | | | | |
-| Now | **18.5, 16.9** | **18.5, 16.9** | 13.0, 13.2 | 0.41 |
-| QuestDB | 12.8, 12.6 | 9.1, 9.0 | - | 0.29 |
-| **40 s, batches of 1,000** | | | | |
-| Batches, 64 MB | 10.2, 10.8 | 10.2, 10.8 | 6.5, 6.8 | 0.44 |
-| Batches, 256 MB | 10.8, 10.7 | 10.8, 10.7 | 6.9, 7.0 | 0.48 |
-| By key, 64 MB | 10.7, 9.9 | 10.7, 9.9 | 4.9, 5.0 | 0.31 |
-| By key, 256 MB | 18.0, 18.5 | 18.0, 18.5 | 13.3, 13.6 | 0.40 |
-| Now | **18.0, 17.8** | **18.0, 17.8** | 13.7, 14.1 | 0.39 |
-| QuestDB | 12.2, 11.6 | 8.9, 9.0 | - | 0.25 |
-| **30 s, 12 producers, batches of 1,000** | | | | |
-| Batches, 64 MB | 9.2, 11.8 | 9.2, 11.8 | 6.5, 6.6 | 0.42 |
-| Now | **18.5, 19.0** | **18.5, 19.0** | 13.9, 14.0 | 0.40 |
-| QuestDB | 16.4, 16.6 | 8.3, 7.8 | - | 0.37 |
-
-What is accepted is on a disk: the log of Ticklake, `adaptive` in QuestDB. 4 producers, batches of 1,000, 40 s:
-
-| | Accepted | All readable | On S3, or on the disk of QuestDB |
-|---|---:|---:|---:|
-| Batches, 64 MB | 10.3, 11.4 | 10.3, 11.4 | 6.5, 6.5 |
-| **Now** | **10.8, 11.5** | **10.8, 11.5** | **10.3, 10.6** |
-| QuestDB | 5.3, 5.6 | 4.9, 5.6 | 5.3, 5.6 |
-
-One producer, a million rows per second in batches of 10 ms, for 15 s, without a log:
-
-| | Seen, p50 | Seen, p99 | CPU of the server, s per million rows |
-|---|---:|---:|---:|
-| Batches, 64 MB | **2.0, 1.8 ms** | 214, 213 ms | 0.48 |
-| Now | 3.0, 2.9 ms | 216, 230 ms | **0.43** |
-| QuestDB | 2.8, 2.7 ms | 183, 152 ms | 8.7 |
-
-* **QuestDB takes a burst twice as fast, but not for long.** It adds columns to a log in the memory of the operating system, and sorts
-  them into the table later. After 4 s of 46 M rows/s the last row could be read after 18 s. For 40 s it takes 12.7.
-* **By key is slower than batches in a burst**, 20 in place of 30 M rows/s, and rows are seen 1 ms later. Each row is put in its place before
-  it is accepted. It pays when more comes than fits in memory: then what counts is how fast rows get to S3.
-* **"Accepted" over 40 s follows from "on S3"** once the 8 GB of the node are full. Producers wait then.
-* "All readable" and "all on S3" count until the last row is there, so they include the wait after the producers have stopped.
-* The two do not promise the same. `nosync` leaves the disk to the operating system. Without its log a node has accepted rows in
-  memory only, and the producer keeps its copy until they are on S3. That copy was at most 3 GB here (`BUFFER_MB`). With 1 GB, as in an earlier
-  run of this day, producers waited for S3, and all numbers of Ticklake were about 8.5.
-
-**What made the difference** (4 producers, batches of 1,000, 40 s, 256 MB; both runs):
-
-| | Accepted | On S3 |
-|---|---:|---:|
-| A file of up to 128 MB in one request, two files at once | 12.9, 13.0 | 8.0, 8.0 |
-| The same in parts, 8 at once | 16.6, 18.2 | 13.8, 14.1 |
-| **Files for 64 MB of rows, each in one request, 8 at once** | 16.8, 18.2 | 12.9, 13.1 |
-| Files for 32 MB of rows | 16.7, 17.0 | 13.0, 13.4 |
-| Files for 128 MB of rows | 15.2, 14.3 | 11.0, 11.4 |
-| Segments of 64 MB, files for 64 MB of rows | 10.1, 11.7 | 6.6, 6.8 |
-| Segments of 64 MB, files for 16 MB of rows | 13.0, 14.0 | 9.1, 9.4 |
-
-* One request is one connection, and that is slower than what the machine encodes. So a segment is about four files.
-* Without room for the rows of a series from the start, 11.0 and 11.3 were accepted in place of 12.9 and 13.0 (with files of up to 128 MB).
-* Sorting the rows of a batch by key in the node made no difference. When the producers sent them sorted, a burst was 12% faster
-  (26.9 and 27.8 in place of 24.0 and 24.7); what the sorting costs them is not in that.

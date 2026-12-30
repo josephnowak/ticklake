@@ -738,26 +738,18 @@ each data file. CI runs the same 100 for each change, the workflow `nightly` 100
 notices, were all found. Joins, matrices and loads are compared with simple definitions on random data. DuckDB and pyiceberg read
 the files. The code of the Python guide runs as a test.
 
-**Speed.** All on machines with 8 vCPU, on 2026-12-26, with synthetic ticks of five columns, without a log on disk, and with files
-every second. The defaults of today were not measured. Details, and what was not measured:
+**Speed.** With synthetic ticks of five columns. History and single reads were measured on 2026-12-26 on machines with 8 vCPU.
+Details, and what was not measured:
 [rust-questdb](../benchmarks/rust-questdb/RESULTS.md), [rust-matrix](../benchmarks/rust-matrix/RESULTS.md).
 
 | | Ticklake | QuestDB 10.4 |
 |---|---:|---:|
 | Load 300 M rows in the order of time, S3 | 12.8 M rows/s | 6.1 (local disk) |
 | Load in no order | 9.2 M rows/s | 0.7 (100 M rows) |
-| Live, one producer, a burst | 9 to 10 M rows/s | 9 to 12 |
-| Live, four producers, a burst | 24 to 25 M rows/s | 5 to 7 readable |
-| Live, four producers, for 30 s | 8.1 M rows/s | 4.6 readable |
-| From a producer to a subscriber, 1 M rows/s, p50 | 2.2 ms | 3.3 ms |
 | Last row of a key, from the memory of a node, p50 (one machine) | 0.16 ms | 1.2 ms |
 | A key over an hour, from files, p50 (one machine) | **5.5 ms** | 2.5 ms |
 
-In the 30-second test with four producers, Ticklake made 8.1 million rows/s readable and published
-5.9 million rows/s to S3 Express. These rates describe different stages of the same run. The test did
-not establish a long-term throughput limit.
-
-Since 2026-12-30 the rows of a series are by themselves in memory. Measured again that day on machines with 16 vCPU, with new values in each
+Live rows, since the rows of a series are by themselves in memory: measured on 2026-12-30 on machines with 16 vCPU, with new values in each
 batch, segments of 256 MB as is the default, 8 GB for the node, and four producers:
 
 | | Ticklake | QuestDB 10.4 |

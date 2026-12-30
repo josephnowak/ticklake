@@ -133,6 +133,11 @@ LIVE = "Higher is better for rows/s (M = million). Lower is better for latency i
 # One note per source table in report order. Stop the build when the count changes.
 NOTES = {
     "rust-questdb": [
+        "Higher is better for millions of rows/s. Lower is better for CPU seconds. Two runs of each.",
+        "Millions of rows/s. Higher is better. Two runs of each.",
+        LATENCY,
+        "Millions of rows/s. Higher is better. Two runs of each.",
+        RATE,
         RATE,
         RATE,
         "Median latency (p50) in milliseconds. Lower is better.",

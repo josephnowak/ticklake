@@ -44,7 +44,7 @@ The Latin font files and their licenses are in [fonts](fonts/).
   [architecture](cluster.html), [bulk ingestion](bulk.html), [blog](blog.html) and [benchmarks](benchmarks.html).
 - To refresh the full reports, run `uv run --script website/build_reports.py` from the repository root.
   Edit `reports.template` for the curated comparisons. Check the summaries and links in
-  `site.js` when changing report headings or measurements. The HTML embeds the local reports
+  `index.html` when changing report headings or measurements. The HTML embeds the local reports
   so that tables and section links also work offline.
 
 - [Live cluster](cluster.html) and [parallel bulk ingestion](bulk.html) share the
@@ -59,29 +59,21 @@ The Latin font files and their licenses are in [fonts](fonts/).
   Subscribe and Mirror start a node when run locally. Python Write and Query use the Polars extra.
   Both Backtest examples use `read_matrix` on the same calendar. SQL uses DataFusion and requires
   the additional `ticklake-sql` crate in Rust.
-- [python.js](python.js) starts [Pyodide](https://pyodide.org/en/stable/usage/webworker.html)
-  in a module worker only on Run. The first run downloads the pinned runtime from jsDelivr.
-  The editor receives the sample prices and symbol. It runs standard Python, without Ticklake's
-  native extension. Stop or close the editor to terminate the worker. As with the browser console,
-  use only trusted code. The worker has access to network APIs.
 - [home.css](home.css) contains homepage-specific styles. [pages.css](pages.css) styles the shared header.
-- [site.js](site.js) contains the illustrative state transitions and workload charts.
+- [site.js](site.js) runs the cluster walkthrough and the entrance animations.
   The examples follow the [Python guide](../docs/guide-python.md).
-- Update the summary in [index.html](index.html) and charts together when the
+- Update the summary and the QuestDB comparison in [index.html](index.html) when the
   [ingestion](../benchmarks/rust-questdb/RESULTS.md), [index scan](../benchmarks/rust-indexes/RESULTS.md)
   or [parallel bulk](../benchmarks/rust-dask/RESULTS.md) measurements change.
-  Keep burst, sustained and durable write rates distinct.
+  Say which live rates are only in memory and which are saved to S3.
+- [og.png](og.png) is the 1200×630 image for shared links. Capture the top of the homepage again after changing it.
 
 ## Homepage checks
 
 - Run `node --test website/wave.test.cjs` to check replay scheduling.
 - Play, pause and seek the sample. With reduced motion enabled before loading, playback starts paused.
 - Change the operation, language and symbol in the preview. Copy includes the table definition and sample prices.
-- In the Python editor, run the default calculation for AAPL. It should show +0.71%. Check Stop and Reset.
-- In the walkthrough, add and remove a node, stage four files, publish them and advance the matrix window.
-  Before publication the example stays at 10,000 visible rows. After publication it shows 12,000.
-- Select each worker count. These are individual runs from 27 December 2026 on AWS m8i.xlarge workers
-  with same-zone S3 Express and 16 tasks per worker. The [Dask report](../benchmarks/rust-dask/RESULTS.md)
-  gives 11.1, 21.5, 37.2, 72.6 and 133.1 million rows/s for 1, 2, 4, 8 and 16 workers.
+  The preview opens with the short example. Full program shows the setup that Copy always includes.
+- In the walkthrough, add and remove a node.
 - Inject each failure and step through recovery. Node and scheduler failures move ownership.
   The network and upload examples retry with the same owner. Each sequence ends with six durable rows.

@@ -8,6 +8,13 @@
       name="description"
       content="An open-source time series database for tick data and large-scale backtesting. Stream live markets and query historical data on your own storage."
     />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Ticklake — Backtest every tick" />
+    <meta property="og:description" content="Open-source time series database for live market data and large-scale backtesting on your own storage." />
+    <meta property="og:url" content="https://josephnowak.github.io/ticklake/" />
+    <meta property="og:image" content="https://josephnowak.github.io/ticklake/og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="canonical" href="https://josephnowak.github.io/ticklake/" />
     <link rel="icon" href="mark.svg" />
     <link rel="stylesheet" href="style.css" />
     <script defer src="surface.js"></script>
@@ -18,7 +25,6 @@
     <script defer src="navigation.js"></script>
     <link rel="stylesheet" href="story.css" />
     <script defer src="examples.js"></script>
-    <script defer src="python.js"></script>
     <script defer src="playground.js"></script>
     <link rel="stylesheet" href="home.css" />
   </head>
@@ -72,6 +78,7 @@
                 <span>$</span> pip install ticklake <svg><use href="#copy" /></svg>
               </button>
             </div>
+            <p class="early">Early release. The API and table layout may change. Your data stays in standard Parquet and Iceberg.</p>
           </div>
           <div class="visual">
             <canvas id="surface" aria-hidden="true"></canvas>
@@ -101,34 +108,42 @@
             <small
               ><svg><use href="#stack" /></svg>Bulk · 16 workers</small
             ><strong>133.1M</strong> rows/s
+            <span class="note">1.6 billion ticks in one commit</span>
           </a>
           <a href="benchmarks.html#rust-questdb-2">
             <small
-              ><svg><use href="#pulse" /></svg>Live burst · 4 s</small
-            ><strong>25M</strong> rows/s
+              ><svg><use href="#pulse" /></svg>Live burst · readable</small
+            ><strong>20M</strong> rows/s
+            <span class="note">17.9M sustained for 40 s, 13.9M saved to S3</span>
           </a>
           <a href="benchmarks.html#rust-questdb-2">
             <small
               ><svg><use href="#clock" /></svg>Subscriber latency</small
-            ><strong>2.2</strong> ms p50
+            ><strong>3.0</strong> ms p50
+            <span class="note">At 1M rows/s. About 220 ms p99</span>
           </a>
           <a href="benchmarks.html#rust-indexes">
             <small
               ><svg><use href="#grid" /></svg>34K securities · 1 GB</small
             ><strong>0.64</strong> s p50
+            <span class="note">Full 14-year history, read from S3 Express</span>
           </a>
         </div>
       </div>
-      <section class="wrap block" id="playground">
-        <div class="eyebrow">Code playground</div>
+      <section class="wrap block" id="start">
+        <div class="eyebrow">Get started</div>
         <div class="play-heading">
-          <h2>Explore Ticklake.</h2>
+          <h2>Run it on your laptop.</h2>
           <div class="languages" role="group" aria-label="Example language">
             <button aria-pressed="true" data-lang="python">Python</button>
             <button aria-pressed="false" data-lang="rust">Rust</button>
           </div>
         </div>
         <p id="language-intro"></p>
+        <div class="setup">
+          <button class="install button" id="install-command"><span>$</span> <b></b> <svg><use href="#copy" /></svg></button>
+          <a class="link" href="docs.html#quickstart">Follow the quickstart →</a>
+        </div>
         <div class="switch" role="group" aria-label="Operations">
           <button data-example="write" aria-pressed="true">Write</button>
           <button data-example="query" aria-pressed="false">Query</button>
@@ -142,6 +157,7 @@
           <div class="source">
             <div class="toolbar">
               <small id="filename">Python / trades.py</small>
+              <button id="toggle-program" aria-pressed="false">Full program</button>
               <button id="copy-program">Copy program <svg><use href="#copy" /></svg></button>
             </div>
             <pre tabindex="0"><code id="example"></code></pre>
@@ -161,18 +177,6 @@
             <div id="sample-view"></div>
           </div>
         </div>
-        <details id="python-lab">
-          <summary>Try Python in your browser</summary>
-          <p>Edit a calculation on the selected prices. Run downloads Python from jsDelivr on first use.
-            This editor runs standard Python locally. The Ticklake examples above require a local installation.</p>
-          <label for="python-code">Python · <span id="python-symbol"></span> sample</label>
-          <textarea id="python-code" spellcheck="false" rows="6"></textarea>
-          <div class="run-controls">
-            <button class="primary button" id="run-python">Run Python</button>
-            <button id="reset-python">Reset code</button>
-          </div>
-          <pre id="python-result" role="status">Ready. Only run code you trust.</pre>
-        </details>
       </section>
       <section id="explore" class="block">
         <div class="wrap">
@@ -182,15 +186,13 @@
             Write history without a server. Add nodes for live feeds. Your data stays in your bucket
             as Parquet files in Apache Iceberg tables.
           </p>
-          <div class="switch" aria-label="Interactive examples" role="group">
-            <button aria-pressed="true">Live cluster</button>
-            <button aria-pressed="false">Bulk ingestion</button>
-            <button aria-pressed="false">Backtesting</button>
-          </div>
           <div class="lab">
             <div class="instructions">
-              <h3 id="lesson"></h3>
-              <p id="description"></p>
+              <h3>Watch a cluster recover</h3>
+              <p>
+                Each symbol has one owner. Change the cluster size or interrupt a batch of six ticks. Watch a surviving
+                producer send only the missing rows.
+              </p>
               <div id="actions"></div>
               <div id="fault-demo">
                 <small>Inject a failure</small>
@@ -201,7 +203,7 @@
                   <button data-fault="scheduler">Stop scheduler</button>
                 </div>
               </div>
-              <a class="link" id="guide" href="cluster.html"></a>
+              <a class="link" href="cluster.html">Explore cluster architecture →</a>
             </div>
             <div class="diagram">
               <div class="toolbar">
@@ -218,6 +220,55 @@
               </div>
             </div>
           </div>
+        </div>
+      </section>
+      <section class="wrap split block" id="reliability">
+        <div>
+          <div class="eyebrow">Reliability</div>
+          <h2>Built to survive failure.</h2>
+          <a class="link" href="cluster.html#testing">How we test Ticklake →</a>
+        </div>
+        <div>
+          <p>We run production cluster code under a virtual clock, then inject crashes, network failures,
+            clock drift and storage errors. We check for missing or duplicate rows.</p>
+          <div class="limit">
+            <strong>When is a row safe?</strong>
+            <p>Once <code>flush</code> returns, the row is on S3 and survives the loss of every machine. Before that,
+              the producer resends rows if a node dies. If the producer and the node are both lost, unpublished rows
+              survive only if the node’s disk log comes back.</p>
+            <p>Copies on a second node are on the roadmap.</p>
+          </div>
+          <p>A seed lets us replay the same sequence of events to investigate a bug and verify a fix.
+            Our approach follows <a href="https://tigerbeetle.com/">TigerBeetle’s</a> deterministic simulation testing philosophy.</p>
+        </div>
+      </section>
+      <section class="wrap block" id="compare">
+        <div class="eyebrow">How it compares</div>
+        <h2>Where Ticklake fits.</h2>
+        <p>We ran the same live and bulk workloads on Ticklake and QuestDB 10.4. Neither wins everything.</p>
+        <div class="sheet"><table>
+          <thead><tr><th scope="col">Workload</th><th scope="col">Ticklake</th><th scope="col">QuestDB</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Live rows accepted, 40 s</th><td class="win">17.9M rows/s</td><td>11.9M rows/s</td></tr>
+            <tr><th scope="row">Live rows readable, 40 s</th><td class="win">17.9M rows/s</td><td>8.9M rows/s</td></tr>
+            <tr><th scope="row">On disk before they are accepted, 40 s</th><td class="win">11.2M rows/s</td><td>5.4M rows/s</td></tr>
+            <tr><th scope="row">Live rows accepted, 4 s burst</th><td>20.1M rows/s</td><td class="win">46.3M rows/s</td></tr>
+            <tr><th scope="row">Live rows readable, 4 s burst</th><td class="win">20.1M rows/s</td><td>12.2M rows/s</td></tr>
+            <tr><th scope="row">Load 300M ordered ticks</th><td class="win">23.4 s</td><td>49.0 s</td></tr>
+            <tr><th scope="row">Producer to subscriber, p50</th><td>3.0 ms</td><td class="win">2.7 ms</td></tr>
+          </tbody>
+        </table></div>
+        <p class="method">Live tests used four producers on 16 vCPU machines. Readable means that a query can see the row. Accepted and readable rows may still be only in memory, except in the third row. Ticklake saved 13.9M rows/s to S3 during the 40 s test.
+          <a href="benchmarks.html#rust-questdb-2">Test conditions and full results →</a></p>
+        <div class="fit">
+          <div><h3>Choose Ticklake when</h3><ul>
+            <li>Many backtests read and write the same history</li>
+            <li>You want data in your own bucket as Parquet and Iceberg</li>
+            <li>You need clustering without a commercial license</li></ul></div>
+          <div><h3>Look elsewhere when</h3><ul>
+            <li>You need transactions across tables</li>
+            <li>Your tools need the PostgreSQL protocol, which is planned</li>
+            <li>You’re not comfortable with software built with AI</li></ul></div>
         </div>
       </section>
       <section class="wrap block" id="workloads">
@@ -283,34 +334,6 @@
           </article>
         </div>
       </section>
-      <section id="benchmarks" class="wrap block">
-        <div class="eyebrow">Benchmarks</div>
-        <h2>Performance by workload.</h2>
-        <p>Measured on synthetic data. Select a workload to see the hardware and test conditions.</p>
-        <div class="results">
-          <div class="switch" role="group" aria-label="Workloads">
-            <button aria-pressed="true">Parallel bulk</button
-            ><button aria-pressed="false">Single writer</button
-            ><button aria-pressed="false">Live writes</button><button aria-pressed="false">Latency</button
-            ><button aria-pressed="false">Matrices</button>
-          </div>
-          <div id="report" aria-live="polite"></div>
-          <a class="link" href="benchmarks.html">Browse all benchmark reports →</a>
-        </div>
-      </section>
-      <section class="wrap split block" id="reliability">
-        <div>
-          <div class="eyebrow">Reliability</div>
-          <h2>Built to survive failure.</h2>
-          <a class="link" href="cluster.html#testing">How we test Ticklake →</a>
-        </div>
-        <div>
-          <p>We run production cluster code under a virtual clock, then inject crashes, network failures,
-            clock drift and storage errors. We check for missing or duplicate rows.</p>
-          <p>A seed lets us replay the same sequence of events to investigate a bug and verify a fix.
-            Our approach follows <a href="https://tigerbeetle.com/">TigerBeetle’s</a> deterministic simulation testing philosophy.</p>
-        </div>
-      </section>
       <section id="why" class="block">
         <div id="about" class="wrap split">
           <div>
@@ -324,37 +347,9 @@
               the calculations, but hundreds of simulations still had to pull history and send results through
               one database server.
             </p>
-            <p>
-              I wanted a thousand backtests to read market history without waiting in line. With Ticklake,
-              each worker reads what it needs directly from S3 and writes its own files.
-            </p>
             <p>We built the Rust engine and Python interface with extensive AI assistance from Opus and Astra.</p>
             <p class="belief">Your data is valuable. The technology to manage it should be free.</p>
           </div>
-        </div>
-      </section>
-      <section id="start" class="wrap split block">
-        <div>
-          <div class="eyebrow">Get started</div>
-          <h2>Try it locally.</h2>
-          <p>
-            Start a temporary lake with Python 3.11+ or Rust. This early release may change its API and
-            storage format.
-          </p>
-          <p>Apache 2.0 covers every feature, with no licensing limits on nodes or data volume. You pay only for your own infrastructure.</p>
-          <a class="link" href="docs.html#quickstart"
-            >Choose Python or Rust <svg><use href="#external" /></svg
-          ></a>
-        </div>
-        <div class="snippet">
-          <button class="install button" aria-label="Copy pip install ticklake">
-            <span>$</span> pip install ticklake <svg><use href="#copy" /></svg>
-          </button>
-          <pre><code><em>import</em> ticklake
-
-lake = ticklake.connect("memory://demo")
-node = lake.serve("node-1")
-print(lake.nodes())</code></pre>
         </div>
       </section>
     </main>
@@ -362,7 +357,8 @@ print(lake.nodes())</code></pre>
       <div class="wrap bar">
         <a class="brand" href="#home"><img src="mark.svg" alt="" />Ticklake</a
         ><a href="https://github.com/josephnowak/ticklake/blob/main/LICENSE">Apache 2.0</a
-        ><a href="cluster.html">Live cluster</a><a href="bulk.html">Bulk ingestion</a
+        ><a href="docs.html">Docs</a><a href="benchmarks.html">Benchmarks</a><a href="blog.html">Blog</a
+        ><a href="https://github.com/josephnowak/ticklake/issues">Ask a question</a
         ><a href="https://github.com/josephnowak/ticklake"
           >GitHub <svg><use href="#external" /></svg
         ></a>
