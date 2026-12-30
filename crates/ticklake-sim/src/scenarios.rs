@@ -280,6 +280,36 @@ fn a_deleted_table_leaves_nothing() {
     }
 }
 
+/// A key moves to another node, and the first one still has its old rows in memory. Those of the new owner count.
+#[test]
+fn the_memory_of_the_nodes_has_unique_rows_once() {
+    Small::run(async |world| {
+        let (client, _) = world.client_with(|spec| spec.unique = true).await;
+        world.start("b").await;
+        let mut feed = client.producer(TABLE, "feed", ProducerSettings::default()).await.unwrap();
+        let mut versions = 0;
+        let mut write = async || {
+            // The same series and times each time.
+            let mut columns = rows(0..200).columns().to_vec();
+            columns[3] = Arc::new(Int64Array::from_iter_values((0..200).map(|n| versions * 1000 + n)));
+            versions += 1;
+            feed.write(&RecordBatch::try_new(rows(0..200).schema(), columns).unwrap()).await.unwrap();
+        };
+        write().await;
+        write().await;
+        let recent = async |last| sorted(&client.recent(TABLE, &Selection::default(), last).await.unwrap());
+        assert_eq!(recent(false).await, (1000..1200).collect::<Vec<_>>());
+        // One of a lower name and one of a higher, so that the order of names cannot help.
+        world.start("a").await;
+        world.start("c").await;
+        sleep(Duration::from_secs(20)).await;
+        write().await;
+        assert_eq!(recent(false).await, (2000..2200).collect::<Vec<_>>());
+        assert_eq!(recent(true).await, (2160..2200).collect::<Vec<_>>());
+        assert_eq!(sorted(&client.read(TABLE, &Lookup::default()).await.unwrap()), (2000..2200).collect::<Vec<_>>());
+    });
+}
+
 /// Whoever comes back after a while reads many missed pieces at the same time, and gets them in their order.
 #[test]
 fn many_pieces_are_read_together() {

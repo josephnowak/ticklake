@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use arrow_array::RecordBatch;
+use arrow_array::{BooleanArray, RecordBatch};
+use arrow_select::filter::filter_record_batch;
 use iceberg::spec::Schema;
 use iceberg::table::Table;
 use ticklake_control::{Lease, Member, Members, SCHEDULER_LEASE_KEY, TableMap};
@@ -13,7 +14,7 @@ use ticklake_core::{Error, NodeId, Result, SeriesKey, Span};
 use ticklake_iceberg::iceberg;
 use ticklake_table::{
     Age, Bars, Batch, Batches, Chunk, Cover, Data, Lookup, MatrixRead, Part, Piece, Selection, SeriesTable, TableSpec,
-    Tail, Together, last_of,
+    Tail, Together, last_of, positions,
 };
 use tokio::time::{Instant, sleep};
 
@@ -78,6 +79,31 @@ pub(crate) struct Capture {
 /// Whether to try again: the cluster is changing, or does not answer.
 pub(crate) fn passes(error: &Error) -> bool {
     matches!(error, Error::Moved { .. } | Error::Unavailable(_) | Error::Fenced(_)) || error.is_storage()
+}
+
+/// What some nodes gave, first the rows of series that they have no more, and then the others.
+fn owners_last(
+    found: Vec<(NodeId, Vec<RecordBatch>)>,
+    map: Option<&TableMap>,
+    spec: &TableSpec,
+) -> Result<Vec<RecordBatch>> {
+    let Some(map) = map else { return Ok(found.into_iter().flat_map(|(_, rows)| rows).collect()) };
+    let (identity, placement) = (spec.identity(), spec.placement()?);
+    let (mut before, mut now) = (Vec::new(), Vec::new());
+    for (node, batches) in found {
+        for rows in batches {
+            let places = positions(&rows, &identity, &placement)?;
+            let some = |own: bool| {
+                let mask = places.iter().map(|&place| Some((*map.map.lookup(place).node == node) == own));
+                let mask: BooleanArray = mask.collect();
+                filter_record_batch(&rows, &mask).map_err(|error| Error::invalid(error.to_string()))
+            };
+            before.push(some(false)?);
+            now.push(some(true)?);
+        }
+    }
+    before.append(&mut now);
+    Ok(before)
 }
 
 impl Client {
@@ -513,31 +539,38 @@ impl Client {
         loop {
             let done = async {
                 let view = self.recent_view(table).await?;
-                let asked = view.members.values().map(|member| {
+                let asked = view.members.iter().map(|(node, member)| {
                     let request = Request::Recent { table: table.into(), selection: selection.clone(), last };
                     async move {
                         match ask(&*self.shared.network, &member.endpoint, request, ANSWER).await? {
                             Reply::Arrived(found) => {
-                                Ok(found.rows.into_iter().map(|rows| rows.batch).collect::<Vec<_>>())
+                                let rows =
+                                    found.rows.into_iter().map(|rows| rows.batch).filter(|rows| rows.num_rows() > 0);
+                                Ok((node.clone(), rows.collect::<Vec<_>>()))
                             }
                             _ => Err(odd()),
                         }
                     }
                 });
-                futures_util::future::try_join_all(asked).await
+                let found = futures_util::future::try_join_all(asked).await?;
+                Ok((view.clone(), found))
             };
             match done.await {
-                Ok(found) => {
-                    let several = found.iter().filter(|rows| !rows.is_empty()).count() > 1;
-                    let rows: Vec<RecordBatch> = found.into_iter().flatten().collect();
-                    if !last || !several {
-                        return Ok(rows);
-                    }
-                    // A series that has moved is at two nodes.
-                    let spec = self.table(table).await?.spec().await?;
+                Ok((view, found)) => {
+                    let several = found.iter().filter(|(_, rows)| !rows.is_empty()).count() > 1;
+                    let spec = if several { Some(self.table(table).await?.spec().await?) } else { None };
+                    let Some(spec) = spec.filter(|spec| last || spec.unique) else {
+                        return Ok(found.into_iter().flat_map(|(_, rows)| rows).collect());
+                    };
+                    // A series that has moved is at two nodes. The one that has it now got the later rows.
+                    let rows = owners_last(found, view.map.as_ref(), &spec)?;
                     let all = arrow_select::concat::concat_batches(&rows[0].schema(), &rows);
                     let all = all.map_err(|error| Error::invalid(error.to_string()))?;
-                    return Ok(vec![last_of(&all, &spec.identity(), spec.time.as_deref())?]);
+                    let (identity, time) = (spec.identity(), spec.time.as_deref());
+                    if last {
+                        return Ok(vec![last_of(&all, &identity, time)?]);
+                    }
+                    return Ok(vec![last_of(&all, &identity.into_iter().chain(time).collect::<Vec<_>>(), None)?]);
                 }
                 Err(error) if passes(&error) && Instant::now() < until => {
                     self.views.lock().unwrap_or_else(PoisonError::into_inner).remove(table);

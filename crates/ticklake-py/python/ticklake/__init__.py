@@ -668,7 +668,8 @@ class Lake:
         last: bool = False,
     ) -> pa.Table:
         """The rows that the nodes have in memory: the last seconds or minutes, by how much memory they have. The store is not
-        read, so this takes a millisecond or less for a few keys. With `last` only the newest row of each key."""
+        read, so this takes a millisecond or less for a few keys. With `last` only the newest row of each key.
+        In a table with `unique`, the newest copy of each row that they have."""
         known = self._table(table)
         return known.join(self._core.recent(table, known.selection(where, start, end), last), None)
 

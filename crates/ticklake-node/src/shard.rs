@@ -21,7 +21,7 @@ use ticklake_iceberg::{iceberg, watermarks};
 use ticklake_store::SharedStore;
 use ticklake_table::{
     Age, ByKey, Claim, Data, FileRef, KeyIndex, Numbered, Piece, Selection, SeriesTable, TableSpec, arrow_schema,
-    conform_to, cpu, size_of, time_values,
+    conform_to, cpu, last_of, size_of, time_values,
 };
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until, timeout};
@@ -846,7 +846,8 @@ impl Shard {
         wanted.bounds.filter(&rows.map_err(|error| Error::invalid(error.to_string()))?, &self.spec)
     }
 
-    /// The rows in memory, whether they are published or not. With `last` only the newest one of each series.
+    /// The rows in memory, whether they are published or not. With `last` only the newest one of each series. In a table with
+    /// unique rows, only the newest copy of each.
     pub fn recent(&self, selection: &Selection, last: bool) -> Result<Vec<RecordBatch>> {
         let wanted = self.wanted(selection);
         let chunks: Vec<Chunk> = {
@@ -855,7 +856,12 @@ impl Shard {
             hot.chain(&state.going).chain(&state.pending).filter(|chunk| !chunk.ids.is_empty()).cloned().collect()
         };
         if !last {
-            return chunks.iter().filter_map(|chunk| self.pick(chunk, &wanted).transpose()).collect();
+            let found = chunks.iter().filter_map(|chunk| self.pick(chunk, &wanted).transpose());
+            let found = found.collect::<Result<Vec<RecordBatch>>>()?;
+            let Some(first) = found.first().filter(|_| self.spec.unique) else { return Ok(found) };
+            let all = concat_batches(&first.schema(), &found).map_err(|error| Error::invalid(error.to_string()))?;
+            let cell: Vec<&str> = self.spec.identity().into_iter().chain(self.spec.time.as_deref()).collect();
+            return Ok(vec![last_of(&all, &cell, None)?]);
         }
         let time = self.spec.time.as_deref().ok_or_else(|| Error::invalid("the table has no time"))?;
         if wanted.bounds == Selection::default()

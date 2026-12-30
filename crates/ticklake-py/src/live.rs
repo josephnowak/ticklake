@@ -140,7 +140,7 @@ impl Plan {
     /// `unique` says whether the table has unique rows.
     fn groups(&self, unique: bool) -> PyResult<Vec<Group>> {
         let group = |chunk: &Chunk| {
-            let merge = unique && chunk.files.len() + chunk.live.len() > 1;
+            let merge = unique && chunk.has_copies();
             Ok((self.0.paths(chunk).map_err(raise)?, out(chunk.live.clone()), merge))
         };
         self.0.chunks.iter().map(group).collect()
