@@ -1,7 +1,7 @@
 # Live rows and history into Ticklake and into QuestDB
 
 The latest measurement of each case. Those of versions before are in [HISTORY.md](https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-questdb/HISTORY.md).
-A node keeps its rows in another way since 2026-12-30. What has an earlier date and reads from the memory of a node was not measured again.
+A node keeps its rows in another way since 2026-12-30. The cases with many receivers and with nodes that die are from before that.
 
 ## Four producers for 40 seconds, and bursts
 
@@ -56,35 +56,55 @@ One producer, a million rows per second in batches of 10 ms, for 15 s, without a
 
 ## Reads
 
-2026-12-26, server and client on one m6i.2xlarge (8 vCPU), QuestDB 10.4.0, without TLS.
-10 M rows of 5,000 keys in one hour, about 2,000 per key, on the local disk and all in the memory of the system. All rows
-come to the client. p50 / p99 in ms, of 50 to 100 questions (5 for everything). "Live": a million rows per second come
-in meanwhile. In QuestDB the key is an indexed symbol, in Ticklake it is asked for by itself, without its underlying.
+2026-12-31, two m6idn.4xlarge (16 vCPU) in us-east-2a, QuestDB 10.4.0, no TLS. One machine has the data, the other one asks.
+10 M rows of 5,000 keys in one hour, about 2,000 per key. Ticklake is on S3 Express, QuestDB on the NVMe disk of its machine, with
+its files in the memory of the system. All rows come to the client. "Typical" is the median, "slow" is what only 1 of 100
+questions exceeds. Up to 1,000 times each question, 10 times for every row. Mean of two runs. Ticklake is the version after 0.2.0.
 
-| | Ticklake | live | QuestDB | live |
+**Recent rows.** Ticklake answers from the memory of the node (`recent`), which had all rows here. Nothing else happens.
+
+| | Ticklake, typical | QuestDB, typical | Ticklake, slow | QuestDB, slow |
 |---|---:|---:|---:|---:|
-| Last row of a key, from the memory of the node | **0.16 / 1.2** | **0.23 / 9.7** | 1.2 / 7.4 | 0.70 / 6.2 |
-| Last row of all 5,000 keys, same | **0.31 / 0.71** | **0.33 / 1.3** | 4.5 / 32.6 | 5.1 / 10.6 |
-| A key, last minute, same | **0.39 / 0.57** | **0.80 / 1.7** | 1.3 / 22.4 | 1.5 / 5.9 |
-| A key, the whole hour, same | **0.42 / 3.5** | **0.90 / 1.6** | 2.5 / 5.6 | 2.4 / 4.8 |
-| A key, last minute, from the table | 5.4 / 9.8 | 10.5 / 12.9 | **1.3 / 22.4** | **1.5 / 5.9** |
-| A key, the whole hour, from the table | 5.5 / 5.7 | 15.1 / 32.2 | **2.5 / 5.6** | **2.4 / 4.8** |
-| Everything | **236 / 326** | - | 309 / 713 | - |
+| Last row of a key | **0.28** | 0.70 | **0.32** | 2.7 |
+| Last row of all 5,000 keys | **1.7** | 2.9 | **2.4** | 13.7 |
+| A key, last minute | **0.29** | 0.74 | **0.36** | 2.1 |
+| A key, the whole hour | **0.46** | 1.1 | **0.56** | 1.9 |
 
-"From the memory" is `recent`, which has only what the node still holds: here all, else the last seconds or minutes. "From the
-table" is `read`: files, and what is not published. It opens the metadata of the table first. After a compaction it took
-7.6 and 12.4 ms: one large file in place of many small ones, so more is read for a key. Not measured on S3 here.
+**Recent rows, while a million new rows per second come in.**
+
+| | Ticklake, typical | QuestDB, typical | Ticklake, slow | QuestDB, slow |
+|---|---:|---:|---:|---:|
+| Last row of a key | **0.28** | 0.45 | **1.3** | 1.5 |
+| Last row of all 5,000 keys | **1.7** | 3.5 | **3.2** | 10.2 |
+| A key, last minute | **0.39** | 0.93 | **1.8** | 3.1 |
+| A key, the whole hour | **0.55** | 1.9 | **2.1** | 3.1 |
+
+**History, from files.** Ticklake reads Parquet from S3 (`read`), QuestDB its own files on the local disk.
+
+| | Ticklake on S3, typical | QuestDB on disk, typical | Ticklake on S3, slow | QuestDB on disk, slow |
+|---|---:|---:|---:|---:|
+| A key, last minute | 80 | **0.74** | 307 | **2.1** |
+| A key, the whole hour | 80 | **1.1** | 263 | **1.9** |
+| All 10 M rows | 350 | **318** | 569 | **418** |
+
+* For a few rows out of files QuestDB is far faster. `read` opens the table anew each time, which takes several requests to S3 one after
+  another. For recent rows use `recent`.
+* After a compaction a key took 103 and 114 ms, and everything 644 ms: there is one large file in place of many small ones.
+* While a million rows per second came in, a key took 92 and 118 ms.
+* With the table on the local disk and the client on the same machine, a key took 2.9 and 3.0 ms, and everything 253 ms.
+* 0.2.0 needs about 17 ms for the last row of all keys, and 41 ms while rows come in. It sorted the rows of all
+  parts of the memory. Now it looks at the newest part first.
 
 ## A mirror
 
-2026-12-26, the same machine. The 100 newest rows of each of the 5,000 keys in the memory of the client. QuestDB has nothing like it.
+The same machines and day, the client is on the second one. The 100 newest rows of each of the 5,000 keys in the memory of the client. QuestDB has nothing like it.
 
 | | p50 / p99 |
 |---|---:|
-| One row, from the producer until the mirror has it | 0.12 / 0.19 ms |
-| Age of the newest rows, with a million rows per second in batches of 10 ms | 3.1 / 13.4 ms |
-| Rows of a key, out of the mirror | 0.014 / 0.033 ms |
-| Last row of every key, out of the mirror | 0.09 / 1.9 ms |
+| One row, from the producer until the mirror has it | 0.23 / 0.29 ms |
+| Age of the newest rows, with a million rows per second in batches of 10 ms | 3.5 / 7.1 ms |
+| Rows of a key, out of the mirror | 0.013 / 0.03 ms |
+| Last row of every key, out of the mirror | 0.09 / 0.15 ms |
 
 ## Many receivers
 

@@ -68,7 +68,7 @@ class Machines:
         self.on(self.server, "pkill -x rust-questdb; pkill -f '[Q]uestDB-Runtime'; for i in $(seq 120); do "
                 f"[ -z \"$({ALIVE})\" ] && ! pgrep -f '[Q]uestDB-Runtime' > /dev/null && break; sleep 0.5; done; rm -rf "
                 + DATA + "; true")
-        if lake:
+        if lake and not lake.startswith("file:"):
             print(self.on(self.server, f"{HOME}/rust-questdb delete {lake}").strip(), flush=True)
 
 
@@ -106,7 +106,7 @@ def send(name: str) -> None:
 
 
 def start_node(machines: Machines, lake: str, words: list[str]) -> dict[str, object]:
-    # After these: `log`, and variables such as MEMORY_GB=8.
+    # After these: `log`, `disk` for tables on the disk of the machine, and variables such as MEMORY_GB=8.
     flush_ms, flush_mb, net = words[2:5]
     log = f"{DATA}/log" if "log" in words[5:] else ""
     more = " ".join(word for word in words[5:] if "=" in word)
@@ -116,7 +116,7 @@ def start_node(machines: Machines, lake: str, words: list[str]) -> dict[str, obj
         pid=$({ALIVE} | head -1); setsid ./rust-questdb cpu $pid 7421 > /dev/null 2>&1 < /dev/null &
         sleep 0.5; grep -v ready {DATA}/node.log | head -5"""
     print(machines.on(machines.server, script).strip(), flush=True)
-    return {"server": "ticklake", "store": "s3", "flush_ms": int(flush_ms), "flush_mb": int(flush_mb), "net": net, "log": bool(log), "more": more}
+    return {"server": "ticklake", "store": lake.split(":")[0], "flush_ms": int(flush_ms), "flush_mb": int(flush_mb), "net": net, "log": bool(log), "more": more}
 
 
 def start_questdb(machines: Machines, words: list[str]) -> dict[str, object]:
@@ -152,7 +152,8 @@ def run(name: str, cases: str, out: str, lake: str) -> None:
                     case "node":
                         machines.stop(used)
                         runs += 1
-                        used = f"{lake}/{runs}"
+                        # Only programs of the same machine see its disk.
+                        used = f"file://{DATA}/lake" if "disk" in words else f"{lake}/{runs}"
                         note(json.dumps(start_node(machines, used, words)))
                     case "server":
                         machines.stop(used)
@@ -174,6 +175,12 @@ def run(name: str, cases: str, out: str, lake: str) -> None:
                         command = f"cd {HOME} && timeout 600 ./rust-questdb bulk questdb '{connection}' {' '.join(words[2:])} 2>&1 | tail -4"
                         note(machines.on(machines.sender, command, timeout=700, env=env).strip())
                         note(machines.on(machines.server, f"du -sb {DATA}/questdb/db").strip())
+                    case "read":
+                        system = words[1]
+                        where = used if system == "ticklake" else f"'{connection}'"
+                        machine = machines.server if system == "ticklake" and where.startswith("file:") else machines.sender
+                        command = f"cd {HOME} && timeout 280 ./rust-questdb read {system} {where} {words[2]} 2>&1 | tail -60"
+                        note(machines.on(machine, command, env=env).strip())
                     case system:
                         more = " ".join(word for word in words[1:] if "=" in word)
                         words = [word for word in words if "=" not in word]

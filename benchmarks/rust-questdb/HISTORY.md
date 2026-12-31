@@ -268,3 +268,35 @@ producer of a million rows per second and windows of 10 ms.
 * To publish less often is worse: there is more to do at once, and live rows wait for a core meanwhile. 250 ms is as fast as 1 s,
   but makes four times as many files and requests.
 * 15 s on S3 was not measured: the time of the run was over.
+
+## Reads and a mirror, 2026-12-26
+
+2026-12-26, server and client on one m6i.2xlarge (8 vCPU), QuestDB 10.4.0, without TLS.
+10 M rows of 5,000 keys in one hour, about 2,000 per key, on the local disk and all in the memory of the system. All rows
+come to the client. p50 / p99 in ms, of 50 to 100 questions (5 for everything). "Live": a million rows per second come
+in meanwhile. In QuestDB the key is an indexed symbol, in Ticklake it is asked for by itself, without its underlying.
+
+| | Ticklake | live | QuestDB | live |
+|---|---:|---:|---:|---:|
+| Last row of a key, from the memory of the node | **0.16 / 1.2** | **0.23 / 9.7** | 1.2 / 7.4 | 0.70 / 6.2 |
+| Last row of all 5,000 keys, same | **0.31 / 0.71** | **0.33 / 1.3** | 4.5 / 32.6 | 5.1 / 10.6 |
+| A key, last minute, same | **0.39 / 0.57** | **0.80 / 1.7** | 1.3 / 22.4 | 1.5 / 5.9 |
+| A key, the whole hour, same | **0.42 / 3.5** | **0.90 / 1.6** | 2.5 / 5.6 | 2.4 / 4.8 |
+| A key, last minute, from the table | 5.4 / 9.8 | 10.5 / 12.9 | **1.3 / 22.4** | **1.5 / 5.9** |
+| A key, the whole hour, from the table | 5.5 / 5.7 | 15.1 / 32.2 | **2.5 / 5.6** | **2.4 / 4.8** |
+| Everything | **236 / 326** | - | 309 / 713 | - |
+
+"From the memory" is `recent`, which has only what the node still holds: here all, else the last seconds or minutes. "From the
+table" is `read`: files, and what is not published. It opens the metadata of the table first. After a compaction it took
+7.6 and 12.4 ms: one large file in place of many small ones, so more is read for a key. Not measured on S3 here.
+
+### A mirror
+
+2026-12-26, the same machine. The 100 newest rows of each of the 5,000 keys in the memory of the client. QuestDB has nothing like it.
+
+| | p50 / p99 |
+|---|---:|
+| One row, from the producer until the mirror has it | 0.12 / 0.19 ms |
+| Age of the newest rows, with a million rows per second in batches of 10 ms | 3.1 / 13.4 ms |
+| Rows of a key, out of the mirror | 0.014 / 0.033 ms |
+| Last row of every key, out of the mirror | 0.09 / 1.9 ms |
