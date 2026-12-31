@@ -65,6 +65,7 @@ It chooses correctness over availability: while it is not clear who owns a key, 
 | Node-to-node replication | Deferred to keep v1 simple. Today the producer keeps a copy of each batch until the owning node publishes it to S3. We plan to keep an additional copy on another node so it can recover unpublished batches if both the producer and the owner fail. S3 publication would still mark the batch as durable. |
 | Vortex data files | We plan to wait for native Apache Iceberg support for Vortex so we can use a standard table layout and avoid a Ticklake-specific format. |
 | Direct S3 reads on your CPU or GPU | The goal is to let you choose which hardware on your own machine handles a read, whether you run SQL locally or use the Ticklake package. Ticklake would fetch only the data you need directly from S3, then decompress and decode it on your chosen device. For AI training or numerical calculations, you could read compressed data into GPU memory and use it there without copying expanded batches from the CPU. We’ll evaluate Vortex for this once Apache Iceberg supports it natively. |
+| Key numbers for producers | An idea for later. A node would give each key a number, and producers would send that number with the rows grouped by key, so the node need not look up the key of each row. In a prototype on 2026-12-30 a burst of 4 s took 29.1 in place of 21.4 M rows/s, the node used a fifth less CPU and messages were 38% smaller. What is sustained hardly changed, because S3 limits it. |
 | Semi-dense files | Evaluated for financial matrices and deferred. The prototype accelerated sparse reads, but the benefits across a full backtest dataset did not justify maintaining a custom layout. |
 | PostgreSQL wire protocol | Planned. The goal is to let PostgreSQL clients query Ticklake through familiar drivers. Today, use [DataFusion or Arrow Flight SQL](sql.md). |
 
@@ -738,7 +739,7 @@ each data file. CI runs the same 100 for each change, the workflow `nightly` 100
 notices, were all found. Joins, matrices and loads are compared with simple definitions on random data. DuckDB and pyiceberg read
 the files. The code of the Python guide runs as a test.
 
-**Speed.** With synthetic ticks of five columns. History and single reads were measured on 2026-12-26 on machines with 8 vCPU.
+**Speed.** With synthetic ticks of five columns. History was measured on 2026-12-26 on machines with 8 vCPU.
 Details, and what was not measured:
 [rust-questdb](../benchmarks/rust-questdb/RESULTS.md), [rust-matrix](../benchmarks/rust-matrix/RESULTS.md).
 
@@ -746,8 +747,6 @@ Details, and what was not measured:
 |---|---:|---:|
 | Load 300 M rows in the order of time, S3 | 12.8 M rows/s | 6.1 (local disk) |
 | Load in no order | 9.2 M rows/s | 0.7 (100 M rows) |
-| Last row of a key, from the memory of a node, p50 (one machine) | 0.16 ms | 1.2 ms |
-| A key over an hour, from files, p50 (one machine) | **5.5 ms** | 2.5 ms |
 
 Live rows were measured on 2026-12-30 on machines with 16 vCPU, with new values in each
 batch, segments of 256 MB as is the default, 8 GB for the node, and four producers:
@@ -761,4 +760,16 @@ batch, segments of 256 MB as is the default, 8 GB for the node, and four produce
 | A burst of 4 s, accepted | 20 M rows/s | **46** |
 | A burst of 4 s, readable | **20 M rows/s** | 12 |
 | From a producer to a reader, 1 M rows/s, p50 | 3.0 ms | 2.7 ms |
+
+Reads were measured on 2026-12-31 between two of the same machines, with 10 M rows. Milliseconds, p50:
+
+| | Ticklake | QuestDB 10.4 |
+|---|---:|---:|
+| Last row of a key, from memory | **0.28** | 0.70 |
+| Last row of all 5,000 keys, from memory | **1.7** | 2.9 |
+| A key over an hour, from memory | **0.46** | 1.1 |
+| A key over an hour, from files | 80 (S3) | **1.1** (local disk) |
+| All 10 M rows, from files | 350 (S3) | **318** (local disk) |
+
+A read from files opens the table anew each time, so a small one is slow on S3. `recent` does not need the files.
 

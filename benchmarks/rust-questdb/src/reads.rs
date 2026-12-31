@@ -1,5 +1,6 @@
 //! The same questions to both, on the same rows: 5,000 keys, 2 values, in one hour that ends now. All answers come to the client.
-//! Each is asked while nothing else happens, and while a million rows per second come in.
+//! Each is asked while nothing else happens, and while a million rows per second come in. "Recent" is what a node of Ticklake has in
+//! memory, and "history" what is read from the files of the table. QuestDB has one way for both.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -22,7 +23,9 @@ const KEYS: u64 = 5_000;
 const BATCH: usize = 50_000;
 const HOUR: i64 = 3_600_000_000;
 const MINUTE: i64 = 60_000_000;
-const TIMES: usize = 100;
+const TIMES: usize = 1_000;
+/// For questions with larger answers, or from files.
+const FEWER: usize = 200;
 /// Of live rows: so many every 10 ms.
 const LIVE: usize = 10_000;
 
@@ -58,20 +61,20 @@ async fn ask_ticklake(client: &Client, table: &str, state: &str, all: bool) {
     let lookup = |key: i64| Lookup::default().with("option_id", [Datum::long(key)]);
     let recent = async |selection: Selection, last: bool| count(&client.recent(table, &selection, last).await.unwrap());
     let read = async |lookup: Lookup| count(&client.read(table, &lookup).await.unwrap());
-    asked(state, "memory: last row of a key", TIMES, |key| recent(selection(key), true)).await;
-    asked(state, "memory: last row of every key", TIMES, |_| recent(Selection::default(), true)).await;
-    asked(state, "memory: a key, last minute", TIMES, |key| {
+    asked(state, "recent: last row of a key", TIMES, |key| recent(selection(key), true)).await;
+    asked(state, "recent: last row of every key", FEWER, |_| recent(Selection::default(), true)).await;
+    asked(state, "recent: a key, last minute", TIMES, |key| {
         recent(Selection { from: Some(now() - MINUTE), ..selection(key) }, false)
     })
     .await;
-    asked(state, "memory: a key, all", TIMES, |key| recent(selection(key), false)).await;
-    asked(state, "table: a key, last minute", TIMES / 2, |key| {
+    asked(state, "recent: a key, whole hour", TIMES, |key| recent(selection(key), false)).await;
+    asked(state, "history: a key, last minute", FEWER, |key| {
         read(lookup(key).from(Datum::timestamp_micros(now() - MINUTE)))
     })
     .await;
-    asked(state, "table: a key, all", TIMES / 2, |key| read(lookup(key))).await;
+    asked(state, "history: a key, whole hour", FEWER, |key| read(lookup(key))).await;
     if all {
-        asked(state, "table: everything", 5, |_| read(Lookup::default())).await;
+        asked(state, "history: every row", 10, |_| read(Lookup::default())).await;
     }
 }
 
@@ -158,7 +161,7 @@ pub async fn ticklake(url: &str, rows: usize) {
         async move { found }
     })
     .await;
-    asked("live", "mirror: last row of every key", TIMES, |_| {
+    asked("live", "mirror: last row of every key", FEWER, |_| {
         let found = mirror.last().unwrap().num_rows();
         async move { found }
     })
@@ -193,13 +196,13 @@ fn ask_questdb(db: &QuestDb, state: &str, all: bool) {
     ask("last row of a key", TIMES, &|key| {
         format!("SELECT * FROM r WHERE option_id = 'O{key}' LATEST ON time PARTITION BY option_id")
     });
-    ask("last row of every key", TIMES, &|_| "SELECT * FROM r LATEST ON time PARTITION BY option_id".into());
+    ask("last row of every key", FEWER, &|_| "SELECT * FROM r LATEST ON time PARTITION BY option_id".into());
     ask("a key, last minute", TIMES, &|key| {
         format!("SELECT * FROM r WHERE option_id = 'O{key}' AND time >= cast({} AS TIMESTAMP)", now() - MINUTE)
     });
-    ask("a key, all", TIMES, &|key| format!("SELECT * FROM r WHERE option_id = 'O{key}'"));
+    ask("a key, whole hour", TIMES, &|key| format!("SELECT * FROM r WHERE option_id = 'O{key}'"));
     if all {
-        ask("everything", 5, &|_| "SELECT * FROM r".into());
+        ask("every row", 10, &|_| "SELECT * FROM r".into());
     }
 }
 

@@ -964,21 +964,26 @@ impl Shard {
             let cell: Vec<&str> = self.spec.identity().into_iter().chain(self.spec.time.as_deref()).collect();
             return Ok(vec![last_of(&join(&found)?, &cell, None)?]);
         }
-        let time = self.spec.time.as_deref().ok_or_else(|| Error::invalid("the table has no time"))?;
+        if self.spec.time.is_none() {
+            return Err(Error::invalid("the table has no time"));
+        }
+        let ids = wanted.ids.unwrap_or_else(|| (0..self.ledger().keys.len() as u32).collect());
+        let bounds = &wanted.bounds;
+        let wish = |part: &Part| Wish { upto: part.number(visible), from: bounds.from, until: bounds.until };
+        // The newest part first: mostly it has the newest row, and then nobody has to look at the older ones.
+        let mut newest = vec![None; ids.len()];
+        for (at, part) in parts.iter().enumerate().rev() {
+            part.block.newer(&ids, wish(part), at, &mut newest);
+        }
         let mut found = Vec::new();
-        for part in &parts {
-            let ids = wanted.ids.clone().unwrap_or_else(|| part.block.ids());
-            let names = self.names(&ids);
-            let bounds = &wanted.bounds;
-            let wish = Wish { upto: part.number(visible), from: bounds.from, until: bounds.until };
-            let rows = part.block.last(&ids, wish, &|id| names[&id].clone())?;
-            found.extend(Some(rows).filter(|rows| rows.num_rows() > 0));
+        for (at, part) in parts.iter().enumerate() {
+            let own = ids.iter().zip(&newest).filter(|(_, newest)| newest.is_some_and(|(_, of)| of == at));
+            let own: Vec<u32> = own.map(|(&id, _)| id).collect();
+            if !own.is_empty() {
+                found.push(part.block.last(&own, wish(part), &|id| self.ledger().keys.series(id).clone())?);
+            }
         }
-        match &found[..] {
-            [] | [_] => Ok(found),
-            // Of one time the last that came.
-            _ => Ok(vec![last_of(&join(&found)?, &self.spec.identity(), Some(time))?]),
-        }
+        if found.len() > 1 { Ok(vec![join(&found)?]) } else { Ok(found) }
     }
 
     /// Published rows leave memory first. If all others are too many, whoever brings more waits for them to

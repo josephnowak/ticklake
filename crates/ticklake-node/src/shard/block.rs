@@ -9,6 +9,7 @@
 //! stored again. A reader names the last batch that it wants, so it never sees a part of one that is still coming in.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 
 use arrow_array::builder::{BooleanBufferBuilder, StringBuilder};
@@ -230,6 +231,8 @@ pub(super) struct Block {
     series: RwLock<Vec<Arc<OnceLock<Mutex<Own>>>>>,
     /// Words for which a series gets room at once.
     room: usize,
+    /// No row has a later time.
+    latest: AtomicI64,
 }
 
 type Series = Arc<OnceLock<Mutex<Own>>>;
@@ -238,7 +241,7 @@ impl Block {
     /// `room` is how many bytes a series may have, so that its rows do not move again and again while they become more.
     pub(super) fn new(shape: Arc<Shape>, time: Option<&str>, room: usize) -> Self {
         let time = time.and_then(|name| shape.schema.index_of(name).ok()).map(|at| shape.columns[at].at);
-        Self { shape, time, series: RwLock::default(), room: room / size_of::<u64>() }
+        Self { shape, time, series: RwLock::default(), room: room / size_of::<u64>(), latest: AtomicI64::new(i64::MIN) }
     }
 
     fn of(&self, ids: impl Iterator<Item = u32>) -> Vec<Option<Series>> {
@@ -256,6 +259,10 @@ impl Block {
             if all.len() < most {
                 all.resize_with(most, Arc::default);
             }
+        }
+        if let Some(at) = self.time {
+            let latest = words.iter().skip(at).step_by(width).map(|&time| time as i64).max();
+            self.latest.fetch_max(latest.unwrap_or(i64::MIN), Relaxed);
         }
         let all = self.series.read().unwrap_or_else(PoisonError::into_inner);
         for (id, run) in runs {
@@ -369,20 +376,46 @@ impl Block {
         for (&id, own) in ids.iter().zip(self.of(ids.iter().copied())) {
             let Some(own) = own.as_ref().and_then(|own| own.get()) else { continue };
             let own = lock(own);
-            let row = |row: usize| &own.words[row * self.shape.width..][..self.shape.width];
-            if own.words.is_empty() {
-                continue;
+            if let Some(newest) = self.newest_of(&own, at, wish) {
+                table.add(&self.shape, id, &own, Places::All(newest..newest + 1));
             }
-            let fits = |place: usize| row(place)[0] as u32 <= wish.upto && wish.has(row(place)[at] as i64);
-            let newest = if fits(own.newest) {
-                Some(own.newest)
-            } else {
-                let all = (0..own.words.len() / self.shape.width).filter(|&place| fits(place));
-                all.max_by_key(|&place| (row(place)[at] as i64, place))
-            };
-            table.add(&self.shape, id, &own, Places::Some(newest.into_iter().collect()));
         }
         table.finish(&self.shape, series)
+    }
+
+    /// The place of the newest wanted row. Of one time it is the last that came.
+    fn newest_of(&self, own: &Own, at: usize, wish: Wish) -> Option<usize> {
+        let count = own.words.len() / self.shape.width;
+        let word = |place: usize, at: usize| own.words[place * self.shape.width + at];
+        let fits = |place: &usize| word(*place, 0) as u32 <= wish.upto && wish.has(word(*place, at) as i64);
+        if count == 0 || fits(&own.newest) {
+            return (count > 0).then_some(own.newest);
+        }
+        if !own.is_late || own.is_settled {
+            return (0..count).rev().find(fits);
+        }
+        (0..count).filter(fits).max_by_key(|&place| (word(place, at) as i64, place))
+    }
+
+    /// Of each of these series, look whether its newest wanted row is newer than the one that is known, and note its time and
+    /// `mark` if so.
+    pub(super) fn newer(&self, ids: &[u32], wish: Wish, mark: usize, known: &mut [Option<(i64, usize)>]) {
+        let Some(at) = self.time else { return };
+        let latest = self.latest.load(Relaxed);
+        let all = self.series.read().unwrap_or_else(PoisonError::into_inner);
+        for (&id, known) in ids.iter().zip(known) {
+            if known.is_some_and(|(time, _)| time >= latest) {
+                continue;
+            }
+            let Some(own) = all.get(id as usize).and_then(|own| own.get()) else { continue };
+            let own = lock(own);
+            if let Some(place) = self.newest_of(&own, at, wish) {
+                let time = own.words[place * self.shape.width + at] as i64;
+                if known.is_none_or(|(held, _)| time > held) {
+                    *known = Some((time, mark));
+                }
+            }
+        }
     }
 
     /// The series that have rows.
@@ -672,6 +705,13 @@ mod tests {
                 }
                 assert_eq!(block.rows(&ids, wish, true, &series).unwrap(), take(sorted), "seed {seed}");
                 let newest = |id: &u32| own(*id).into_iter().max_by_key(|&row| (times[row as usize], row));
+                let mark = |id: &u32| newest(id).map(|row| (times[row as usize], 7));
+                let mut found = vec![None; ids.len()];
+                block.newer(&ids, wish, 7, &mut found);
+                assert_eq!(found, ids.iter().map(mark).collect::<Vec<_>>(), "seed {seed}");
+                // An older part changes nothing, also if its row has the same time.
+                block.newer(&ids, wish, 3, &mut found);
+                assert_eq!(found, ids.iter().map(mark).collect::<Vec<_>>(), "seed {seed}");
                 let newest = ids.iter().filter_map(newest).collect();
                 assert_eq!(block.last(&ids, wish, &series).unwrap(), take(newest), "seed {seed}");
             }
