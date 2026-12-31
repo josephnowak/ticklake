@@ -54,7 +54,7 @@
 </table></div>
 <p>Rates are in millions of rows per second. Timing included data generation, staging and publication in the same zone as the bucket. Each configuration ran once. Source-file decoding and S3 Standard were outside this test.</p>
 <a class="link" href="#parallel-ingestion">Read the parallel ingestion report and inspect the code →</a>
-<h2>Ticklake vs QuestDB 10.4</h2><p>The live tests ran on 30 December 2026 between two m6idn.4xlarge machines (16 vCPU), with S3 Express for Ticklake and local NVMe for QuestDB. The bulk load used two m6idn.2xlarge machines. The last two rows were measured on 26 December on one m6i.2xlarge with local storage, before the node changed how it keeps rows.</p>
+<h2>Ticklake vs QuestDB 10.4</h2><p>The live tests ran on 30 December 2026 between two m6idn.4xlarge machines (16 vCPU), with S3 Express for Ticklake and local NVMe for QuestDB. The bulk load used two m6idn.2xlarge machines. The last three rows were measured on 31 December on the same kind of machines. <a href="#rust-questdb-3">All reads →</a></p>
 <div class="units" id="comparison-units">Higher is better for millions of rows per second (M rows/s). Lower is better for median latency (p50) in milliseconds.</div>
 <div class="sheet"><table aria-describedby="comparison-units"><thead><tr><th>Workload</th><th>Ticklake</th><th>QuestDB</th></tr></thead><tbody>
 <tr><td>300M ordered ticks · bulk</td><td>12.8M rows/s</td><td>6.1M rows/s</td></tr>
@@ -64,8 +64,9 @@
 <tr><td>Live burst of 4 s · accepted</td><td>20.1M rows/s</td><td>46.3M rows/s</td></tr>
 <tr><td>Live burst of 4 s · readable</td><td>20.1M rows/s</td><td>12.2M rows/s</td></tr>
 <tr><td>Producer to subscriber · 1M rows/s · p50</td><td>3.0 ms</td><td>2.7 ms</td></tr>
-<tr><td>Last row for one key · recent · p50</td><td>0.16 ms</td><td>1.2 ms</td></tr>
-<tr><td>One key over an hour · table · p50</td><td>5.5 ms</td><td>2.5 ms</td></tr></tbody></table></div>
+<tr><td>Last row for one key · from memory · p50</td><td>0.28 ms</td><td>0.70 ms</td></tr>
+<tr><td>Last row for all 5,000 keys · from memory · p50</td><td>1.7 ms</td><td>2.9 ms</td></tr>
+<tr><td>One key over an hour · from files · p50</td><td>80 ms (S3)</td><td>1.1 ms (local disk)</td></tr></tbody></table></div>
 <p>Readable means that a query can see the row. Live throughput is the average of two runs with four producers, in batches of 1,000 rows for 40 s and 50,000 in the burst. Ticklake saved 13.9M rows/s to S3 during the 40 s test. Its node could use 8 GB of memory. The latency test used one producer. <a href="#rust-questdb-2">What these numbers mean →</a> The ordered bulk test included data generation and different network paths.</p>
 <div class="jump"><a href="#rust-questdb">All QuestDB scenarios →</a><a href="#matrixwrite">Icechunk layout study →</a></div>
 
@@ -118,7 +119,7 @@
     <h1>Ticklake and QuestDB</h1><p>Network bursts, sustained writes, history, reads, durability and failover. Separate two-machine and single-host runs.</p><div class="jump"><a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-questdb/RESULTS.md">Original report ↗</a><a href="https://github.com/josephnowak/ticklake/tree/main/benchmarks/rust-questdb">Browse benchmark code ↗</a></div></div>
     <div class="research"><aside><small>In this report</small><a href="#rust-questdb-1">Live rows and history into Ticklake and into QuestDB</a><a href="#rust-questdb-2">Four producers for 40 seconds, and bursts</a><a href="#rust-questdb-3">Reads</a><a href="#rust-questdb-4">A mirror</a><a href="#rust-questdb-5">Many receivers</a><a href="#rust-questdb-6">History</a><a href="#rust-questdb-7">A cluster whose nodes die</a><a href="#rust-questdb-8">Ticklake over TCP, TLS, ZeroMQ and QUIC</a></aside><div class="paper"><h2 id="rust-questdb-1">Live rows and history into Ticklake and into QuestDB</h2>
 <p>The latest measurement of each case. Those of versions before are in <a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-questdb/HISTORY.md">HISTORY.md</a>.
-A node keeps its rows in another way since. What has an earlier date and reads from the memory of a node was not measured again.</p>
+A node keeps its rows in another way since. The cases with many receivers and with nodes that die are from before that.</p>
 <h2 id="rust-questdb-2">Four producers for 40 seconds, and bursts</h2>
 <p><code>network.py</code>, m6idn.4xlarge (16 vCPU, 64 GB) in us-east-2a, <code>ticks</code>, 5,000 keys, no TLS. Two pairs of machines, one run on
 each, and the cases in another order on the second. Ticklake writes to S3 Express. QuestDB 10.4.0 is on the
@@ -286,78 +287,141 @@ memory only, and the producer keeps its copy until they are on S3. That copy was
 producers waited for S3, and all numbers of Ticklake were about 8.5.</li>
 </ul>
 <h2 id="rust-questdb-3">Reads</h2>
-<p>server and client on one m6i.2xlarge (8 vCPU), QuestDB 10.4.0, without TLS.
-10 M rows of 5,000 keys in one hour, about 2,000 per key, on the local disk and all in the memory of the system. All rows
-come to the client. p50 / p99 in ms, of 50 to 100 questions (5 for everything). &quot;Live&quot;: a million rows per second come
-in meanwhile. In QuestDB the key is an indexed symbol, in Ticklake it is asked for by itself, without its underlying.</p>
-<div class="units" id="rust-questdb-units-3">Latency in milliseconds (ms), median / 99th percentile (p50 / p99). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-3">
+<p>two m6idn.4xlarge (16 vCPU) in us-east-2a, QuestDB 10.4.0, no TLS. One machine has the data, the other one asks.
+10 M rows of 5,000 keys in one hour, about 2,000 per key. Ticklake is on S3 Express, QuestDB on the NVMe disk of its machine, with
+its files in the memory of the system. All rows come to the client. &quot;Typical&quot; is the median, &quot;slow&quot; is what only 1 of 100
+questions exceeds. Up to 1,000 times each question, 10 times for every row. Mean of two runs. Ticklake is the version after 0.2.0.</p>
+<p><strong>Recent rows.</strong> Ticklake answers from the memory of the node (<code>recent</code>), which had all rows here. Nothing else happens.</p>
+<div class="units" id="rust-questdb-units-3">Milliseconds (ms) until the client has all rows. Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-3">
 <thead>
 <tr>
   <th></th>
-  <th style="text-align:right">Ticklake</th>
-  <th style="text-align:right">live</th>
-  <th style="text-align:right">QuestDB</th>
-  <th style="text-align:right">live</th>
+  <th style="text-align:right">Ticklake, typical</th>
+  <th style="text-align:right">QuestDB, typical</th>
+  <th style="text-align:right">Ticklake, slow</th>
+  <th style="text-align:right">QuestDB, slow</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-  <td>Last row of a key, from the memory of the node</td>
-  <td style="text-align:right"><strong>0.16 / 1.2</strong></td>
-  <td style="text-align:right"><strong>0.23 / 9.7</strong></td>
-  <td style="text-align:right">1.2 / 7.4</td>
-  <td style="text-align:right">0.70 / 6.2</td>
+  <td>Last row of a key</td>
+  <td style="text-align:right"><strong>0.28</strong></td>
+  <td style="text-align:right">0.70</td>
+  <td style="text-align:right"><strong>0.32</strong></td>
+  <td style="text-align:right">2.7</td>
 </tr>
 <tr>
-  <td>Last row of all 5,000 keys, same</td>
-  <td style="text-align:right"><strong>0.31 / 0.71</strong></td>
-  <td style="text-align:right"><strong>0.33 / 1.3</strong></td>
-  <td style="text-align:right">4.5 / 32.6</td>
-  <td style="text-align:right">5.1 / 10.6</td>
+  <td>Last row of all 5,000 keys</td>
+  <td style="text-align:right"><strong>1.7</strong></td>
+  <td style="text-align:right">2.9</td>
+  <td style="text-align:right"><strong>2.4</strong></td>
+  <td style="text-align:right">13.7</td>
 </tr>
 <tr>
-  <td>A key, last minute, same</td>
-  <td style="text-align:right"><strong>0.39 / 0.57</strong></td>
-  <td style="text-align:right"><strong>0.80 / 1.7</strong></td>
-  <td style="text-align:right">1.3 / 22.4</td>
-  <td style="text-align:right">1.5 / 5.9</td>
+  <td>A key, last minute</td>
+  <td style="text-align:right"><strong>0.29</strong></td>
+  <td style="text-align:right">0.74</td>
+  <td style="text-align:right"><strong>0.36</strong></td>
+  <td style="text-align:right">2.1</td>
 </tr>
 <tr>
-  <td>A key, the whole hour, same</td>
-  <td style="text-align:right"><strong>0.42 / 3.5</strong></td>
-  <td style="text-align:right"><strong>0.90 / 1.6</strong></td>
-  <td style="text-align:right">2.5 / 5.6</td>
-  <td style="text-align:right">2.4 / 4.8</td>
-</tr>
-<tr>
-  <td>A key, last minute, from the table</td>
-  <td style="text-align:right">5.4 / 9.8</td>
-  <td style="text-align:right">10.5 / 12.9</td>
-  <td style="text-align:right"><strong>1.3 / 22.4</strong></td>
-  <td style="text-align:right"><strong>1.5 / 5.9</strong></td>
-</tr>
-<tr>
-  <td>A key, the whole hour, from the table</td>
-  <td style="text-align:right">5.5 / 5.7</td>
-  <td style="text-align:right">15.1 / 32.2</td>
-  <td style="text-align:right"><strong>2.5 / 5.6</strong></td>
-  <td style="text-align:right"><strong>2.4 / 4.8</strong></td>
-</tr>
-<tr>
-  <td>Everything</td>
-  <td style="text-align:right"><strong>236 / 326</strong></td>
-  <td style="text-align:right">-</td>
-  <td style="text-align:right">309 / 713</td>
-  <td style="text-align:right">-</td>
+  <td>A key, the whole hour</td>
+  <td style="text-align:right"><strong>0.46</strong></td>
+  <td style="text-align:right">1.1</td>
+  <td style="text-align:right"><strong>0.56</strong></td>
+  <td style="text-align:right">1.9</td>
 </tr>
 </tbody>
 </table></div>
-<p>&quot;From the memory&quot; is <code>recent</code>, which has only what the node still holds: here all, else the last seconds or minutes. &quot;From the
-table&quot; is <code>read</code>: files, and what is not published. It opens the metadata of the table first. After a compaction it took
-7.6 and 12.4 ms: one large file in place of many small ones, so more is read for a key. Not measured on S3 here.</p>
+<p><strong>Recent rows, while a million new rows per second come in.</strong></p>
+<div class="units" id="rust-questdb-units-4">Milliseconds (ms) until the client has all rows. Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-4">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">Ticklake, typical</th>
+  <th style="text-align:right">QuestDB, typical</th>
+  <th style="text-align:right">Ticklake, slow</th>
+  <th style="text-align:right">QuestDB, slow</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Last row of a key</td>
+  <td style="text-align:right"><strong>0.28</strong></td>
+  <td style="text-align:right">0.45</td>
+  <td style="text-align:right"><strong>1.3</strong></td>
+  <td style="text-align:right">1.5</td>
+</tr>
+<tr>
+  <td>Last row of all 5,000 keys</td>
+  <td style="text-align:right"><strong>1.7</strong></td>
+  <td style="text-align:right">3.5</td>
+  <td style="text-align:right"><strong>3.2</strong></td>
+  <td style="text-align:right">10.2</td>
+</tr>
+<tr>
+  <td>A key, last minute</td>
+  <td style="text-align:right"><strong>0.39</strong></td>
+  <td style="text-align:right">0.93</td>
+  <td style="text-align:right"><strong>1.8</strong></td>
+  <td style="text-align:right">3.1</td>
+</tr>
+<tr>
+  <td>A key, the whole hour</td>
+  <td style="text-align:right"><strong>0.55</strong></td>
+  <td style="text-align:right">1.9</td>
+  <td style="text-align:right"><strong>2.1</strong></td>
+  <td style="text-align:right">3.1</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>History, from files.</strong> Ticklake reads Parquet from S3 (<code>read</code>), QuestDB its own files on the local disk.</p>
+<div class="units" id="rust-questdb-units-5">Milliseconds (ms) until the client has all rows. Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-5">
+<thead>
+<tr>
+  <th></th>
+  <th style="text-align:right">Ticklake on S3, typical</th>
+  <th style="text-align:right">QuestDB on disk, typical</th>
+  <th style="text-align:right">Ticklake on S3, slow</th>
+  <th style="text-align:right">QuestDB on disk, slow</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>A key, last minute</td>
+  <td style="text-align:right">80</td>
+  <td style="text-align:right"><strong>0.74</strong></td>
+  <td style="text-align:right">307</td>
+  <td style="text-align:right"><strong>2.1</strong></td>
+</tr>
+<tr>
+  <td>A key, the whole hour</td>
+  <td style="text-align:right">80</td>
+  <td style="text-align:right"><strong>1.1</strong></td>
+  <td style="text-align:right">263</td>
+  <td style="text-align:right"><strong>1.9</strong></td>
+</tr>
+<tr>
+  <td>All 10 M rows</td>
+  <td style="text-align:right">350</td>
+  <td style="text-align:right"><strong>318</strong></td>
+  <td style="text-align:right">569</td>
+  <td style="text-align:right"><strong>418</strong></td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>For a few rows out of files QuestDB is far faster. <code>read</code> opens the table anew each time, which takes several requests to S3 one after
+another. For recent rows use <code>recent</code>.</li>
+<li>After a compaction a key took 103 and 114 ms, and everything 644 ms: there is one large file in place of many small ones.</li>
+<li>While a million rows per second came in, a key took 92 and 118 ms.</li>
+<li>With the table on the local disk and the client on the same machine, a key took 2.9 and 3.0 ms, and everything 253 ms.</li>
+<li>0.2.0 needs about 17 ms for the last row of all keys, and 41 ms while rows come in. It sorted the rows of all
+parts of the memory. Now it looks at the newest part first.</li>
+</ul>
 <h2 id="rust-questdb-4">A mirror</h2>
-<p>the same machine. The 100 newest rows of each of the 5,000 keys in the memory of the client. QuestDB has nothing like it.</p>
-<div class="units" id="rust-questdb-units-4">Latency in milliseconds (ms), median / 99th percentile (p50 / p99). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-4">
+<p>The same machines and day, the client is on the second one. The 100 newest rows of each of the 5,000 keys in the memory of the client. QuestDB has nothing like it.</p>
+<div class="units" id="rust-questdb-units-6">Latency in milliseconds (ms), median / 99th percentile (p50 / p99). Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-6">
 <thead>
 <tr>
   <th></th>
@@ -367,25 +431,25 @@ table&quot; is <code>read</code>: files, and what is not published. It opens the
 <tbody>
 <tr>
   <td>One row, from the producer until the mirror has it</td>
-  <td style="text-align:right">0.12 / 0.19 ms</td>
+  <td style="text-align:right">0.23 / 0.29 ms</td>
 </tr>
 <tr>
   <td>Age of the newest rows, with a million rows per second in batches of 10 ms</td>
-  <td style="text-align:right">3.1 / 13.4 ms</td>
+  <td style="text-align:right">3.5 / 7.1 ms</td>
 </tr>
 <tr>
   <td>Rows of a key, out of the mirror</td>
-  <td style="text-align:right">0.014 / 0.033 ms</td>
+  <td style="text-align:right">0.013 / 0.03 ms</td>
 </tr>
 <tr>
   <td>Last row of every key, out of the mirror</td>
-  <td style="text-align:right">0.09 / 1.9 ms</td>
+  <td style="text-align:right">0.09 / 0.15 ms</td>
 </tr>
 </tbody>
 </table></div>
 <h2 id="rust-questdb-5">Many receivers</h2>
 <p>2026-12-26. One machine, a million rows per second in batches of 10 ms, every receiver gets all rows over a connection of its own:</p>
-<div class="units" id="rust-questdb-units-5">Lower is better for median latency (ms) and CPU seconds per million rows.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-5">
+<div class="units" id="rust-questdb-units-7">Lower is better for median latency (ms) and CPU seconds per million rows.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-7">
 <thead>
 <tr>
   <th>Receivers</th>
@@ -419,7 +483,7 @@ table&quot; is <code>read</code>: files, and what is not published. It opens the
 <p><code>rust-questdb bulk</code>, two m6idn.2xlarge, S3 Express. 300 million ticks of 30 days and 5,000 keys, five columns, prices that move by
 cents. Ticklake loads them in one commit, from the machine that also makes the rows (which takes 5 s alone). QuestDB gets them over
 the network, and the time is until all can be read. One run each.</p>
-<div class="units" id="rust-questdb-units-6">Higher is better for millions of rows/s. Lower is better for seconds and stored GB at equal row counts.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-6">
+<div class="units" id="rust-questdb-units-8">Higher is better for millions of rows/s. Lower is better for seconds and stored GB at equal row counts.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-8">
 <thead>
 <tr>
   <th></th>
@@ -500,7 +564,7 @@ host for rows in no order), and the series of a file are looked up once.</li>
 <p><code>cluster.py</code>. Three nodes on three m6idn.2xlarge and the clients on a fourth, tables on S3 Express. Four producers
 with 4,000 keys, bars of a second, a live, a durable and a bars subscriber, and a reader. <code>kill</code> is SIGKILL, and the dead node had no
 log on disk. The longest time in milliseconds that anybody waited, in the 16 s after each event:</p>
-<div class="units" id="rust-questdb-units-7">Rows/s is the input rate. All four wait times are in milliseconds. Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-7">
+<div class="units" id="rust-questdb-units-9">Rows/s is the input rate. All four wait times are in milliseconds. Lower is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-9">
 <thead>
 <tr>
   <th></th>
@@ -574,7 +638,7 @@ alone and at the follower. No read failed.</li>
 <p>2026-12-26. The same node, client and messages, carried by something else (<code>src/wires.rs</code>). QUIC is UDP with order, repetition and
 encryption: bare UDP has none of them, and no message of more than 64 kB. Bursts on two m6in.2xlarge, delays on two
 m6idn.2xlarge, medians of 3 runs:</p>
-<div class="units" id="rust-questdb-units-8">Higher is better for rows/s (M = million). Lower is better for latency in milliseconds (ms). Lower CPU seconds per million rows is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-8">
+<div class="units" id="rust-questdb-units-10">Higher is better for rows/s (M = million). Lower is better for latency in milliseconds (ms). Lower CPU seconds per million rows is better.</div><div class="sheet" tabindex="0"><table aria-describedby="rust-questdb-units-10">
 <thead>
 <tr>
   <th></th>
