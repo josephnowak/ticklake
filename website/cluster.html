@@ -12,6 +12,7 @@
     <link rel="stylesheet" href="style.css" />
     <link rel="stylesheet" href="architecture.css" />
     <script defer src="architecture.js"></script>
+    <script defer src="memory.js"></script>
     <link rel="stylesheet" href="pages.css" />
     <script defer src="navigation.js"></script>
   </head>
@@ -23,10 +24,11 @@
         <h1>Ticklake <em>architecture.</em></h1>
         <p>
           Each live series has one owner. Producers send ticks to that node, and readers pull history
-          directly from the bucket. Follow a trade from arrival to an Iceberg snapshot.
+          directly from the bucket. Follow a trade from arrival to an Iceberg snapshot, and see what a node keeps in memory.
         </p>
         <div class="jump">
-          <a href="#keys">Cluster IDs</a><a href="#recovery">Producer backup</a
+          <a href="#row">Life of a row</a><a href="#node">Inside a node</a><a href="#files">Files</a
+          ><a href="#keys">Cluster IDs</a><a href="#recovery">Failures</a><a href="#defaults">Defaults</a
           ><a href="#testing">Testing</a><a href="bulk.html">Bulk path →</a>
         </div>
       </div>
@@ -74,16 +76,150 @@
           >
         </div>
       </section>
+      <section class="detail" id="row">
+        <div>
+          <small>02 / Life of a row</small>
+          <h2>When can I read it? When is it safe?</h2>
+          <p>
+            These are two different moments. A row can be read as soon as its node has it. It is safe from any failure
+            once it is on S3.
+          </p>
+        </div>
+        <div>
+          <div class="sheet">
+            <table>
+              <tr>
+                <th>Where the row is</th>
+                <th>When</th>
+                <th>Who can read it</th>
+                <th>What it survives</th>
+              </tr>
+              <tr>
+                <td>Producer’s buffer</td>
+                <td>At once</td>
+                <td>Nobody yet</td>
+                <td>The loss of a node</td>
+              </tr>
+              <tr>
+                <td>Node’s memory and disk log</td>
+                <td><code>write()</code> returns</td>
+                <td>Ticklake queries, subscribers and mirrors</td>
+                <td>The loss of the producer or of the node, but not of both</td>
+              </tr>
+              <tr>
+                <td>Parquet files on S3</td>
+                <td>30 s, 256 MB or <code>flush()</code></td>
+                <td>The same, also without any node</td>
+                <td>The loss of every machine</td>
+              </tr>
+              <tr>
+                <td>Iceberg table</td>
+                <td>Every 10 minutes</td>
+                <td>Any engine that reads Iceberg</td>
+                <td>The loss of every machine</td>
+              </tr>
+            </table>
+          </div>
+          <p>
+            The producer keeps its copy until the row is on S3. If the producer and the node are lost together, the
+            node’s disk log can still save the rows, but only if the node is back within about 5 seconds. After that
+            another node has taken over.
+          </p>
+          <p>
+            With the <code>ahead</code> option, <code>write()</code> only queues the rows and returns before the node has
+            them. After <code>flush()</code> returns, they are on S3.
+          </p>
+          <a class="link" href="docs.html#system-22">What happens when something fails ↗</a>
+        </div>
+      </section>
+      <section class="detail" id="node">
+        <div>
+          <small>03 / Inside a node</small>
+          <h2>Every key has its own rows.</h2>
+          <p>
+            A node does not keep a list of the batches that it got. It copies each row once, to the end of the rows of
+            its key. Ticks arrive in the order of time, so each key is almost always sorted already.
+          </p>
+        </div>
+        <div>
+          <div class="codebox" id="memory">
+            <small>Try it · memory of one table</small>
+            <div class="blocks"></div>
+            <p class="note" aria-live="polite"></p>
+            <div class="controls">
+              <button class="primary button" data-do="send">Send a batch</button>
+              <button class="button" data-do="finish">Finish the upload</button>
+              <button class="button" data-do="reset">Reset</button>
+              <span class="saved"></span>
+            </div>
+          </div>
+          <p>
+            Illustrative example with three batches in a block. The number after # says in which batch a row came.
+          </p>
+          <h3>Many producers, one lock per key</h3>
+          <p>
+            Each key has a lock of its own and only one producer, so producers write to different keys at the same time.
+            They wait for each other only to get a number for the batch, and when a key is new. Queries skip the rows of a
+            batch until all of them have arrived, so nobody sees half a batch.
+          </p>
+          <h3>What a row looks like</h3>
+          <div class="codebox">
+            <small>One row of trades · 8 bytes for each box</small>
+            <div class="words">
+              <div>Batch<span>and nulls</span></div>
+              <div>Time<span>09:30:00.120</span></div>
+              <div>Price<span>190.10</span></div>
+              <div>Size<span>200</span></div>
+              <div>Venue<span>place of the text</span></div>
+            </div>
+          </div>
+          <p>
+            The values of a row are side by side, so adding one touches a single place in memory. The key is stored once
+            and not in each row. Texts are kept together next to the rows of the key. When a query or a file needs the
+            rows, they become Arrow columns.
+          </p>
+          <h3>From memory to S3 without a second copy</h3>
+          <p>
+            At 256 MB or after 30 seconds a block closes and the next one fills. The keys are written in order, so there
+            is nothing left to sort. Rows are encoded in pieces of 64,000 and go into about four files that are uploaded
+            at the same time. Saving a block of 3.5 GB took about 230 MB of extra memory in
+            <a href="https://github.com/josephnowak/ticklake/blob/main/benchmarks/rust-memory/RESULTS.md">our test</a>.
+          </p>
+          <p>
+            Producers wait for S3 only if the memory of the node is full: 1 GB for all tables by default. Saved rows stay
+            in memory while there is room, because that makes reads of recent data fast. Then the oldest leave first. Rows
+            that are not on S3 yet are never dropped.
+          </p>
+          <p>
+            Three kinds of tables still need a full copy of a block while it is saved: those with <code>unique</code>
+            rows, those sorted by time first, and those partitioned by a column that is neither the key nor the time.
+          </p>
+          <div class="jump">
+            <a href="docs.html#system-9">How a node works ↗</a>
+            <a href="benchmarks.html#rust-questdb-2">Measured throughput →</a>
+          </div>
+        </div>
+      </section>
       <section class="detail">
         <div>
-          <small>02 / Query path</small>
+          <small>04 / Query path</small>
           <h2>Where does a read run?</h2>
         </div>
         <div>
+          <p>Your Python or Rust process runs the query, and always in this order:</p>
+          <ol class="order">
+            <li><strong>Nodes.</strong> Ask the owners of the keys for rows that are not on S3 yet, and for the names of new files.</li>
+            <li><strong>Manifests.</strong> See what nodes that are gone had published.</li>
+            <li><strong>Iceberg.</strong> Open the table. Watermarks say which of those files it already has.</li>
+            <li><strong>S3.</strong> Download the files that can match, straight from the bucket.</li>
+          </ol>
           <p>
-            Your Python or Rust process runs the query. It asks the owners for unpublished rows and recent
-            file references, checks manifests, then reads Iceberg metadata and Parquet directly. Snapshot
-            watermarks tell it which files have already been promoted.
+            The order matters. A row that moves from memory to a file, or from a file into Iceberg, while you read is found in
+            one place or the other, and counted once.
+          </p>
+          <p>
+            <code>recent()</code> asks only the memory of the nodes. That is the fastest way to get the latest rows, but it
+            has only what the nodes still hold.
           </p>
           <p>
             If Ticklake cannot account for all rows received before the read began, it returns
@@ -101,33 +237,44 @@
           >
         </div>
       </section>
-      <section class="detail">
+      <section class="detail" id="files">
         <div>
-          <small>03 / Recovery</small>
-          <h2>What survives a restart?</h2>
+          <small>05 / Files</small>
+          <h2>How does a query find its rows?</h2>
+          <p>It skips what cannot match, from the largest unit to the smallest, before it downloads any data.</p>
         </div>
         <div>
+          <div class="codebox">
+            <small>Example · one option on one day</small>
+            <div class="nest">
+              <div>Table<span>market.options</span>
+                <div>Partition<span>2026-01-05</span>
+                  <div>File<span>SPX 10 – SPX 900, up to 256 MB</span>
+                    <div>Row group<span>SPX 40 – SPX 55, up to 1 million rows</span>
+                      <div>Columns<span>time, price</span></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <ol class="order">
+            <li><strong>Key.</strong> If you give only the key, the list of series says to which cluster ID it belongs.</li>
+            <li><strong>Partition.</strong> By default each day is one. Iceberg’s manifests tell which files it has.</li>
+            <li><strong>File.</strong> Rows are sorted by cluster, key and time. Each file says its lowest and highest key.</li>
+            <li><strong>Row group.</strong> The same again inside of the file, so a query of one key needs only a few.</li>
+            <li><strong>Columns.</strong> Only those that you ask for are downloaded and decoded.</li>
+          </ol>
           <p>
-            A live producer retains unconfirmed data until storage is durable. If a node fails, the producer
-            can resend missing batches. Losing both processes before publication can lose rows if the node’s
-            disk log cannot be recovered in time.
+            Nodes write small files often, so that rows are safe soon. Once an hour a compaction joins them into files of
+            up to 256 MB if there are enough of them. All of them are Parquet, so other engines can read them, too.
           </p>
-          <p>
-            After <code>flush()</code> returns, the rows survive the loss of all machines. Reconnect to the
-            same bucket to read the files. To load an additional data field, use
-            <a href="bulk.html">parallel bulk ingestion</a>.
-          </p>
-          <a
-            class="link"
-            href="docs.html#system-12"
-            >Scheduler and takeover rules ↗</a
-          >
+          <a class="link" href="docs.html#system-6">Tables, partitions and files ↗</a>
         </div>
       </section>
-
       <section class="detail" id="keys">
         <div>
-          <small>04 / Series placement</small>
+          <small>06 / Series placement</small>
           <h2>Why group keys?</h2>
           <p>
             An options strategy often reads an underlying and its contracts together. Grouping by underlying
@@ -180,8 +327,8 @@ key="option_id"</code></pre>
       </section>
       <section class="detail" id="recovery">
         <div>
-          <small>05 / Producer backup</small>
-          <h2>Who keeps the extra copy?</h2>
+          <small>07 / Failures</small>
+          <h2>What if a machine stops?</h2>
           <p>
             Until publication the producer keeps batches in its buffer. The receiving node also has a disk
             log by default. These protections cover different failures.
@@ -204,6 +351,19 @@ key="option_id"</code></pre>
             producer checks the published progress and resends only the missing batches. Numbering lets the
             owner recognize retries. If ownership is uncertain, affected writes wait.
           </p>
+          <h3>How long does it take?</h3>
+          <div class="sheet">
+            <table>
+              <tr><th>What happens</th><th>Longest wait for its keys</th></tr>
+              <tr><td>A node dies</td><td>5.8 to 6.7 s</td></tr>
+              <tr><td>The node that is also the scheduler dies</td><td>14 to 15 s</td></tr>
+            </table>
+          </div>
+          <p>
+            <a href="benchmarks.html#rust-questdb-7">Measured</a> with three nodes and up to a million rows per second. A
+            node counts as dead after three missed questions and at least 5 seconds. The scheduler takes longer because its
+            lease has to end first. Keys of other nodes go on as usual. No row was lost or counted twice.
+          </p>
           <p>
             A standby feed can explicitly take over a key with <code>take_over=True</code>. This changes who
             may write. It does not copy an old process’s buffer. Replaying the same ticks from a new
@@ -219,7 +379,7 @@ key="option_id"</code></pre>
       </section>
       <section class="detail">
         <div>
-          <small>06 / Shared state</small>
+          <small>08 / Shared state</small>
           <h2>What lives in the bucket?</h2>
         </div>
         <div>
@@ -269,9 +429,32 @@ key="option_id"</code></pre>
           >
         </div>
       </section>
+      <section class="detail" id="defaults">
+        <div>
+          <small>09 / Defaults</small>
+          <h2>The numbers behind it.</h2>
+          <p>They suit a small cluster and a modest S3 bill. You can change most of them.</p>
+        </div>
+        <div>
+          <div class="sheet">
+            <table>
+              <tr><th>Setting</th><th>Default</th><th>If you raise it</th></tr>
+              <tr><td>Save to S3</td><td>30 s or 256 MB</td><td>Fewer requests, but rows are safe later</td></tr>
+              <tr><td>Memory of a node for rows</td><td>1 GB</td><td>More recent data is read from memory, and bursts can be longer</td></tr>
+              <tr><td>Producer’s buffer</td><td>256 MB</td><td>A producer waits later when S3 is slow</td></tr>
+              <tr><td>Disk log of a node</td><td>On</td><td>Turning it off is faster, and leaves only the producer’s copy until S3</td></tr>
+              <tr><td>Add files to Iceberg</td><td>10 minutes</td><td>Other engines see rows later</td></tr>
+              <tr><td>Join small files</td><td>1 hour</td><td>Less work, but queries open more files</td></tr>
+              <tr><td>A key without rows is free after</td><td>8 hours</td><td>Another producer can take it later</td></tr>
+              <tr><td>Old snapshots are kept</td><td>7 days</td><td>You can go further back in time, and use more storage</td></tr>
+            </table>
+          </div>
+          <a class="link" href="docs.html#system-23">All limits and settings ↗</a>
+        </div>
+      </section>
       <section class="detail" id="testing">
         <div>
-          <small>07 / Quality engineering</small>
+          <small>10 / Quality engineering</small>
           <h2>Replay the failure.</h2>
         </div>
         <div>

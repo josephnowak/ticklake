@@ -111,6 +111,7 @@ def display_copy(source: str) -> str:
 
 RATE = "Throughput in millions of rows per second (M rows/s). Higher is better."
 LATENCY = "Latency in milliseconds (ms), median / 99th percentile (p50 / p99). Lower is better."
+WAIT = "Milliseconds (ms) until the client has all rows. Lower is better."
 TIME = "Elapsed time in seconds (s). Lower is better."
 COST = "CPU seconds per GB. Lower is better for the same workload."
 IO = (
@@ -136,7 +137,9 @@ NOTES = {
         "Higher is better for millions of rows/s. Lower is better for CPU seconds. Two runs of each.",
         "Millions of rows/s. Higher is better. Two runs of each.",
         LATENCY,
-        LATENCY,
+        WAIT,
+        WAIT,
+        WAIT,
         LATENCY,
         "Lower is better for median latency (ms) and CPU seconds per million rows.",
         "Higher is better for millions of rows/s. Lower is better for seconds and stored GB at equal row counts.",
